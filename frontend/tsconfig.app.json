@@ -9,21 +9,16 @@
     "components.d.ts",
     "./typed-router.d.ts"
   ],
-  "exclude": [
-    "src/**/__tests__/*"
-  ],
+  "exclude": ["src/**/__tests__/*"],
   "compilerOptions": {
     // Extra safety for array and object lookups, but may have false positives.
     "noUncheckedIndexedAccess": true,
     "moduleResolution": "bundler",
     // Path mapping for cleaner imports.
     "paths": {
-      "@/*": [
-        "./src/*"
-      ],
-      "#build/ui/*": [
-        "./node_modules/.nuxt-ui/ui/*"
-      ]
+      "@/*": ["./src/*"],
+      "@bindings/*": ["./bindings/*"],
+      "#build/ui/*": ["./node_modules/.nuxt-ui/ui/*"]
     },
     // `vue-tsc --build` produces a .tsbuildinfo file for incremental type-checking.
     // Specified here to keep it out of the root directory.

@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref } from 'vue'
 import { Markdown } from '@comark/vue'
 import shiki from '@comark/vue/plugins/shiki'
+import { ChatService } from '@bindings/pippo/services'
 
 const input = ref('')
 
@@ -63,7 +64,7 @@ const status = computed(() => (streamingId.value ? 'streaming' : 'ready'))
 
 let streamTimer: ReturnType<typeof setInterval> | undefined
 
-function onSubmit() {
+async function onSubmit() {
   const text = input.value.trim()
   if (!text || streamingId.value) return
 
@@ -86,6 +87,7 @@ function onSubmit() {
     '```',
     '',
     'Wire this up to a real backend later to replace the mock.',
+    ...((await ChatService.GetAll()) ?? []),
   ].join('\n')
 
   messages.value.push({

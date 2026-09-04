@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"pippo/services"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
@@ -21,6 +22,9 @@ func main() {
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		Services: []application.Service{
+			application.NewService(services.NewChatService()),
 		},
 	})
 

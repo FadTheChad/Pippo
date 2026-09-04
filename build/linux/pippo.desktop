@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=pippo
+Exec=pippo
+Icon=pippo
+Categories=Development;
+Terminal=false
+Keywords=wails
+Version=1.0
+StartupNotify=false

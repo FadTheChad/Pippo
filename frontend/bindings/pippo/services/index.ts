@@ -5,3 +5,8 @@ import * as ChatService from "./chatservice.js";
 export {
     ChatService
 };
+
+export type {
+    Message,
+    TextPart
+} from "./models.js";

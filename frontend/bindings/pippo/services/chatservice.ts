@@ -5,6 +5,17 @@
 // @ts-ignore: Unused imports
 import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wailsio/runtime";
 
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as $models from "./models.js";
+
 export function GetAll(): $CancellablePromise<string[] | null> {
     return $Call.ByID(1097132428);
+}
+
+/**
+ * GetMessages returns the mock conversation.
+ */
+export function GetMessages(): $CancellablePromise<$models.Message[] | null> {
+    return $Call.ByID(2436143549);
 }

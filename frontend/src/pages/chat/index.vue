@@ -1,63 +1,17 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { isTextUIPart, type UIMessage } from 'ai'
 import { Markdown } from '@comark/vue'
 import shiki from '@comark/vue/plugins/shiki'
 import { ChatService } from '@bindings/pippo/services'
 
 const input = ref('')
 
-const messages = ref([
-  {
-    id: '1',
-    role: 'user',
-    parts: [
-      {
-        type: 'text',
-        text: 'Hey! Can you explain what Nuxt UI is in a few words?',
-      },
-    ],
-  },
-  {
-    id: '2',
-    role: 'assistant',
-    parts: [
-      {
-        type: 'text',
-        text: '**Nuxt UI** is a component library for Vue and Nuxt apps. It gives you:\n\n- 125+ accessible components built on Reka UI\n- Styling powered by Tailwind CSS\n- Dark mode, i18n and theming out of the box\n\nYou drop components like `UButton` or `UChatMessages` into your templates and you are good to go.',
-      },
-    ],
-  },
-  {
-    id: '3',
-    role: 'user',
-    parts: [{ type: 'text', text: 'Nice. How would a simple button look?' }],
-  },
-  {
-    id: '4',
-    role: 'assistant',
-    parts: [
-      {
-        type: 'text',
-        text: 'Here you go:\n\n```vue\n<template>\n  <UButton icon="i-lucide-rocket" size="lg">\n    Launch\n  </UButton>\n</template>\n```\n\nThat renders a solid primary button with a rocket icon — no extra CSS needed.',
-      },
-    ],
-  },
-  {
-    id: '5',
-    role: 'user',
-    parts: [{ type: 'text', text: 'Love it, thanks!' }],
-  },
-  {
-    id: '6',
-    role: 'assistant',
-    parts: [
-      {
-        type: 'text',
-        text: 'Anytime! This conversation is just hardcoded mock data — wire it up to a backend later to get real answers.',
-      },
-    ],
-  },
-])
+const messages = ref<UIMessage[]>([])
+
+onMounted(async () => {
+  messages.value = ((await ChatService.GetMessages()) ?? []) as UIMessage[]
+})
 
 const streamingId = ref<string | null>(null)
 const status = computed(() => (streamingId.value ? 'streaming' : 'ready'))
@@ -99,10 +53,13 @@ async function onSubmit() {
   const assistant = messages.value[messages.value.length - 1]!
   streamingId.value = assistant.id
 
+  const part = assistant.parts[0]
+  if (!part || !isTextUIPart(part)) return
+
   let index = 0
   streamTimer = setInterval(() => {
     index += 3
-    assistant.parts[0]!.text = reply.slice(0, index)
+    part.text = reply.slice(0, index)
     if (index >= reply.length) {
       clearInterval(streamTimer)
       streamingId.value = null
@@ -137,19 +94,24 @@ onUnmounted(() => clearInterval(streamTimer))
           }"
         >
           <template #content="{ message }">
-            <template v-for="(part, index) in message.parts" :key="`${message.id}-${index}`">
-              <Suspense v-if="message.role === 'assistant'">
-                <Markdown
-                  :value="part.text"
-                  :streaming="message.id === streamingId"
-                  :plugins="[shiki()]"
-                  class="*:first:mt-0 *:last:mb-0"
-                  caret
-                />
-              </Suspense>
-              <p v-else class="whitespace-pre-wrap">
-                {{ part.text }}
-              </p>
+            <template
+              v-for="(part, index) in message.parts"
+              :key="`${message.id}-${part.type}-${index}`"
+            >
+              <template v-if="isTextUIPart(part)">
+                <Suspense v-if="message.role === 'assistant'">
+                  <Markdown
+                    :value="part.text"
+                    :streaming="message.id === streamingId"
+                    :plugins="[shiki()]"
+                    class="*:first:mt-0 *:last:mb-0"
+                    caret
+                  />
+                </Suspense>
+                <p v-else class="whitespace-pre-wrap">
+                  {{ part.text }}
+                </p>
+              </template>
             </template>
           </template>
         </UChatMessages>

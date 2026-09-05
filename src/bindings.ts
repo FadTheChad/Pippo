@@ -21,6 +21,8 @@ export type DemoEvent = string;
 export type Message = {
 	content: string,
 	role: Role,
+	tokens: number | null,
+	parts: string[],
 };
 
 export type Person = {

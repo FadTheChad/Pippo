@@ -13,6 +13,8 @@ pub enum Role {
 pub struct Message {
     pub content: String,
     pub role: Role,
+    pub tokens: Option<u32>,
+    pub parts: Vec<String>
 }
 
 #[tauri::command]

@@ -52,7 +52,12 @@ async function onSubmit() {
   });
   input.value = "";
 
-  await commands.sendMessage({ content: text, role: "user" });
+  await commands.sendMessage({
+    content: text,
+    role: "user",
+    parts: [] as string[],
+    tokens: null,
+  });
 
   const reply = [
     `You said: "${text}" — here is a **mock streamed** reply:`,

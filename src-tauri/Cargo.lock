@@ -5807,6 +5807,7 @@ dependencies = [
 name = "pippo"
 version = "0.1.0"
 dependencies = [
+ "futures",
  "rig",
  "serde",
  "serde_json",

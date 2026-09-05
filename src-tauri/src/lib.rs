@@ -3,6 +3,7 @@ use specta::Type;
 use specta_typescript::Typescript;
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
+mod commands;
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
 #[specta::specta] // <- lets specta see this command's types
@@ -32,7 +33,13 @@ pub struct DemoEvent(pub String);
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = Builder::new()
-        .commands(collect_commands![greet, get_person])
+        .commands(
+            collect_commands![
+                greet, 
+                get_person,
+                commands::chat::send_message
+            ]
+        )
         .events(collect_events![DemoEvent]);
 
     #[cfg(debug_assertions)] // only export bindings.ts in dev builds

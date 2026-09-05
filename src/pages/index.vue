@@ -3,6 +3,7 @@ import { Markdown } from "@comark/vue";
 import shiki from "@comark/vue/plugins/shiki";
 import { isTextUIPart, type UIMessage } from "ai";
 import { computed, onUnmounted, ref } from "vue";
+import { commands } from "../bindings";
 
 const input = ref("");
 
@@ -50,6 +51,8 @@ async function onSubmit() {
     parts: [{ type: "text", text }],
   });
   input.value = "";
+
+  await commands.sendMessage({ content: text, role: "user" });
 
   const reply = [
     `You said: "${text}" — here is a **mock streamed** reply:`,

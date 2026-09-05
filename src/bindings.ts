@@ -7,6 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	greet: (name: string) => __TAURI_INVOKE<string>("greet", { name }),
 	getPerson: () => __TAURI_INVOKE<Person>("get_person"),
+	sendMessage: (message: Message) => __TAURI_INVOKE<void>("send_message", { message }),
 };
 
 /** Events */
@@ -17,10 +18,17 @@ export const events = {
 /* Types */
 export type DemoEvent = string;
 
+export type Message = {
+	content: string,
+	role: Role,
+};
+
 export type Person = {
 	name: string,
 	age: number,
 };
+
+export type Role = "user" | "assistant" | "system";
 
 /* Tauri Specta runtime */
 type EventEmit<T> = [T] extends [null] ? () => Promise<void> : (payload: T) => Promise<void>;

@@ -1,0 +1,15 @@
+@import "tailwindcss";
+@import "@nuxt/ui";
+
+html.dark .shiki span {
+	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+	color: var(--shiki-dark) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+	background-color: var(--shiki-dark-bg) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+	font-style: var(--shiki-dark-font-style) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+	font-weight: var(--shiki-dark-font-weight) !important;
+	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+	text-decoration: var(--shiki-dark-text-decoration) !important;
+}

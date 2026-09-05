@@ -1,14 +1,56 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use specta_typescript::Typescript;
+use tauri_specta::{collect_commands, collect_events, Builder, Event};
+
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
+#[specta::specta] // <- lets specta see this command's types
 fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
+#[derive(Serialize, Type)]
+pub struct Person {
+    pub name: String,
+    pub age: i16,
+}
+
+#[tauri::command]
+#[specta::specta]
+fn get_person() -> Person {
+    Person {
+        name: "Alice".to_string(),
+        age: 30,
+    }
+}
+
+// A type-safe event. Emit it from Rust, listen for it on the frontend.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+pub struct DemoEvent(pub String);
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let builder = Builder::new()
+        .commands(collect_commands![greet, get_person])
+        .events(collect_events![DemoEvent]);
+
+    #[cfg(debug_assertions)] // only export bindings.ts in dev builds
+    builder
+        .export(Typescript::default(), "../src/bindings.ts")
+        .expect("Failed to export typescript bindings");
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![greet])
+        .invoke_handler(builder.invoke_handler()) // replaces generate_handler!
+        .setup(move |app| {
+            builder.mount_events(app); // required for events to work
+
+            // example: fire the event once on startup
+            // DemoEvent("hello from Rust".into()).emit(app).unwrap();
+
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

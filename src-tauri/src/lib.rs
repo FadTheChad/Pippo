@@ -55,10 +55,6 @@ pub fn run() {
             .await
             .expect("failed to connect to SQLite");
 
-        db.push_schema()
-            .await
-            .expect("failed to initialize SQLite schema");
-
         db
     });
 

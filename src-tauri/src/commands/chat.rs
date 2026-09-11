@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::ipc::Channel;
+use tauri::{ipc::Channel, State};
+use toasty::Db;
 
 use crate::ai;
 
@@ -22,8 +23,12 @@ pub struct Message {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn send_message(message: Message, channel: Channel<String>) -> Result<(), String> {
-    ai::ai::stream_response(message.content, channel)
+pub async fn send_message(
+    message: Message,
+    channel: Channel<String>,
+    db: State<'_, Db>,
+) -> Result<(), String> {
+    ai::ai::stream_response(message.content, channel, db.inner().clone())
         .await
         .map_err(|err| err.to_string())
 }

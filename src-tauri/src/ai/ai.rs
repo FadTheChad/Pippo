@@ -7,6 +7,7 @@ use rig::providers::openai;
 use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
 use serde::Deserialize;
 use tauri::ipc::Channel;
+use toasty::Db;
 
 #[derive(Debug, Deserialize, toasty::Model)]
 struct AiConfig {
@@ -32,8 +33,19 @@ fn get_config() -> Result<AiConfig, Box<dyn std::error::Error>> {
 pub async fn stream_response(
     prompt: String,
     channel: Channel<String>,
+    mut _db: Db,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = get_config()?;
+
+    // if prompt == "testing" {
+    //     toasty::create!(AiConfig {
+    //         api_key: config.api_key.clone(),
+    //         endpoint: config.endpoint.clone(),
+    //         model_name: config.model_name.clone()
+    //     })
+    //     .exec(&mut db)
+    //     .await?;
+    // }
 
     let client = openai::Client::builder()
         .api_key(config.api_key)

@@ -2,7 +2,7 @@
 import { Markdown } from "@comark/vue";
 import shiki from "@comark/vue/plugins/shiki";
 import { Channel } from "@tauri-apps/api/core";
-import { isTextUIPart, type UIMessage } from "ai";
+import { type ChatStatus, isTextUIPart, type UIMessage } from "ai";
 import { computed, ref } from "vue";
 import { commands } from "../bindings";
 
@@ -38,7 +38,9 @@ const messages = ref<UIMessage[]>([
 ]);
 
 const streamingId = ref<string | null>(null);
-const status = computed(() => (streamingId.value ? "streaming" : "ready"));
+const status = computed<ChatStatus>(() =>
+  streamingId.value ? "streaming" : "ready",
+);
 
 async function onSubmit() {
   const text = input.value.trim();
@@ -140,7 +142,7 @@ async function onSubmit() {
           </template>
         </UChatMessages>
         <UChatPrompt v-model="input" class="sticky bottom-6" @submit="onSubmit">
-          <UChatPromptSubmit />
+          <UChatPromptSubmit :status="status" />
         </UChatPrompt>
       </div>
     </div>

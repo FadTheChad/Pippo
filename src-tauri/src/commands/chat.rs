@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::ipc::Channel;
 
 use crate::ai;
 
@@ -21,11 +22,8 @@ pub struct Message {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn send_message(message: Message) {
-    match ai::ai::stream_response().await {
-        Ok(resp) => println!("Message has been recieved: {resp:#?}"),
-        Err(err) => eprintln!("{}", err),
-    }
-
-    println!("Message has been recieved: {message:#?}");
+pub async fn send_message(message: Message, channel: Channel<String>) -> Result<(), String> {
+    ai::ai::stream_response(message.content, channel)
+        .await
+        .map_err(|err| err.to_string())
 }

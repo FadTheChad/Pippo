@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue";
 import shiki from "@comark/vue/plugins/shiki";
+import { Channel } from "@tauri-apps/api/core";
 import { isTextUIPart, type UIMessage } from "ai";
-import { computed, onUnmounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { commands } from "../bindings";
 
 const input = ref("");
@@ -39,8 +40,6 @@ const messages = ref<UIMessage[]>([
 const streamingId = ref<string | null>(null);
 const status = computed(() => (streamingId.value ? "streaming" : "ready"));
 
-let streamTimer: ReturnType<typeof setInterval> | undefined;
-
 async function onSubmit() {
   const text = input.value.trim();
   if (!text || streamingId.value) return;
@@ -51,27 +50,6 @@ async function onSubmit() {
     parts: [{ type: "text", text }],
   });
   input.value = "";
-
-  await commands.sendMessage({
-    content: text,
-    role: "user",
-    parts: [] as string[],
-    tokens: null,
-  });
-
-  const reply = [
-    `You said: "${text}" — here is a **mock streamed** reply:`,
-    "",
-    "- It arrives chunk by chunk",
-    "- `Markdown` re-parses on every chunk",
-    "- Code blocks highlight as they complete:",
-    "",
-    "```ts",
-    "const stream = (text: string, n: number) => text.slice(0, n)",
-    "```",
-    "",
-    "Wire this up to a real backend later to replace the mock.",
-  ].join("\n");
 
   const assistantId = crypto.randomUUID();
 
@@ -87,20 +65,33 @@ async function onSubmit() {
   const targetMsg = messages.value[messages.value.length - 1];
   const part = targetMsg?.parts[0];
 
-  if (!part || !isTextUIPart(part)) return;
+  if (!part || !isTextUIPart(part)) {
+    streamingId.value = null;
+    return;
+  }
 
-  let index = 0;
-  streamTimer = setInterval(() => {
-    index += 3;
-    part.text = reply.slice(0, index); // Now triggers Vue reactivity on every tick
-    if (index >= reply.length) {
-      clearInterval(streamTimer);
-      streamingId.value = null;
-    }
-  }, 24);
+  const channel = new Channel<string>();
+
+  channel.onmessage = (chunk) => {
+    part.text += chunk;
+  };
+
+  try {
+    await commands.sendMessage(
+      {
+        content: text,
+        role: "user",
+        parts: [],
+        tokens: null,
+      },
+      channel,
+    );
+  } catch (error) {
+    console.error("AI request failed:", error);
+  } finally {
+    streamingId.value = null;
+  }
 }
-
-onUnmounted(() => clearInterval(streamTimer));
 </script>
 
 <template>

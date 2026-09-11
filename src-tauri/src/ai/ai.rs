@@ -1,31 +1,59 @@
+use std::fs;
+
 use futures::StreamExt;
 use rig::agent::MultiTurnStreamItem;
 use rig::client::AgentClientExt;
 use rig::providers::openai;
 use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
+use serde::Deserialize;
+use tauri::ipc::Channel;
 
-pub async fn stream_response() -> Result<(), Box<dyn std::error::Error>> {
+#[derive(Debug, Deserialize)]
+struct AiConfig {
+    api_key: String,
+    endpoint: String,
+    model_name: String,
+}
+
+fn get_config() -> Result<AiConfig, Box<dyn std::error::Error>> {
+    println!("cwd = {}", std::env::current_dir()?.display());
+
+    let contents = fs::read_to_string("config.json")?;
+    let config: AiConfig = serde_json::from_str(&contents)?;
+
+    Ok(config)
+}
+
+pub async fn stream_response(
+    prompt: String,
+    channel: Channel<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let config = get_config()?;
+
     let client = openai::Client::builder()
-        .api_key("test")
-        .base_url("test")
-        .build()?;
+        .api_key(config.api_key)
+        .base_url(config.endpoint)
+        .build()?
+        .completions_api();
 
     let agent = client
-        .agent("gpt-5.5")
+        .agent(config.model_name)
         .preamble("You are a helpful assistant.")
-        .temperature(0.7)
+        .temperature(1.0)
         .build();
 
-    let mut stream = agent
-        .stream_prompt("Tell me a short story about a robot.")
-        .await;
+    let mut stream = agent.stream_prompt(prompt).await;
 
     while let Some(item) = stream.next().await {
         match item? {
             MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::Text(text)) => {
-                print!("{}", text.text);
+                channel.send(text.text)?;
             }
-            MultiTurnStreamItem::FinalResponse(_) => println!(),
+
+            MultiTurnStreamItem::FinalResponse(_) => {
+                break;
+            }
+
             _ => {}
         }
     }

@@ -8,8 +8,13 @@ use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, toasty::Model)]
 struct AiConfig {
+    #[key]
+    #[auto]
+    #[serde(default)]
+    id: u64,
+
     api_key: String,
     endpoint: String,
     model_name: String,

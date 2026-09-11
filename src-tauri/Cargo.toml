@@ -26,7 +26,8 @@ specta = "=2.0.0-rc.25"
 specta-typescript = "0.0.12"
 tauri-specta = { version = "=2.0.0-rc.25", features = ["derive", "typescript"] }
 rig = "0.42.0"
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1.53.1", features = ["full"] }
+toasty = { version = "0.10", features = ["sqlite"] }
 futures = "0.3.34"
 
 

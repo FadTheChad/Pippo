@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Typescript;
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
+use toasty::Db;
 
 pub mod ai;
 pub mod commands;
@@ -47,14 +48,26 @@ pub fn run() {
         .export(Typescript::default(), "../src/bindings.ts")
         .expect("Failed to export typescript bindings");
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .invoke_handler(builder.invoke_handler()) // replaces generate_handler!
-        .setup(move |app| {
-            builder.mount_events(app); // required for events to work
+    let db = tauri::async_runtime::block_on(async {
+        let db = Db::builder()
+            .models(toasty::models!(crate::*))
+            .connect("sqlite://data.db")
+            .await
+            .expect("failed to connect to SQLite");
 
-            // example: fire the event once on startup
-            // DemoEvent("hello from Rust".into()).emit(app).unwrap();
+        db.push_schema()
+            .await
+            .expect("failed to initialize SQLite schema");
+
+        db
+    });
+
+    tauri::Builder::default()
+        .manage(db)
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(builder.invoke_handler())
+        .setup(move |app| {
+            builder.mount_events(app);
 
             Ok(())
         })

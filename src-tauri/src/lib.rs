@@ -58,8 +58,11 @@ pub fn run() {
         db
     });
 
+    let ai = ai::ai::AiService::new();
+
     tauri::Builder::default()
         .manage(db)
+        .manage(ai)
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(builder.invoke_handler())
         .setup(move |app| {

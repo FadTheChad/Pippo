@@ -1,6 +1,28 @@
 <script setup lang="ts">
 import { Markdown } from "@comark/vue";
+
+// -- SHIKI --
 import shiki from "@comark/vue/plugins/shiki";
+import c from "@shikijs/langs/c";
+import cpp from "@shikijs/langs/cpp";
+import css from "@shikijs/langs/css";
+import diff from "@shikijs/langs/diff";
+import dockerfile from "@shikijs/langs/dockerfile";
+import go from "@shikijs/langs/go";
+import graphql from "@shikijs/langs/graphql";
+import html from "@shikijs/langs/html";
+import java from "@shikijs/langs/java";
+import kotlin from "@shikijs/langs/kotlin";
+import php from "@shikijs/langs/php";
+import python from "@shikijs/langs/python";
+import ruby from "@shikijs/langs/ruby";
+import rust from "@shikijs/langs/rust";
+import sql from "@shikijs/langs/sql";
+import swift from "@shikijs/langs/swift";
+import toml from "@shikijs/langs/toml";
+import xml from "@shikijs/langs/xml";
+// -- SHIKI --
+
 import { Channel } from "@tauri-apps/api/core";
 import { type ChatStatus, isTextUIPart, type UIMessage } from "ai";
 import { computed, ref } from "vue";
@@ -38,8 +60,10 @@ const messages = ref<UIMessage[]>([
 ]);
 
 const streamingId = ref<string | null>(null);
+const pending = ref(false);
+
 const status = computed<ChatStatus>(() =>
-  streamingId.value ? "streaming" : "ready",
+  pending.value ? "submitted" : streamingId.value ? "streaming" : "ready",
 );
 
 async function onSubmit() {
@@ -72,9 +96,11 @@ async function onSubmit() {
     return;
   }
 
+  pending.value = true;
   const channel = new Channel<string>();
 
   channel.onmessage = (chunk) => {
+    if (pending.value) pending.value = false;
     part.text += chunk;
   };
 
@@ -129,10 +155,17 @@ async function onSubmit() {
                   <Markdown
                     :value="part.text"
                     :streaming="message.id === streamingId"
-                    :plugins="[shiki()]"
+                    :plugins="[shiki({ languages: [html, css, python, sql, go, rust, java, c, cpp, ruby, php, swift, kotlin, diff, dockerfile, xml, toml, graphql]})]"
                     class="*:first:mt-0 *:last:mb-0"
                     caret
                   />
+                  <template #fallback>
+                    <div class="flex flex-col gap-2 w-full">
+                      <USkeleton class="h-4 w-3/4" />
+                      <USkeleton class="h-4 w-1/2" />
+                      <USkeleton class="h-4 w-5/6" />
+                    </div>
+                  </template>
                 </Suspense>
                 <p v-else class="whitespace-pre-wrap">
                   {{ part.text }}

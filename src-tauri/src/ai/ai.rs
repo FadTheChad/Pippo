@@ -28,14 +28,13 @@ async fn get_config(mut db: Db) -> Result<AiConfig, Box<dyn std::error::Error>> 
     Ok(config.unwrap())
 }
 
+// Rather than building the client everytime we send a req to ai, we only build it when AiConfig changes.
+// Agent can be built every req tho (i think)
 struct CachedClient {
     config: AiConfig,
     client: openai::Client,
 }
 
-/// Owns the rig OpenAI client and only rebuilds it (fresh TLS + connection
-/// pool) when the stored `AiConfig` actually changes. Put one in Tauri's
-/// managed state and share it across commands: `app.manage(AiService::new())`.
 #[derive(Default)]
 pub struct AiService {
     cache: RwLock<Option<CachedClient>>,
@@ -46,7 +45,7 @@ impl AiService {
         Self::default()
     }
 
-    async fn client_for(
+    async fn get_client(
         &self,
         config: &AiConfig,
     ) -> Result<openai::Client, Box<dyn std::error::Error>> {
@@ -57,8 +56,6 @@ impl AiService {
             }
         }
 
-        // Slow path: rebuild. Re-check after acquiring the write lock in
-        // case another task raced us here and already rebuilt it.
         let mut cache = self.cache.write().await;
         if let Some(cached) = cache.as_ref() {
             if &cached.config == config {
@@ -85,7 +82,7 @@ impl AiService {
         db: Db,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let config = get_config(db).await?;
-        let client = self.client_for(&config).await?.completions_api();
+        let client = self.get_client(&config).await?.completions_api();
 
         let agent = client
             .agent(config.model_name)

@@ -1,8 +1,9 @@
+use super::StreamEvent;
 use futures::StreamExt;
 use rig::agent::MultiTurnStreamItem;
 use rig::client::AgentClientExt;
 use rig::providers::openai;
-use rig::streaming::{StreamedAssistantContent, StreamingPrompt};
+use rig::streaming::{StreamedAssistantContent, StreamingPrompt, ToolCallDeltaContent};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use toasty::Db;
@@ -78,7 +79,7 @@ impl AiService {
     pub async fn stream_response(
         &self,
         prompt: String,
-        channel: Channel<String>,
+        channel: Channel<StreamEvent>,
         db: Db,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let config = get_config(db).await?;
@@ -88,32 +89,55 @@ impl AiService {
             .agent(config.model_name)
             .preamble("You are a helpful assistant.")
             .temperature(1.0)
+            .tool(super::tools::GetPackage)
             .build();
 
-        let mut stream = agent.stream_prompt(prompt).await;
+        let mut stream = agent.stream_prompt(prompt).max_turns(10).await;
 
         while let Some(item) = stream.next().await {
             match item? {
-                MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::Text(text)) => {
-                    channel.send(text.text)?;
+                MultiTurnStreamItem::StreamAssistantItem(content) => match content {
+                    StreamedAssistantContent::Text(text) => {
+                        channel.send(StreamEvent::TextDelta { text: text.text })?;
+                    }
+                    StreamedAssistantContent::ReasoningDelta { reasoning, .. } => {
+                        channel.send(StreamEvent::ReasoningDelta { text: reasoning })?;
+                    }
+                    StreamedAssistantContent::Reasoning { .. } => {
+                        channel.send(StreamEvent::ReasoningDone)?;
+                    }
+                    StreamedAssistantContent::ToolCall {
+                        tool_call,
+                        internal_call_id,
+                    } => {
+                        let arguments = serde_json::to_string(&tool_call.function.arguments)
+                            .unwrap_or_default();
+                        channel.send(StreamEvent::ToolCallStart {
+                            id: internal_call_id,
+                            name: tool_call.function.name,
+                            arguments,
+                        })?;
+                    }
+                    StreamedAssistantContent::ToolCallDelta {
+                        internal_call_id,
+                        content,
+                    } => {
+                        let delta = match content {
+                            ToolCallDeltaContent::Name(n) => n,
+                            ToolCallDeltaContent::Delta(fragment) => fragment,
+                        };
+                        channel.send(StreamEvent::ToolCallDelta {
+                            id: internal_call_id,
+                            delta,
+                        })?;
+                    }
+                    _ => {}
+                },
+                MultiTurnStreamItem::StreamUserItem(_) => {}
+                MultiTurnStreamItem::FinalResponse(_) => {
+                    channel.send(StreamEvent::Done)?;
+                    break;
                 }
-                MultiTurnStreamItem::StreamAssistantItem(
-                    StreamedAssistantContent::ReasoningDelta {
-                        reasoning,
-                        id: _,
-                        provider_id: _,
-                    },
-                ) => {
-                    print!("{}", reasoning);
-                }
-                MultiTurnStreamItem::StreamAssistantItem(StreamedAssistantContent::Reasoning {
-                    reasoning: _,
-                    id: _,
-                }) => {
-                    println!();
-                    println!("Finished Reasoning");
-                }
-                MultiTurnStreamItem::FinalResponse(_) => break,
                 _ => {}
             }
         }

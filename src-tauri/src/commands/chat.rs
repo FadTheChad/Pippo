@@ -3,7 +3,7 @@ use specta::Type;
 use tauri::{ipc::Channel, State};
 use toasty::Db;
 
-use crate::ai::ai::AiService;
+use crate::ai::{ai::AiService, StreamEvent};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -25,7 +25,7 @@ pub struct Message {
 #[specta::specta]
 pub async fn send_message(
     message: Message,
-    channel: Channel<String>,
+    channel: Channel<StreamEvent>,
     db: State<'_, Db>,
     ai: State<'_, AiService>,
 ) -> Result<(), String> {

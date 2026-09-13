@@ -26,7 +26,7 @@ import xml from "@shikijs/langs/xml";
 import { Channel } from "@tauri-apps/api/core";
 import { type ChatStatus, isTextUIPart, type UIMessage } from "ai";
 import { computed, ref } from "vue";
-import { commands } from "../bindings";
+import { commands, type StreamEvent } from "../bindings";
 
 const input = ref("");
 
@@ -97,11 +97,16 @@ async function onSubmit() {
   }
 
   pending.value = true;
-  const channel = new Channel<string>();
+  const channel = new Channel<StreamEvent>();
 
   channel.onmessage = (chunk) => {
     if (pending.value) pending.value = false;
-    part.text += chunk;
+
+    switch (chunk.event) {
+      case "textDelta":
+        part.text += chunk.text;
+        break;
+    }
   };
 
   try {

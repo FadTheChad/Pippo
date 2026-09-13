@@ -7,7 +7,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	greet: (name: string) => __TAURI_INVOKE<string>("greet", { name }),
 	getPerson: () => __TAURI_INVOKE<Person>("get_person"),
-	sendMessage: (message: Message, channel: Channel<string>) => typedError<null, string>(__TAURI_INVOKE("send_message", { message, channel })),
+	sendMessage: (message: Message, channel: Channel<StreamEvent>) => typedError<null, string>(__TAURI_INVOKE("send_message", { message, channel })),
 };
 
 /** Events */
@@ -31,6 +31,9 @@ export type Person = {
 };
 
 export type Role = "user" | "assistant" | "system";
+
+/**  A single chunk streamed from the AI backend to the frontend. */
+export type StreamEvent = { event: "textDelta"; text: string } | { event: "reasoningDelta"; text: string } | { event: "reasoningDone" } | { event: "toolCallStart"; id: string; name: string; arguments: string } | { event: "toolCallDelta"; id: string; delta: string } | { event: "toolResult"; id: string; result: string } | { event: "done" } | { event: "error"; message: string };
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

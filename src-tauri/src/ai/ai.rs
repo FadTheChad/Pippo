@@ -2,8 +2,11 @@ use super::StreamEvent;
 use futures::StreamExt;
 use rig::agent::MultiTurnStreamItem;
 use rig::client::AgentClientExt;
+use rig::message::ToolResultContent;
 use rig::providers::openai;
-use rig::streaming::{StreamedAssistantContent, StreamingPrompt, ToolCallDeltaContent};
+use rig::streaming::{
+    StreamedAssistantContent, StreamedUserContent, StreamingPrompt, ToolCallDeltaContent,
+};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 use toasty::Db;
@@ -133,7 +136,26 @@ impl AiService {
                     }
                     _ => {}
                 },
-                MultiTurnStreamItem::StreamUserItem(_) => {}
+                MultiTurnStreamItem::StreamUserItem(StreamedUserContent::ToolResult {
+                    tool_result,
+                    internal_call_id,
+                }) => {
+                    let result = tool_result
+                        .content
+                        .iter()
+                        .map(|c| match c {
+                            ToolResultContent::Text(t) => t.text.clone(),
+                            ToolResultContent::Image(_) => "[image]".to_string(),
+                            ToolResultContent::Json { value } => value.to_string(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n");
+
+                    channel.send(StreamEvent::ToolResult {
+                        id: internal_call_id,
+                        result,
+                    })?;
+                }
                 MultiTurnStreamItem::FinalResponse(_) => {
                     channel.send(StreamEvent::Done)?;
                     break;

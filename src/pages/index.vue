@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { useChat } from "@ai-sdk/vue";
 import { Markdown } from "@comark/vue";
-
-// -- SHIKI --
 import shiki from "@comark/vue/plugins/shiki";
+import { isPartStreaming, isToolStreaming } from "@nuxt/ui/utils/ai";
 import c from "@shikijs/langs/c";
 import cpp from "@shikijs/langs/cpp";
 import css from "@shikijs/langs/css";
@@ -21,82 +21,51 @@ import sql from "@shikijs/langs/sql";
 import swift from "@shikijs/langs/swift";
 import toml from "@shikijs/langs/toml";
 import xml from "@shikijs/langs/xml";
-
-// -- SHIKI --
-
-import { isPartStreaming, isToolStreaming } from "@nuxt/ui/utils/ai";
-
-import { Channel } from "@tauri-apps/api/core";
-import {
-  type ChatStatus,
-  type DynamicToolUIPart,
-  getToolName,
-  isReasoningUIPart,
-  isTextUIPart,
-  isToolUIPart,
-  type ReasoningUIPart,
-  type TextUIPart,
-  type ToolUIPart,
-  type UIDataTypes,
-  type UIMessage,
-  type UIMessagePart,
-  type UITools,
-} from "ai";
-import { computed, ref } from "vue";
-import { commands, type StreamEvent } from "../bindings";
+import type { DynamicToolUIPart, ToolUIPart } from "ai";
+import { getToolName, isReasoningUIPart, isTextUIPart, isToolUIPart } from "ai";
+import { ref } from "vue";
+import { TauriChatTransport } from "../transport";
 
 const input = ref("");
 
-// Seeded with a fake exchange so there's something on screen immediately —
-// no backend call needed to see the UI.
-const messages = ref<UIMessage[]>([
-  {
-    id: crypto.randomUUID(),
-    role: "user",
-    parts: [{ type: "text", text: "Hey, can you show me a quick example?" }],
-  },
-  {
-    id: crypto.randomUUID(),
-    role: "assistant",
-    parts: [
-      {
-        type: "text",
-        text: [
-          "Sure — here's a **mock** message with some markdown:",
-          "",
-          "- Bullet one",
-          "- Bullet two",
-          "",
-          "```ts",
-          "const greet = (name: string) => `Hello, ${name}!`",
-          "```",
-        ].join("\n"),
-      },
-    ],
-  },
-]);
+const transport = new TauriChatTransport();
 
-const streamingId = ref<string | null>(null);
-const pending = ref(false);
-const errorMsg = ref<Error | undefined>();
-
-const status = computed<ChatStatus>(() =>
-  pending.value ? "submitted" : streamingId.value ? "streaming" : "ready",
-);
+const { messages, sendMessage, status, error } = useChat({
+  transport,
+  messages: [
+    {
+      id: crypto.randomUUID(),
+      role: "user",
+      parts: [
+        {
+          type: "text",
+          text: "Hey, can you show me a quick example?",
+        },
+      ],
+    },
+    {
+      id: crypto.randomUUID(),
+      role: "assistant",
+      parts: [
+        {
+          type: "text",
+          text: [
+            "Sure — here's a **mock** message with some markdown:",
+            "",
+            "- Bullet one",
+            "- Bullet two",
+            "",
+            "```ts",
+            "const greet = (name: string) => `Hello, ${name}!`",
+            "```",
+          ].join("\n"),
+        },
+      ],
+    },
+  ],
+});
 
 type SomeTool = DynamicToolUIPart | ToolUIPart;
-
-function pushPart<T extends UIMessagePart<UIDataTypes, UITools>>(
-  parts: UIMessage["parts"],
-  part: T,
-): T {
-  parts.push(part);
-  return parts[parts.length - 1] as T;
-}
-
-function markDone(part: TextUIPart | ReasoningUIPart | null) {
-  if (part) part.state = "done";
-}
 
 function toolStatusText(part: SomeTool) {
   const name = getToolName(part);
@@ -125,128 +94,16 @@ function formatToolPart(part: SomeTool) {
 
 async function onSubmit() {
   const text = input.value.trim();
-  if (!text || streamingId.value) return;
 
-  messages.value.push({
-    id: crypto.randomUUID(),
-    role: "user",
-    parts: [{ type: "text", text }],
-  });
+  if (!text || status.value !== "ready") {
+    return;
+  }
+
   input.value = "";
 
-  const assistantId = crypto.randomUUID();
-  messages.value.push({ id: assistantId, role: "assistant", parts: [] });
-
-  const assistantMessage = messages.value[messages.value.length - 1];
-
-  streamingId.value = assistantId;
-  pending.value = true;
-  errorMsg.value = undefined;
-
-  let activeText: TextUIPart | null = null;
-  let activeReasoning: ReasoningUIPart | null = null;
-  const toolParts = new Map<string, SomeTool>();
-
-  const channel = new Channel<StreamEvent>();
-
-  channel.onmessage = (chunk) => {
-    if (pending.value) pending.value = false;
-
-    switch (chunk.event) {
-      case "textDelta": {
-        if (!activeText) {
-          activeText = pushPart<TextUIPart>(assistantMessage.parts, {
-            type: "text",
-            text: "",
-            state: "streaming",
-          });
-        }
-        activeText.text += chunk.text;
-        break;
-      }
-      case "reasoningDelta": {
-        if (!activeReasoning) {
-          activeReasoning = pushPart<ReasoningUIPart>(assistantMessage.parts, {
-            type: "reasoning",
-            text: "",
-            state: "streaming",
-          });
-        }
-        activeReasoning.text += chunk.text;
-        break;
-      }
-      case "reasoningDone": {
-        markDone(activeReasoning);
-        activeReasoning = null;
-        break;
-      }
-      case "toolCallStart": {
-        markDone(activeText);
-        activeText = null;
-        markDone(activeReasoning);
-        activeReasoning = null;
-
-        let input: unknown = chunk.arguments;
-        try {
-          input = JSON.parse(chunk.arguments);
-        } catch {
-          // Not JSON — keep the raw string.
-        }
-
-        const toolPart = pushPart(assistantMessage.parts, {
-          type: `tool-${chunk.name}`,
-          toolCallId: chunk.id,
-          state: "input-available",
-          input,
-        });
-        toolParts.set(chunk.id, toolPart);
-        break;
-      }
-      case "toolCallDelta": {
-        break;
-      }
-      case "toolResult": {
-        const toolPart = toolParts.get(chunk.id);
-        if (toolPart) {
-          toolPart.state = "output-available";
-          toolPart.output = chunk.result;
-        }
-        break;
-      }
-      case "done": {
-        markDone(activeText);
-        markDone(activeReasoning);
-        break;
-      }
-      case "error": {
-        errorMsg.value = new Error(chunk.message);
-        for (const toolPart of toolParts.values()) {
-          if (toolPart.state !== "output-available") {
-            toolPart.state = "output-error";
-            toolPart.errorText = chunk.message;
-          }
-        }
-        markDone(activeText);
-        markDone(activeReasoning);
-        break;
-      }
-    }
-  };
-
-  try {
-    await commands.sendMessage(
-      { content: text, role: "user", parts: [], tokens: null },
-      channel,
-    );
-  } catch (error) {
-    console.error("AI request failed:", error);
-    errorMsg.value = error instanceof Error ? error : new Error(String(error));
-    markDone(activeText);
-    markDone(activeReasoning);
-  } finally {
-    streamingId.value = null;
-    pending.value = false;
-  }
+  await sendMessage({
+    text,
+  });
 }
 
 const markdownPlugins = [
@@ -284,8 +141,10 @@ const markdownPlugins = [
         <UIcon name="i-lucide-bot" class="size-5 text-primary" />
         <span>Pippo Chat</span>
       </div>
+
       <UColorModeButton />
     </header>
+
     <div class="flex-1 overflow-y-auto">
       <div
         class="mx-auto flex min-h-full w-full max-w-3xl flex-col gap-4 px-4 py-6"
@@ -294,9 +153,7 @@ const markdownPlugins = [
           :messages="messages"
           :status="status"
           should-auto-scroll
-          :ui="{
-            viewport: 'top-auto bottom-28',
-          }"
+          :spacing-offset="112"
         >
           <template #content="{ message }">
             <template
@@ -337,6 +194,7 @@ const markdownPlugins = [
                     class="*:first:mt-0 *:last:mb-0"
                     caret
                   />
+
                   <template #fallback>
                     <div class="flex flex-col gap-2 w-full">
                       <USkeleton class="h-4 w-3/4" />
@@ -354,7 +212,7 @@ const markdownPlugins = [
         </UChatMessages>
         <UChatPrompt
           v-model="input"
-          :error="errorMsg"
+          :error="error"
           class="sticky bottom-6"
           @submit="onSubmit"
         >

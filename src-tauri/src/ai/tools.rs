@@ -1,3 +1,5 @@
+//! Tools the model may call.
+
 use rig::rig_tool;
 use rig::tool::ToolExecutionError;
 

@@ -5,15 +5,17 @@ import { routes } from "vue-router/auto-routes";
 
 import App from "./App.vue";
 import "./assets/main.css";
+import { installExternalLinkHandler } from "./lib/markdown";
 
 const app = createApp(App);
 
 const router = createRouter({
-	routes: routes,
-	history: createWebHashHistory(),
+  routes: routes,
+  history: createWebHashHistory(),
 });
 
 app.use(router);
 app.use(ui);
 
 app.mount("#app");
+installExternalLinkHandler();

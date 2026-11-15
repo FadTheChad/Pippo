@@ -1,33 +1,36 @@
 {
-	"name": "pippo",
-	"private": true,
-	"version": "0.1.0",
-	"type": "module",
-	"scripts": {
-		"dev": "vite",
-		"build": "vite build && vue-tsc --noEmit",
-		"preview": "vite preview",
-		"tauri": "tauri"
-	},
-	"dependencies": {
-		"@ai-sdk/vue": "^4.0.100",
-		"@comark/vue": "^0.6.2",
-		"@nuxt/ui": "^4.11.0",
-		"@tauri-apps/api": "^2",
-		"@tauri-apps/plugin-opener": "^2",
-		"ai": "^7.0.93",
-		"shiki": "^4.4.3",
-		"tailwindcss": "^4.3.3",
-		"vue": "^3.5.13",
-		"vue-router": "^5.3.1"
-	},
-	"devDependencies": {
-		"@biomejs/biome": "2.5.12",
-		"@tauri-apps/cli": "^2",
-		"@vitejs/plugin-vue": "^6.0.7",
-		"typescript": "~6.0.3",
-		"vite": "^8.0.16",
-		"vite-plugin-vue-devtools": "^8.2.1",
-		"vue-tsc": "^3.3.5"
-	}
+  "name": "pippo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@ai-sdk/vue": "^4.0.100",
+    "@comark/vue": "^0.6.2",
+    "@nuxt/ui": "^4.11.0",
+    "@shikijs/langs": "^4.6.0",
+    "@shikijs/themes": "^4.6.0",
+    "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-opener": "^2",
+    "ai": "^7.0.173",
+    "shiki": "^4.6.0",
+    "tailwindcss": "^4.3.3",
+    "vue": "^3.5.13",
+    "vue-router": "^5.3.1"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.12",
+    "@tauri-apps/cli": "^2",
+    "@types/node": "^26.6.6",
+    "@vitejs/plugin-vue": "^6.0.7",
+    "typescript": "~6.0.3",
+    "vite": "^8.0.16",
+    "vite-plugin-vue-devtools": "^8.2.1",
+    "vue-tsc": "^3.3.5"
+  }
 }

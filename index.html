@@ -1,14 +1,26 @@
 <!doctype html>
 <html lang="en">
-	<head>
-		<meta charset="UTF-8">
-		<link rel="icon" type="image/svg+xml" href="/vite.svg">
-		<meta name="viewport" content="width=device-width, initial-scale=1.0">
-		<title>Tauri + Vue + Typescript App</title>
-	</head>
+  <head>
+    <meta charset="UTF-8">
+    <link rel="icon" type="image/svg+xml" href="/tauri.svg">
+    <meta name="color-scheme" content="dark light">
+    <script>
+    (() => {
+      const m = localStorage.getItem("nuxt-ui-color-mode");
+      const dark = m
+        ? m === "dark" ||
+          (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
+        : matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.style.background = dark ? "#1d1b18" : "#faf6ec";
+      document.documentElement.classList.toggle("dark", dark);
+    })();
+    </script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pippo</title>
+  </head>
 
-	<body>
-		<div id="app" class="isolate"></div>
-		<script type="module" src="/src/main.ts"></script>
-	</body>
+  <body>
+    <div id="app" class="isolate"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
 </html>

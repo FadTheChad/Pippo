@@ -1,5 +1,5 @@
 <template>
-  <UApp>
+  <UApp :toaster="{ position: 'bottom-right' }">
     <RouterView />
   </UApp>
 </template>

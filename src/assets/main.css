@@ -1,15 +1,202 @@
 @import "tailwindcss";
 @import "@nuxt/ui";
 
+/*
+ * Pippo theme: warm paper / charcoal neutrals and a single ochre accent,
+ * loosely in the spirit of gruvbox. One small radius, flat surfaces,
+ * hairline borders, one focus style.
+ */
+@theme static {
+  --font-sans:
+    Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
+    sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo,
+    monospace;
+
+  /* neutral: warm greys */
+  --color-warm-50: #f7f3ea;
+  --color-warm-100: #ede7d9;
+  --color-warm-200: #ddd5c3;
+  --color-warm-300: #c4baa5;
+  --color-warm-400: #a09581;
+  --color-warm-500: #7f7565;
+  --color-warm-600: #62594d;
+  --color-warm-700: #3f3a33;
+  --color-warm-800: #2a2622;
+  --color-warm-900: #1d1b18;
+  --color-warm-950: #141210;
+
+  /* primary: ochre */
+  --color-ochre-50: #fbf3e6;
+  --color-ochre-100: #f5e2c3;
+  --color-ochre-200: #ecc98c;
+  --color-ochre-300: #e0ad5c;
+  --color-ochre-400: #d3913a;
+  --color-ochre-500: #c47a2a;
+  --color-ochre-600: #a8611f;
+  --color-ochre-700: #864a1b;
+  --color-ochre-800: #6d3c1c;
+  --color-ochre-900: #5a321a;
+  --color-ochre-950: #33190b;
+}
+
+:root {
+  /* Radius scale from Nuxt UI: sm 3px, md 4.5px, lg 6px, xl 9px */
+  --ui-radius: 0.1875rem;
+  --ui-bg: #faf6ec;
+  --ui-bg-muted: #f3eee1;
+  --ui-bg-elevated: #ede7d9;
+  --ui-bg-accented: #ddd5c3;
+  --ui-border: #e3dccb;
+  --ui-border-muted: #ebe5d6;
+  --ui-border-accented: #cfc6b1;
+}
+
+.dark {
+  --ui-bg: #1d1b18;
+  --ui-bg-muted: #22201c;
+  --ui-bg-elevated: #2a2622;
+  --ui-bg-accented: #36312b;
+  --ui-border: #312d27;
+  --ui-border-muted: #27241f;
+  --ui-border-accented: #433d35;
+}
+
+html {
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background: var(--ui-bg);
+}
+
+body {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--ui-primary) 30%, transparent);
+}
+
+/* Thin scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-border-accented) transparent;
+}
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ui-border-accented);
+  border-radius: 0;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--ui-text-dimmed);
+}
+
+/*
+ * One focus style: a 2px inset ring in the primary colour. Inset, so it
+ * always follows the element's own radius (no mismatched curves).
+ * Text fields draw their own ring and have the outline removed.
+ */
+button:focus-visible,
+a:focus-visible,
+[role="button"]:focus-visible,
+[role="menuitem"]:focus-visible,
+[role="option"]:focus-visible,
+[role="tab"]:focus-visible {
+  outline: 2px solid var(--ui-primary);
+  outline-offset: -2px;
+}
+input:focus-visible,
+textarea:focus-visible,
+[contenteditable]:focus-visible {
+  outline: none;
+}
+
+/* Utilities */
+.app-drag {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+/*
+ * Floating acrylic surface (prompt bar). Registered as a Tailwind utility so
+ * it sits in the utilities layer and composes with ring/shadow utilities
+ * instead of overriding them. Pair with `ring ring-default shadow-lg`.
+ */
+@utility acrylic {
+  background-color: color-mix(in oklab, var(--ui-bg) 68%, transparent);
+  backdrop-filter: blur(20px) saturate(1.5);
+  -webkit-backdrop-filter: blur(20px) saturate(1.5);
+}
+.fade-in {
+  animation: fade-in 0.18s ease-out both;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Markdown prose */
+.prose pre {
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+}
+.prose :not(pre) > code {
+  background: var(--ui-bg-elevated);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-sm);
+  padding: 0.1em 0.35em;
+  font-size: 0.875em;
+}
+.prose table {
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--radius-md);
+  overflow: hidden;
+}
+.prose th {
+  background: var(--ui-bg-elevated);
+}
+.prose td,
+.prose th {
+  border-bottom: 1px solid var(--ui-border);
+  padding: 0.5rem 0.75rem;
+}
+.prose tr:last-child td {
+  border-bottom: 0;
+}
+.prose blockquote {
+  border-left: 2px solid var(--ui-primary);
+  padding: 0.125rem 1rem;
+}
+
 html.dark .shiki span {
-	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
-	color: var(--shiki-dark) !important;
-	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
-	background-color: var(--shiki-dark-bg) !important;
-	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
-	font-style: var(--shiki-dark-font-style) !important;
-	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
-	font-weight: var(--shiki-dark-font-weight) !important;
-	/* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
-	text-decoration: var(--shiki-dark-text-decoration) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+  color: var(--shiki-dark) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+  background-color: var(--shiki-dark-bg) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+  font-style: var(--shiki-dark-font-style) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+  font-weight: var(--shiki-dark-font-weight) !important;
+  /* biome-ignore lint/complexity/noImportantStyles: Code Blocks */
+  text-decoration: var(--shiki-dark-text-decoration) !important;
 }

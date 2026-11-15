@@ -5,28 +5,18 @@ use specta::Type;
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum StreamEvent {
-    TextDelta {
-        text: String,
-    },
-    ReasoningDelta {
-        text: String,
-    },
+    TextDelta { text: String },
+    ReasoningDelta { text: String },
     ReasoningDone,
-    ToolCallStart {
-        id: String,
-        name: String,
-        arguments: String,
-    },
-    ToolCallDelta {
-        id: String,
-        delta: String,
-    },
-    ToolResult {
-        id: String,
-        result: String,
-    },
+    /// A tool call committed to history (arguments are a JSON string).
+    ToolCall { id: String, name: String, arguments: String },
+    #[serde(rename_all = "camelCase")]
+    ToolResult { id: String, result: String, is_error: bool },
+    /// The conversation was auto-titled from the first message.
+    TitleUpdated { title: String },
+    /// The run finished normally.
     Done,
-    Error {
-        message: String,
-    },
+    /// The run was stopped by the user.
+    Cancelled,
+    Error { message: String },
 }

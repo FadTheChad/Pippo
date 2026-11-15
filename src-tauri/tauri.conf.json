@@ -12,13 +12,16 @@
   "app": {
     "windows": [
       {
-        "title": "pippo",
-        "width": 800,
-        "height": 600
+        "title": "Pippo",
+        "width": 1200,
+        "height": 800,
+        "minWidth": 720,
+        "minHeight": 480,
+        "center": true
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; font-src 'self' data: https:; connect-src 'self' ipc: http://ipc.localhost https://api.iconify.design https://api.simplesvg.com https://api.unisvg.com; script-src 'self' 'wasm-unsafe-eval'"
     }
   },
   "bundle": {

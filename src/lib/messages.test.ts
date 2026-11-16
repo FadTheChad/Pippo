@@ -25,7 +25,7 @@ describe("toUiMessage", () => {
     });
   });
 
-  it("orders reasoning, tools, then text", () => {
+  it("falls back to legacy reasoning, tools, then text", () => {
     const m = toUiMessage(
       dto({
         content: "answer",
@@ -52,6 +52,65 @@ describe("toUiMessage", () => {
       input: { query: "x" },
       output: "ok",
     });
+  });
+
+  it("preserves ordered text-tool-text parts without duplicating aggregates", () => {
+    const m = toUiMessage(
+      dto({
+        content: "beforeafter",
+        toolCalls: JSON.stringify({
+          version: 1,
+          parts: [
+            { type: "text", text: "before" },
+            {
+              type: "tool",
+              id: "t1",
+              name: "run",
+              arguments: "{}",
+              result: "ok",
+              isError: false,
+            },
+            { type: "text", text: "after" },
+          ],
+        }),
+      }),
+    );
+
+    expect(m.parts.map((p) => p.type)).toEqual([
+      "text",
+      "dynamic-tool",
+      "text",
+    ]);
+    expect(m.parts.map((p) => (p.type === "text" ? p.text : ""))).toEqual([
+      "before",
+      "",
+      "after",
+    ]);
+  });
+
+  it("preserves multiple reasoning and text segments", () => {
+    const m = toUiMessage(
+      dto({
+        content: "onetwo",
+        reasoning: "firstsecond",
+        toolCalls: JSON.stringify({
+          version: 1,
+          parts: [
+            { type: "reasoning", text: "first" },
+            { type: "text", text: "one" },
+            { type: "reasoning", text: "second" },
+            { type: "text", text: "two" },
+          ],
+        }),
+      }),
+    );
+
+    expect(m.parts).toEqual([
+      { type: "reasoning", text: "first", state: "done" },
+      { type: "text", text: "one" },
+      { type: "reasoning", text: "second", state: "done" },
+      { type: "text", text: "two" },
+    ]);
   });
 
   it("keeps malformed tool arguments as the raw string", () => {
@@ -83,6 +142,20 @@ describe("toUiMessage", () => {
       state: "output-error",
       errorText: "boom",
     });
+  });
+
+  it("falls back to legacy columns for malformed ordered payloads", () => {
+    const m = toUiMessage(
+      dto({
+        content: "answer",
+        reasoning: "thinking",
+        toolCalls: '{"version":1,"parts":"broken"}',
+      }),
+    );
+    expect(m.parts).toEqual([
+      { type: "reasoning", text: "thinking", state: "done" },
+      { type: "text", text: "answer" },
+    ]);
   });
 
   it("ignores malformed tool call payloads", () => {

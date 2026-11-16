@@ -74,7 +74,7 @@ export type MessageDto_Deserialize = {
 	role: string,
 	content: string,
 	reasoning?: string | null,
-	/**  JSON string of the tool parts. */
+	/**  Legacy tool-array JSON or the current ordered text/reasoning/tool-parts envelope. */
 	toolCalls?: string | null,
 	createdAt: number | null,
 };
@@ -86,7 +86,7 @@ export type MessageDto_Serialize = {
 	role: string,
 	content: string,
 	reasoning: string | null,
-	/**  JSON string of the tool parts. */
+	/**  Legacy tool-array JSON or the current ordered text/reasoning/tool-parts envelope. */
 	toolCalls: string | null,
 	createdAt: number | null,
 };

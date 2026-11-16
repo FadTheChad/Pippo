@@ -27,7 +27,7 @@ pub struct MessageDto {
     pub role: String,
     pub content: String,
     pub reasoning: Option<String>,
-    /// JSON string of the tool parts.
+    /// Legacy tool-array JSON or the current ordered text/reasoning/tool-parts envelope.
     pub tool_calls: Option<String>,
     pub created_at: f64,
 }

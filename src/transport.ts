@@ -196,11 +196,6 @@ function lastUserMessage(messages: UIMessage[]) {
   return undefined;
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
-
-// Channel events can land slightly after the command promise resolves.
-const TERMINAL_GRACE_MS = 250;
-
 export class TauriChatTransport implements ChatTransport<UIMessage> {
   constructor(
     private getConversationId: () => string,
@@ -227,31 +222,55 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
     const mapper = createChunkMapper(assistantMessageId);
 
     let controller!: ReadableStreamDefaultController<UIMessageChunk>;
+    const chunks: UIMessageChunk[] = [];
+    let pullRequested = false;
     let closed = false;
+    let streamEnded = false;
+    let terminalError: ChatError | undefined;
     let resolveTerminal!: () => void;
     const terminal = new Promise<void>((r) => {
       resolveTerminal = r;
     });
 
-    const emit = (chunks: UIMessageChunk[]) => {
-      for (const c of chunks) controller.enqueue(c);
+    // Enqueue at most one chunk per pull. In particular, error() is only called
+    // by a later pull (or while a pull is waiting), after earlier chunks drain.
+    const pump = () => {
+      if (streamEnded || !pullRequested) return;
+      const chunk = chunks.shift();
+      if (chunk) {
+        pullRequested = false;
+        controller.enqueue(chunk);
+      } else if (terminalError) {
+        streamEnded = true;
+        pullRequested = false;
+        controller.error(terminalError);
+      } else if (closed) {
+        streamEnded = true;
+        pullRequested = false;
+        controller.close();
+      }
+    };
+
+    const emit = (out: UIMessageChunk[]) => {
+      chunks.push(...out);
+      pump();
     };
 
     const close = (reason: "stop" | "other") => {
       if (closed) return;
       closed = true;
       emit(mapper.finish(reason));
-      controller.close();
       resolveTerminal();
+      pump();
     };
 
-    const fail = async (error: ChatError) => {
+    const fail = (error: ChatError) => {
       if (closed) return;
       closed = true;
+      terminalError = error;
+      emit(mapper.flush());
       resolveTerminal();
-      // Let the consumer drain queued chunks: error() discards the queue.
-      await sleep(0);
-      controller.error(error);
+      pump();
     };
 
     const cancel = () => {
@@ -260,50 +279,56 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
       close("other");
     };
 
-    return new ReadableStream<UIMessageChunk>({
-      start: async (c) => {
-        controller = c;
-        emit(mapper.start());
+    const run = async () => {
+      if (abortSignal?.aborted) return cancel();
+      abortSignal?.addEventListener("abort", cancel, { once: true });
 
-        if (abortSignal?.aborted) return cancel();
-        abortSignal?.addEventListener("abort", cancel, { once: true });
-
+      try {
         const channel = new Channel<StreamEvent>();
         channel.onmessage = (event) => {
           if (closed) return;
           if (event.event === "titleUpdated") onTitle?.(event.title);
           const result = mapper.push(event);
           emit(result.chunks);
-          if (result.error) void fail(result.error);
+          if (result.error) fail(result.error);
           else if (result.done) {
             closed = true;
-            controller.close();
             resolveTerminal();
+            pump();
           }
         };
 
-        try {
-          const result = await commands.sendMessage(
-            requestId,
-            conversationId,
-            text,
-            user.id,
-            assistantMessageId,
-            channel,
-          );
-          if (result.status === "error") {
-            await fail(toChatError(result.error));
-          } else if (!closed) {
-            await Promise.race([terminal, sleep(TERMINAL_GRACE_MS)]);
-            close("stop");
-          }
-        } catch (error) {
-          await fail(toChatError(error));
-        } finally {
-          abortSignal?.removeEventListener("abort", cancel);
-        }
+        await commands.sendMessage(
+          requestId,
+          conversationId,
+          text,
+          user.id,
+          assistantMessageId,
+          channel,
+        );
+        // Fulfilled AppResult errors also deliver their terminal channel event.
+        if (!closed) await terminal;
+      } catch (error) {
+        fail(toChatError(error));
+      } finally {
+        abortSignal?.removeEventListener("abort", cancel);
+      }
+    };
+
+    return new ReadableStream<UIMessageChunk>({
+      start(c) {
+        controller = c;
+        emit(mapper.start());
+        void run();
       },
-      cancel,
+      pull() {
+        pullRequested = true;
+        pump();
+      },
+      cancel() {
+        streamEnded = true;
+        cancel();
+      },
     });
   }
 

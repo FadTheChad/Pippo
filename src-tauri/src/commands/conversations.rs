@@ -4,7 +4,7 @@ use tauri::State;
 use toasty::Db;
 
 use super::dto::{ConversationDto, MessageDto};
-use crate::db::models::{Conversation, StoredMessage};
+use crate::db::models::Conversation;
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 
@@ -43,10 +43,7 @@ pub async fn set_conversation_pinned(id: String, pinned: bool, db: State<'_, Db>
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_conversation(id: String, db: State<'_, Db>) -> AppResult<()> {
-    let mut db = db.inner().clone();
-    StoredMessage::filter_by_conversation_id(&id).delete().exec(&mut db).await?;
-    Conversation::filter_by_id(&id).delete().exec(&mut db).await?;
-    Ok(())
+    repo::delete_conversation(&db, &id).await
 }
 
 #[tauri::command]
@@ -64,15 +61,7 @@ pub async fn delete_messages_from(
     message_id: String,
     db: State<'_, Db>,
 ) -> AppResult<()> {
-    let msgs = repo::messages(&db, &conversation_id).await?;
-    let Some(pos) = msgs.iter().position(|m| m.id == message_id) else {
-        return Ok(());
-    };
-    let mut db = db.inner().clone();
-    for m in &msgs[pos..] {
-        StoredMessage::filter_by_id(&m.id).delete().exec(&mut db).await?;
-    }
-    Ok(())
+    repo::delete_messages_from(&db, &conversation_id, &message_id).await
 }
 
 /// Case-insensitive match on title or any message content.

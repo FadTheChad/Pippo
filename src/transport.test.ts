@@ -1,11 +1,78 @@
-import { describe, expect, it } from "vitest";
-import type { StreamEvent } from "./bindings";
+import type { Channel } from "@tauri-apps/api/core";
+import type { UIMessage, UIMessageChunk } from "ai";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { commands, type StreamEvent } from "./bindings";
 import {
   ChatError,
   createChunkMapper,
   errorText,
+  TauriChatTransport,
   toChatError,
 } from "./transport";
+
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class<T> {
+    onmessage: (event: T) => void = () => undefined;
+  },
+}));
+
+vi.mock("./bindings", () => ({
+  commands: {
+    sendMessage: vi.fn(),
+    cancelMessage: vi.fn(),
+  },
+}));
+
+const sendMessageMock = vi.mocked(commands.sendMessage);
+const cancelMessageMock = vi.mocked(commands.cancelMessage);
+type SendResult = Awaited<ReturnType<typeof commands.sendMessage>>;
+const OK: SendResult = { status: "ok", data: null };
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function messages(): UIMessage[] {
+  return [
+    {
+      id: "user-1",
+      role: "user",
+      parts: [{ type: "text", text: "hello" }],
+    },
+  ];
+}
+
+function channel(): Channel<StreamEvent> {
+  const call = sendMessageMock.mock.calls.at(-1);
+  if (!call) throw new Error("sendMessage was not called");
+  return call[5];
+}
+
+async function flushMicrotasks() {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+}
+
+async function collect(stream: ReadableStream<UIMessageChunk>) {
+  const reader = stream.getReader();
+  const chunks: UIMessageChunk[] = [];
+  try {
+    while (true) {
+      const result = await reader.read();
+      if (result.done) return { chunks, error: undefined };
+      chunks.push(result.value);
+    }
+  } catch (error) {
+    return { chunks, error: error as unknown };
+  }
+}
 
 function run(events: StreamEvent[]) {
   let n = 0;
@@ -122,5 +189,189 @@ describe("errors", () => {
     expect(toChatError({ kind: "weird" }).kind).toBe("unknown");
     expect(toChatError(new Error("x")).kind).toBe("unknown");
     expect(errorText("plain")).toBe("plain");
+  });
+});
+
+describe("TauriChatTransport", () => {
+  beforeEach(() => {
+    sendMessageMock.mockReset();
+    cancelMessageMock.mockReset();
+    cancelMessageMock.mockResolvedValue(undefined);
+  });
+
+  it("waits for a terminal event after command success and finishes once", async () => {
+    const command = deferred<SendResult>();
+    sendMessageMock.mockReturnValue(command.promise);
+    const transport = new TauriChatTransport(() => "conversation-1");
+    const stream = await transport.sendMessages({ messages: messages() });
+    const reader = stream.getReader();
+
+    expect((await reader.read()).value).toMatchObject({ type: "start" });
+    let readSettled = false;
+    const nextChunk = reader.read();
+    void nextChunk.finally(() => {
+      readSettled = true;
+    });
+
+    command.resolve(OK);
+    await flushMicrotasks();
+    expect(readSettled).toBe(false);
+
+    channel().onmessage({ event: "done" });
+    await expect(nextChunk).resolves.toMatchObject({
+      done: false,
+      value: { type: "finish", finishReason: "stop" },
+    });
+    expect((await reader.read()).done).toBe(true);
+
+    channel().onmessage({ event: "done" });
+    channel().onmessage({ event: "cancelled" });
+    expect((await reader.read()).done).toBe(true);
+    expect(cancelMessageMock).not.toHaveBeenCalled();
+  });
+
+  it("delivers every queued delta chunk before a terminal error", async () => {
+    sendMessageMock.mockImplementation(async (...args) => {
+      const channel = args[5];
+      channel.onmessage({ event: "textDelta", text: "partial" });
+      channel.onmessage({
+        event: "error",
+        kind: "provider",
+        message: "rate limited",
+      });
+      return OK;
+    });
+    const transport = new TauriChatTransport(() => "conversation-1");
+
+    const { chunks, error } = await collect(
+      await transport.sendMessages({ messages: messages() }),
+    );
+
+    expect(chunks.map((chunk) => chunk.type)).toEqual([
+      "start",
+      "text-start",
+      "text-delta",
+      "text-end",
+    ]);
+    expect(chunks[2]).toMatchObject({ delta: "partial" });
+    expect(error).toBeInstanceOf(ChatError);
+    expect((error as ChatError).kind).toBe("provider");
+    expect((error as ChatError).message).toBe("rate limited");
+  });
+
+  it("drains deltas and a typed terminal error delivered after an error result", async () => {
+    const command = deferred<SendResult>();
+    sendMessageMock.mockReturnValue(command.promise);
+    const transport = new TauriChatTransport(() => "conversation-1");
+    const stream = await transport.sendMessages({ messages: messages() });
+    const reader = stream.getReader();
+    expect((await reader.read()).value).toMatchObject({ type: "start" });
+
+    let readSettled = false;
+    const nextChunk = reader.read();
+    void nextChunk.finally(() => {
+      readSettled = true;
+    });
+    command.resolve({
+      status: "error",
+      error: { kind: "provider", message: "rate limited" },
+    });
+    await flushMicrotasks();
+    expect(readSettled).toBe(false);
+
+    channel().onmessage({ event: "textDelta", text: "partial" });
+    channel().onmessage({
+      event: "error",
+      kind: "provider",
+      message: "rate limited",
+    });
+
+    await expect(nextChunk).resolves.toMatchObject({
+      done: false,
+      value: { type: "text-start" },
+    });
+    await expect(reader.read()).resolves.toMatchObject({
+      done: false,
+      value: { type: "text-delta", delta: "partial" },
+    });
+    await expect(reader.read()).resolves.toMatchObject({
+      done: false,
+      value: { type: "text-end" },
+    });
+    await expect(reader.read()).rejects.toMatchObject({
+      name: "ChatError",
+      kind: "provider",
+      message: "rate limited",
+    });
+  });
+
+  it("cancels immediately, ignores later events, and does not finish twice", async () => {
+    const command = deferred<SendResult>();
+    sendMessageMock.mockReturnValue(command.promise);
+    const abort = new AbortController();
+    const transport = new TauriChatTransport(() => "conversation-1");
+    const stream = await transport.sendMessages({
+      messages: messages(),
+      abortSignal: abort.signal,
+    });
+    const reader = stream.getReader();
+    expect((await reader.read()).value).toMatchObject({ type: "start" });
+
+    abort.abort();
+    expect(cancelMessageMock).toHaveBeenCalledTimes(1);
+    expect(cancelMessageMock).toHaveBeenCalledWith(
+      sendMessageMock.mock.calls[0][0],
+    );
+    await expect(reader.read()).resolves.toMatchObject({
+      done: false,
+      value: { type: "finish", finishReason: "other" },
+    });
+    expect((await reader.read()).done).toBe(true);
+
+    channel().onmessage({ event: "done" });
+    command.resolve(OK);
+    await flushMicrotasks();
+    expect((await reader.read()).done).toBe(true);
+    expect(cancelMessageMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves typed notConfigured command errors", async () => {
+    sendMessageMock.mockImplementation(async (...args) => {
+      args[5].onmessage({
+        event: "error",
+        kind: "notConfigured",
+        message: "",
+      });
+      return {
+        status: "error",
+        error: { kind: "notConfigured" },
+      };
+    });
+    const transport = new TauriChatTransport(() => "conversation-1");
+
+    const { chunks, error } = await collect(
+      await transport.sendMessages({ messages: messages() }),
+    );
+
+    expect(chunks.map((chunk) => chunk.type)).toEqual(["start"]);
+    expect(error).toBeInstanceOf(ChatError);
+    expect((error as ChatError).kind).toBe("notConfigured");
+    expect((error as ChatError).message).toBe(
+      "No AI provider is configured yet.",
+    );
+  });
+
+  it("errors the stream when the IPC invocation rejects", async () => {
+    sendMessageMock.mockRejectedValue(new Error("IPC unavailable"));
+    const transport = new TauriChatTransport(() => "conversation-1");
+
+    const { chunks, error } = await collect(
+      await transport.sendMessages({ messages: messages() }),
+    );
+
+    expect(chunks.map((chunk) => chunk.type)).toEqual(["start"]);
+    expect(error).toBeInstanceOf(ChatError);
+    expect((error as ChatError).kind).toBe("unknown");
+    expect((error as ChatError).message).toBe("IPC unavailable");
   });
 });

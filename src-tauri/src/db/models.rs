@@ -38,7 +38,8 @@ pub struct StoredMessage {
     pub role: String,
     pub content: String,
     pub reasoning: Option<String>,
-    /// JSON array of `{id,name,arguments,result,isError}`.
+    /// Legacy: JSON array of `{id,name,arguments,result,isError}` tool parts.
+    /// Current: `{"version":1,"parts":[...]}` with ordered text/reasoning/tool parts.
     pub tool_calls: Option<String>,
     pub created_at: i64,
 }

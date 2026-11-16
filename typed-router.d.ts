@@ -38,6 +38,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/c/[id]': RouteRecordInfo<
+      '/c/[id]',
+      '/c/:id',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
   }
 
   /**
@@ -58,6 +65,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | never
+    }
+    'src/pages/c/[id].vue': {
+      routes:
+        | '/c/[id]'
+      views:
+        | never
+      pathParamNames:
+        | 'id'
     }
   }
 

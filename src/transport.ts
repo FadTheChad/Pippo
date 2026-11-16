@@ -2,25 +2,204 @@ import { Channel } from "@tauri-apps/api/core";
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
 import { type AppError, commands, type StreamEvent } from "./bindings";
 
-function lastUserText(messages: UIMessage[]): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m.role !== "user") continue;
-    return m.parts
-      .filter((p) => p.type === "text")
-      .map((p) => p.text)
-      .join("");
+export type ChatErrorKind = AppError["kind"] | "unknown";
+
+const KNOWN_KINDS: readonly string[] = [
+  "notConfigured",
+  "database",
+  "provider",
+  "invalid",
+  "notFound",
+  "channelClosed",
+];
+
+const DEFAULT_MESSAGES: Partial<Record<ChatErrorKind, string>> = {
+  notConfigured: "No AI provider is configured yet.",
+  channelClosed: "The connection to the backend was closed.",
+};
+
+export class ChatError extends Error {
+  readonly kind: ChatErrorKind;
+
+  constructor(kind: ChatErrorKind, message?: string) {
+    super(message || DEFAULT_MESSAGES[kind] || kind);
+    this.name = "ChatError";
+    this.kind = kind;
   }
-  return "";
+}
+
+function normalizeKind(kind: unknown): ChatErrorKind {
+  return typeof kind === "string" && KNOWN_KINDS.includes(kind)
+    ? (kind as ChatErrorKind)
+    : "unknown";
+}
+
+export function toChatError(error: unknown): ChatError {
+  if (error instanceof ChatError) return error;
+  if (typeof error === "object" && error && "kind" in error) {
+    const e = error as { kind: unknown; message?: unknown };
+    return new ChatError(
+      normalizeKind(e.kind),
+      typeof e.message === "string" ? e.message : undefined,
+    );
+  }
+  return new ChatError(
+    "unknown",
+    error instanceof Error ? error.message : String(error),
+  );
 }
 
 export function errorText(error: AppError | unknown): string {
   if (typeof error === "object" && error && "kind" in error) {
-    const e = error as AppError;
-    return "message" in e ? String(e.message) : e.kind;
+    return toChatError(error).message;
   }
   return error instanceof Error ? error.message : String(error);
 }
+
+export type MapResult = {
+  chunks: UIMessageChunk[];
+  done?: boolean;
+  error?: ChatError;
+};
+
+export function createChunkMapper(
+  assistantMessageId: string,
+  newId: () => string = () => crypto.randomUUID(),
+) {
+  let textId: string | undefined;
+  let reasoningId: string | undefined;
+
+  function endReasoning(out: UIMessageChunk[]) {
+    if (!reasoningId) return;
+    out.push({ type: "reasoning-end", id: reasoningId });
+    reasoningId = undefined;
+  }
+
+  function endText(out: UIMessageChunk[]) {
+    if (!textId) return;
+    out.push({ type: "text-end", id: textId });
+    textId = undefined;
+  }
+
+  function flush(): UIMessageChunk[] {
+    const out: UIMessageChunk[] = [];
+    endReasoning(out);
+    endText(out);
+    return out;
+  }
+
+  function finish(reason: "stop" | "other"): UIMessageChunk[] {
+    return [...flush(), { type: "finish", finishReason: reason }];
+  }
+
+  return {
+    start(): UIMessageChunk[] {
+      return [{ type: "start", messageId: assistantMessageId }];
+    },
+
+    flush,
+
+    finish,
+
+    push(event: StreamEvent): MapResult {
+      const out: UIMessageChunk[] = [];
+      switch (event.event) {
+        case "textDelta":
+          endReasoning(out);
+          if (!textId) {
+            textId = newId();
+            out.push({ type: "text-start", id: textId });
+          }
+          out.push({ type: "text-delta", id: textId, delta: event.text });
+          break;
+
+        case "reasoningDelta":
+          if (!reasoningId) {
+            reasoningId = newId();
+            out.push({ type: "reasoning-start", id: reasoningId });
+          }
+          out.push({
+            type: "reasoning-delta",
+            id: reasoningId,
+            delta: event.text,
+          });
+          break;
+
+        case "reasoningDone":
+          endReasoning(out);
+          break;
+
+        case "toolCall": {
+          out.push(...flush());
+          let input: unknown = event.arguments;
+          try {
+            input = JSON.parse(event.arguments);
+          } catch {
+            // keep the raw string
+          }
+          out.push(
+            {
+              type: "tool-input-start",
+              toolCallId: event.id,
+              toolName: event.name,
+            },
+            {
+              type: "tool-input-available",
+              toolCallId: event.id,
+              toolName: event.name,
+              input,
+            },
+          );
+          break;
+        }
+
+        case "toolResult":
+          out.push(
+            event.isError
+              ? {
+                  type: "tool-output-error",
+                  toolCallId: event.id,
+                  errorText: event.result,
+                }
+              : {
+                  type: "tool-output-available",
+                  toolCallId: event.id,
+                  output: event.result,
+                },
+          );
+          break;
+
+        case "done":
+          return { chunks: finish("stop"), done: true };
+
+        case "cancelled":
+          return { chunks: finish("other"), done: true };
+
+        case "error":
+          return {
+            chunks: flush(),
+            error: new ChatError(normalizeKind(event.kind), event.message),
+          };
+
+        case "titleUpdated":
+          break;
+      }
+      return { chunks: out };
+    },
+  };
+}
+
+function lastUserMessage(messages: UIMessage[]) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") return messages[i];
+  }
+  return undefined;
+}
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+// Channel events can land slightly after the command promise resolves.
+const TERMINAL_GRACE_MS = 250;
 
 export class TauriChatTransport implements ChatTransport<UIMessage> {
   constructor(
@@ -35,144 +214,71 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
     messages: UIMessage[];
     abortSignal?: AbortSignal;
   }): Promise<ReadableStream<UIMessageChunk>> {
+    const user = lastUserMessage(messages);
+    if (!user) throw new ChatError("invalid", "There is no message to send.");
+
     const requestId = crypto.randomUUID();
-    const text = lastUserText(messages);
+    const assistantMessageId = crypto.randomUUID();
+    const text = user.parts
+      .map((p) => (p.type === "text" ? p.text : ""))
+      .join("");
     const conversationId = this.getConversationId();
     const onTitle = this.onTitle;
+    const mapper = createChunkMapper(assistantMessageId);
+
+    let controller!: ReadableStreamDefaultController<UIMessageChunk>;
+    let closed = false;
+    let resolveTerminal!: () => void;
+    const terminal = new Promise<void>((r) => {
+      resolveTerminal = r;
+    });
+
+    const emit = (chunks: UIMessageChunk[]) => {
+      for (const c of chunks) controller.enqueue(c);
+    };
+
+    const close = (reason: "stop" | "other") => {
+      if (closed) return;
+      closed = true;
+      emit(mapper.finish(reason));
+      controller.close();
+      resolveTerminal();
+    };
+
+    const fail = async (error: ChatError) => {
+      if (closed) return;
+      closed = true;
+      resolveTerminal();
+      // Let the consumer drain queued chunks: error() discards the queue.
+      await sleep(0);
+      controller.error(error);
+    };
+
+    const cancel = () => {
+      if (closed) return;
+      void commands.cancelMessage(requestId);
+      close("other");
+    };
 
     return new ReadableStream<UIMessageChunk>({
-      start: async (controller) => {
-        const channel = new Channel<StreamEvent>();
-        let textId: string | undefined;
-        let reasoningId: string | undefined;
-        let closed = false;
+      start: async (c) => {
+        controller = c;
+        emit(mapper.start());
 
-        const closeParts = () => {
-          if (reasoningId) {
-            controller.enqueue({ type: "reasoning-end", id: reasoningId });
-            reasoningId = undefined;
-          }
-          if (textId) {
-            controller.enqueue({ type: "text-end", id: textId });
-            textId = undefined;
-          }
-        };
-
-        const finish = (reason: "stop" | "other") => {
-          if (closed) return;
-          closed = true;
-          closeParts();
-          controller.enqueue({ type: "finish", finishReason: reason });
-          controller.close();
-        };
-
-        const fail = (message: string) => {
-          if (closed) return;
-          closed = true;
-          controller.error(new Error(message));
-        };
-
-        const cancel = () => {
-          void commands.cancelMessage(requestId);
-          finish("other");
-        };
         if (abortSignal?.aborted) return cancel();
         abortSignal?.addEventListener("abort", cancel, { once: true });
 
+        const channel = new Channel<StreamEvent>();
         channel.onmessage = (event) => {
           if (closed) return;
-          switch (event.event) {
-            case "textDelta":
-              if (reasoningId) {
-                controller.enqueue({ type: "reasoning-end", id: reasoningId });
-                reasoningId = undefined;
-              }
-              if (!textId) {
-                textId = crypto.randomUUID();
-                controller.enqueue({ type: "text-start", id: textId });
-              }
-              controller.enqueue({
-                type: "text-delta",
-                id: textId,
-                delta: event.text,
-              });
-              break;
-
-            case "reasoningDelta":
-              if (!reasoningId) {
-                reasoningId = crypto.randomUUID();
-                controller.enqueue({
-                  type: "reasoning-start",
-                  id: reasoningId,
-                });
-              }
-              controller.enqueue({
-                type: "reasoning-delta",
-                id: reasoningId,
-                delta: event.text,
-              });
-              break;
-
-            case "reasoningDone":
-              if (reasoningId) {
-                controller.enqueue({ type: "reasoning-end", id: reasoningId });
-                reasoningId = undefined;
-              }
-              break;
-
-            case "toolCall": {
-              closeParts();
-              let input: unknown = event.arguments;
-              try {
-                input = JSON.parse(event.arguments);
-              } catch {
-                // keep the raw string
-              }
-              controller.enqueue({
-                type: "tool-input-start",
-                toolCallId: event.id,
-                toolName: event.name,
-              });
-              controller.enqueue({
-                type: "tool-input-available",
-                toolCallId: event.id,
-                toolName: event.name,
-                input,
-              });
-              break;
-            }
-
-            case "toolResult":
-              if (event.isError) {
-                controller.enqueue({
-                  type: "tool-output-error",
-                  toolCallId: event.id,
-                  errorText: event.result,
-                });
-              } else {
-                controller.enqueue({
-                  type: "tool-output-available",
-                  toolCallId: event.id,
-                  output: event.result,
-                });
-              }
-              break;
-
-            case "titleUpdated":
-              onTitle?.(event.title);
-              break;
-
-            case "done":
-              finish("stop");
-              break;
-
-            case "cancelled":
-              finish("other");
-              break;
-
-            case "error":
-              fail(event.message);
-              break;
+          if (event.event === "titleUpdated") onTitle?.(event.title);
+          const result = mapper.push(event);
+          emit(result.chunks);
+          if (result.error) void fail(result.error);
+          else if (result.done) {
+            closed = true;
+            controller.close();
+            resolveTerminal();
           }
         };
 
@@ -181,16 +287,23 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
             requestId,
             conversationId,
             text,
+            user.id,
+            assistantMessageId,
             channel,
           );
-          if (result.status === "error") fail(errorText(result.error));
-          else finish("stop"); // no-op if a terminal event already arrived
+          if (result.status === "error") {
+            await fail(toChatError(result.error));
+          } else if (!closed) {
+            await Promise.race([terminal, sleep(TERMINAL_GRACE_MS)]);
+            close("stop");
+          }
         } catch (error) {
-          fail(errorText(error));
+          await fail(toChatError(error));
         } finally {
           abortSignal?.removeEventListener("abort", cancel);
         }
       },
+      cancel,
     });
   }
 

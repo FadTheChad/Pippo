@@ -1,74 +1,125 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import type { FormError, FormSubmitEvent } from "@nuxt/ui";
+import { computed, reactive, ref, watch } from "vue";
 import { commands } from "../bindings";
+import { useSettings } from "../composables/useSettings";
+import {
+  buildModel,
+  defaultProvider,
+  detectProvider,
+  getProvider,
+  modelName,
+  providers,
+} from "../lib/providers";
 import { errorText } from "../transport";
 
-const open = defineModel<boolean>("open", { default: false });
+const { settingsOpen, refresh } = useSettings();
 const toast = useToast();
 
-const model = ref("");
-const baseUrl = ref("");
-const apiKey = ref("");
+const state = reactive({
+  providerId: defaultProvider.id,
+  name: "",
+  baseUrl: "",
+  apiKey: "",
+});
 const hasKey = ref(false);
 const saving = ref(false);
+const loading = ref(false);
 const showKey = ref(false);
 const showAdvanced = ref(false);
+const search = ref("");
 
-const providers = [
-  { label: "OpenAI", prefix: "openai/", hint: "gpt-5.5" },
-  { label: "Anthropic", prefix: "anthropic/", hint: "claude-sonnet-5-5" },
-  { label: "Google Gemini", prefix: "gemini/", hint: "gemini-2.5-pro" },
-  { label: "OpenRouter", prefix: "openrouter/", hint: "vendor/model" },
-  { label: "Ollama", prefix: "ollama/", hint: "llama3" },
-  { label: "DeepSeek", prefix: "deepseek/", hint: "deepseek-chat" },
-  { label: "Custom", prefix: "openai/", hint: "model", custom: true },
-];
-
-const custom = ref(false);
-const currentPrefix = computed(() => {
-  if (custom.value) return "custom";
-  return providers.find((p) => !p.custom && model.value.startsWith(p.prefix))
-    ?.prefix;
+const providerItems = providers.map((p) => ({ label: p.label, value: p.id }));
+const provider = computed(
+  () => getProvider(state.providerId) ?? defaultProvider,
+);
+const fullModel = computed(() => buildModel(provider.value, state.name));
+const modelItems = computed(() => {
+  const items = [...provider.value.models];
+  const current = state.name.trim();
+  if (current && !items.includes(current)) items.unshift(current);
+  return items;
 });
+const baseUrlHelp = computed(() =>
+  provider.value.defaultBaseUrl
+    ? `Default: ${provider.value.defaultBaseUrl}`
+    : "Proxy or OpenAI-compatible server.",
+);
 
-function pick(p: (typeof providers)[number]) {
-  custom.value = !!p.custom;
-  const slash = model.value.indexOf("/");
-  const rest = slash >= 0 ? model.value.slice(slash + 1) : model.value;
-  model.value = p.prefix + rest;
-  if (p.custom) showAdvanced.value = true;
-}
-
-function isActive(p: (typeof providers)[number]) {
-  return p.custom ? custom.value : currentPrefix.value === p.prefix;
-}
-
-const modelValid = computed(() => {
-  const m = model.value.trim();
-  const i = m.indexOf("/");
-  return i > 0 && i < m.length - 1;
-});
-
-watch(open, async (isOpen) => {
-  if (!isOpen) return;
-  const result = await commands.getAiSettings();
-  if (result.status === "ok" && result.data) {
-    model.value = result.data.model;
-    baseUrl.value = result.data.baseUrl ?? "";
-    hasKey.value = result.data.hasApiKey;
-    showAdvanced.value = !!baseUrl.value;
-    custom.value = !!baseUrl.value && model.value.startsWith("openai/");
+function validate(s: typeof state): FormError[] {
+  const errors: FormError[] = [];
+  if (!s.name.trim()) {
+    errors.push({ name: "name", message: "Enter a model name" });
+  } else if (!buildModel(provider.value, s.name)) {
+    errors.push({ name: "name", message: "Enter a model name" });
   }
-  apiKey.value = "";
-  showKey.value = false;
+  const url = s.baseUrl.trim();
+  if (url && !/^https?:\/\/\S+$/i.test(url)) {
+    errors.push({
+      name: "baseUrl",
+      message: "Use a full http:// or https:// URL",
+    });
+  }
+  if (provider.value.custom && !url) {
+    errors.push({
+      name: "baseUrl",
+      message: "Custom providers need a base URL",
+    });
+  }
+  if (provider.value.needsKey && !hasKey.value && !s.apiKey.trim()) {
+    errors.push({
+      name: "apiKey",
+      message: `${provider.value.label} needs an API key`,
+    });
+  }
+  return errors;
+}
+
+watch(
+  () => state.providerId,
+  (id) => {
+    const p = getProvider(id);
+    if (!p) return;
+    if (p.defaultBaseUrl && !state.baseUrl) state.baseUrl = p.defaultBaseUrl;
+    if (p.custom || p.defaultBaseUrl) showAdvanced.value = true;
+  },
+);
+
+watch(search, (v) => {
+  if (v) state.name = v;
 });
 
-async function save() {
+watch(
+  settingsOpen,
+  async (isOpen) => {
+    if (!isOpen) return;
+    loading.value = true;
+    state.apiKey = "";
+    showKey.value = false;
+    const result = await commands.getAiSettings();
+    if (result.status === "ok" && result.data) {
+      const { model, baseUrl, hasApiKey } = result.data;
+      const detected = detectProvider(model, baseUrl) ?? getProvider("custom");
+      state.providerId = (detected ?? defaultProvider).id;
+      state.name = detected ? modelName(detected, model) : model;
+      state.baseUrl = baseUrl ?? "";
+      hasKey.value = hasApiKey;
+      showAdvanced.value = !!state.baseUrl;
+    } else {
+      hasKey.value = false;
+    }
+    search.value = "";
+    loading.value = false;
+  },
+  { immediate: true },
+);
+
+async function save(event: FormSubmitEvent<typeof state>) {
   saving.value = true;
   const result = await commands.saveAiSettings({
-    model: model.value.trim(),
-    baseUrl: baseUrl.value.trim() || null,
-    apiKey: apiKey.value || null,
+    model: fullModel.value,
+    baseUrl: event.data.baseUrl.trim() || null,
+    apiKey: event.data.apiKey.trim() || null,
   });
   saving.value = false;
   if (result.status === "error") {
@@ -79,52 +130,78 @@ async function save() {
     });
     return;
   }
+  await refresh();
   toast.add({ title: "Settings saved", color: "success" });
-  open.value = false;
+  settingsOpen.value = false;
 }
 </script>
 
 <template>
   <UModal
-    v-model:open="open"
-    title="AI provider"
-    description="Choose a provider and model."
+    v-model:open="settingsOpen"
+    title="Settings"
+    description="Appearance and AI provider."
   >
     <template #body>
-      <div class="flex flex-col gap-4">
-        <div class="flex flex-wrap gap-1.5">
-          <UButton
-            v-for="p in providers"
-            :key="p.label"
+      <UForm
+        id="settings-form"
+        :state="state"
+        :validate="validate"
+        class="flex flex-col gap-5"
+        @submit="save"
+      >
+        <UFormField label="Appearance" name="colorMode">
+          <UColorModeSelect class="w-full" />
+        </UFormField>
+
+        <USeparator />
+
+        <UFormField label="Provider" name="providerId">
+          <URadioGroup
+            v-model="state.providerId"
+            :items="providerItems"
+            variant="card"
+            orientation="horizontal"
             size="xs"
-            :color="isActive(p) ? 'primary' : 'neutral'"
-            :variant="isActive(p) ? 'soft' : 'outline'"
-            :label="p.label"
-            @click="pick(p)"
+            legend="AI provider"
+            :ui="{ fieldset: 'gap-1.5' }"
           />
-        </div>
+        </UFormField>
+
         <UFormField
           label="Model"
-          :error="
-            model && !modelValid ? 'Use the form vendor/model' : undefined
+          name="name"
+          :help="
+            fullModel ? `Sent as ${fullModel}` : `e.g. ${provider.hint}`
           "
-          help="Format: vendor/model, e.g. anthropic/claude-sonnet-5-5"
         >
-          <UInput v-model="model" class="w-full" placeholder="vendor/model" />
+          <UInputMenu
+            v-model="state.name"
+            v-model:search-term="search"
+            :items="modelItems"
+            create-item="always"
+            :placeholder="provider.hint"
+            :loading="loading"
+            class="w-full"
+            @create="(item: string) => (state.name = item.trim())"
+          />
         </UFormField>
+
         <UFormField
           label="API key"
+          name="apiKey"
           :help="
             hasKey
-              ? 'A key is stored. Leave empty to keep it.'
-              : 'Stored locally on this device only.'
+              ? 'A key is saved. Leave empty to keep it.'
+              : 'Stored in the app database on this device, not in the OS keychain.'
           "
         >
           <UInput
-            v-model="apiKey"
+            v-model="state.apiKey"
             :type="showKey ? 'text' : 'password'"
             class="w-full"
             autocomplete="off"
+            :placeholder="hasKey ? '••••••••••••' : provider.needsKey ? '' : 'Optional'"
             :ui="{ trailing: 'pe-1' }"
           >
             <template #trailing>
@@ -134,11 +211,13 @@ async function save() {
                 size="sm"
                 :icon="showKey ? 'i-lucide-eye-off' : 'i-lucide-eye'"
                 :aria-label="showKey ? 'Hide key' : 'Show key'"
+                :aria-pressed="showKey"
                 @click="showKey = !showKey"
               />
             </template>
           </UInput>
         </UFormField>
+
         <UCollapsible v-model:open="showAdvanced">
           <UButton
             color="neutral"
@@ -150,24 +229,36 @@ async function save() {
           />
           <template #content>
             <UFormField
-              label="Base URL (optional)"
-              help="Proxy or OpenAI-compatible server."
+              label="Base URL"
+              name="baseUrl"
+              :help="baseUrlHelp"
               class="pt-2"
             >
               <UInput
-                v-model="baseUrl"
+                v-model="state.baseUrl"
                 class="w-full"
-                placeholder="http://localhost:1234/v1"
+                :placeholder="provider.defaultBaseUrl ?? 'http://localhost:1234/v1'"
               />
             </UFormField>
           </template>
         </UCollapsible>
-      </div>
+      </UForm>
     </template>
     <template #footer>
-      <UButton :loading="saving" :disabled="!modelValid" @click="save"
-        >Save</UButton
-      >
+      <div class="flex w-full justify-end gap-2">
+        <UButton
+          color="neutral"
+          variant="ghost"
+          label="Cancel"
+          @click="settingsOpen = false"
+        />
+        <UButton
+          type="submit"
+          form="settings-form"
+          label="Save"
+          :loading="saving"
+        />
+      </div>
     </template>
   </UModal>
 </template>

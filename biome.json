@@ -32,7 +32,8 @@
       "!**/src-tauri/gen",
       "!**/public",
       "!**/bindings.ts",
-      "!**/*.d.ts"
+      "!**/*.d.ts",
+      "!**/dist"
     ]
   }
 }

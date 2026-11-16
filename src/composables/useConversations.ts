@@ -1,17 +1,29 @@
 import { computed, ref, watch } from "vue";
 import { type ConversationDto, commands } from "../bindings";
+import { router } from "../router";
 import { errorText } from "../transport";
 
 export type { ConversationDto };
 
 const conversations = ref<ConversationDto[]>([]);
-const activeId = ref<string | null>(null);
 const search = ref("");
 const searchResults = ref<ConversationDto[] | null>(null);
+const loaded = ref(false);
+const loadError = ref(false);
+
+const activeId = computed(() => {
+  const route = router.currentRoute.value;
+  const id = (route.params as Record<string, unknown>).id;
+  return route.path.startsWith("/c/") && typeof id === "string" ? id : null;
+});
 
 const activeConversation = computed(
   () => conversations.value.find((c) => c.id === activeId.value) ?? null,
 );
+
+function isUnused(c: ConversationDto) {
+  return c.title === "New chat" && c.createdAt === c.updatedAt;
+}
 
 function sortList() {
   conversations.value = [...conversations.value].sort(
@@ -33,6 +45,11 @@ function fail(title: string, error: unknown) {
     description: errorText(error),
     color: "error",
   });
+}
+
+function go(id: string, replace = false) {
+  const path = `/c/${id}`;
+  return replace ? router.replace(path) : router.push(path);
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -57,7 +74,14 @@ function patch(id: string, p: Partial<ConversationDto>) {
   if (searchResults.value) searchResults.value = searchResults.value.map(apply);
 }
 
-async function create() {
+async function create(opts: { replace?: boolean } = {}) {
+  const active = activeConversation.value;
+  const reusable =
+    active && isUnused(active) ? active : conversations.value.find(isUnused);
+  if (reusable) {
+    await go(reusable.id, opts.replace);
+    return reusable;
+  }
   const r = await commands.createConversation();
   if (r.status === "error") {
     fail("Could not create chat", r.error);
@@ -65,23 +89,24 @@ async function create() {
   }
   conversations.value.unshift(r.data);
   sortList();
-  activeId.value = r.data.id;
+  await go(r.data.id, opts.replace);
   return r.data;
 }
 
 async function load() {
+  loadError.value = false;
   const r = await commands.listConversations();
   if (r.status === "error") {
+    loadError.value = true;
     fail("Could not load chats", r.error);
     return;
   }
   conversations.value = r.data;
-  if (r.data.length === 0) await create();
-  else if (!activeId.value) activeId.value = r.data[0].id;
+  loaded.value = true;
 }
 
-function select(id: string) {
-  activeId.value = id;
+async function select(id: string) {
+  if (id !== activeId.value) await go(id);
 }
 
 async function rename(id: string, title: string) {
@@ -117,40 +142,23 @@ async function remove(id: string) {
   if (activeId.value !== id) return;
   const next =
     conversations.value[Math.min(idx, conversations.value.length - 1)];
-  if (next) activeId.value = next.id;
-  else {
-    activeId.value = null;
-    await create();
-  }
-}
-
-function slugify(s: string) {
-  return (
-    s
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60) || "chat"
-  );
+  if (next) await go(next.id, true);
+  else await create({ replace: true });
 }
 
 async function exportMarkdown(id: string) {
-  const r = await commands.exportConversation(id);
+  const r = await commands.exportConversationToFile(id);
   if (r.status === "error") {
     fail("Export failed", r.error);
     return;
   }
-  const title = conversations.value.find((c) => c.id === id)?.title ?? "chat";
-  const url = URL.createObjectURL(
-    new Blob([r.data], { type: "text/markdown;charset=utf-8" }),
-  );
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `${slugify(title)}.md`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (r.data) {
+    useToast().add({
+      title: "Chat exported",
+      description: r.data,
+      color: "success",
+    });
+  }
 }
 
 function applyTitle(id: string, title: string) {
@@ -169,6 +177,8 @@ export function useConversations() {
     activeConversation,
     search,
     visibleConversations,
+    loaded,
+    loadError,
     load,
     create,
     select,

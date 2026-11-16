@@ -8,7 +8,7 @@ export const commands = {
 	 *  Persists the user message, streams the reply and persists it too.
 	 *  Failures are also delivered as a final `error` event on the channel.
 	 */
-	sendMessage: (requestId: string, conversationId: string, text: string, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { requestId, conversationId, text, channel })),
+	sendMessage: (requestId: string, conversationId: string, text: string, userMessageId: string, assistantMessageId: string, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { requestId, conversationId, text, userMessageId, assistantMessageId, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
 	listConversations: () => typedError<ConversationDto[], AppError>(__TAURI_INVOKE("list_conversations")),
 	createConversation: () => typedError<ConversationDto, AppError>(__TAURI_INVOKE("create_conversation")),
@@ -22,6 +22,11 @@ export const commands = {
 	searchConversations: (query: string) => typedError<ConversationDto[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
 	/**  Markdown transcript of a conversation. */
 	exportConversation: (id: string) => typedError<string, AppError>(__TAURI_INVOKE("export_conversation", { id })),
+	/**
+	 *  Asks the user where to save, then writes the Markdown transcript there.
+	 *  Returns the chosen path, or `None` when the dialog was dismissed.
+	 */
+	exportConversationToFile: (id: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_conversation_to_file", { id })),
 	getAiSettings: () => typedError<AiSettings_Serialize | null, AppError>(__TAURI_INVOKE("get_ai_settings")),
 	saveAiSettings: (settings: SaveAiSettings_Deserialize) => typedError<null, AppError>(__TAURI_INVOKE("save_ai_settings", { settings })),
 };
@@ -111,7 +116,9 @@ export type StreamEvent = { event: "textDelta"; text: string } | { event: "reaso
 /**  The run finished normally. */
 { event: "done" } | 
 /**  The run was stopped by the user. */
-{ event: "cancelled" } | { event: "error"; message: string };
+{ event: "cancelled" } | 
+/**  `kind` mirrors `AppError`'s serialized `kind` (e.g. `notConfigured`). */
+{ event: "error"; kind: string; message: string };
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

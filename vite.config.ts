@@ -9,18 +9,24 @@ import VueRouter from "vue-router/vite";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
+export default defineConfig(({ command }) => ({
   plugins: [
     VueRouter(),
     vue(),
-    vueDevTools(),
+    ...(command === "serve" ? [vueDevTools()] : []),
     ui({
       prose: true,
+      icon: { clientBundle: { scan: { globInclude: ["**/*.{vue,ts}"] } } },
       ui: {
         colors: { primary: "ochre", neutral: "warm" },
       },
     }),
   ],
+
+  build: {
+    target: "safari15",
+    chunkSizeWarningLimit: 1500,
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

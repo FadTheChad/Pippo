@@ -6,7 +6,7 @@ use toasty::Db;
 use super::dto::{ConversationDto, MessageDto};
 use crate::db::models::{Conversation, StoredMessage};
 use crate::db::repo;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[tauri::command]
 #[specta::specta]
@@ -105,6 +105,47 @@ pub async fn export_conversation(id: String, db: State<'_, Db>) -> AppResult<Str
         out.push_str(&format!("\n**{who}:** {}\n", m.content));
     }
     Ok(out)
+}
+
+/// Asks the user where to save, then writes the Markdown transcript there.
+/// Returns the chosen path, or `None` when the dialog was dismissed.
+#[tauri::command]
+#[specta::specta]
+pub async fn export_conversation_to_file(
+    id: String,
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+) -> AppResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let markdown = export_conversation(id.clone(), db.clone()).await?;
+    let title = repo::get_conversation(&db, &id).await?.title;
+    let picked = app
+        .dialog()
+        .file()
+        .set_file_name(format!("{}.md", slugify(&title)))
+        .add_filter("Markdown", &["md"])
+        .blocking_save_file();
+    let Some(path) = picked else { return Ok(None) };
+    let path = path.into_path().map_err(|e| AppError::Invalid(e.to_string()))?;
+    tokio::fs::write(&path, markdown)
+        .await
+        .map_err(|e| AppError::Invalid(format!("could not write file: {e}")))?;
+    Ok(Some(path.display().to_string()))
+}
+
+fn slugify(s: &str) -> String {
+    let slug: String = s
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { '-' })
+        .collect::<String>()
+        .split('-')
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    let slug: String = slug.chars().take(60).collect();
+    if slug.is_empty() { "chat".into() } else { slug }
 }
 
 /// Pinned first, then most recently updated.

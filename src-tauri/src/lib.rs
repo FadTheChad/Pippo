@@ -1,5 +1,5 @@
 use specta_typescript::Typescript;
-use tauri::Manager;
+use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_specta::{collect_commands, Builder};
 
 pub mod ai;
@@ -7,9 +7,8 @@ pub mod commands;
 pub mod db;
 pub mod error;
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    let builder = Builder::<tauri::Wry>::new().commands(collect_commands![
+fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new().commands(collect_commands![
         commands::chat::send_message,
         commands::chat::cancel_message,
         commands::conversations::list_conversations,
@@ -21,9 +20,35 @@ pub fn run() {
         commands::conversations::delete_messages_from,
         commands::conversations::search_conversations,
         commands::conversations::export_conversation,
+        commands::conversations::export_conversation_to_file,
         commands::settings::get_ai_settings,
         commands::settings::save_ai_settings,
-    ]);
+    ])
+}
+
+/// macOS keeps the native traffic lights over our content; Windows and Linux
+/// (GNOME, KDE, X11, Wayland) draw their own controls in the web UI.
+fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
+    let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
+        .title("Pippo")
+        .inner_size(1200.0, 800.0)
+        .min_inner_size(720.0, 480.0)
+        .center();
+
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false);
+
+    builder.build()?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = specta_builder();
 
     #[cfg(debug_assertions)] // only export bindings.ts in dev builds
     builder
@@ -32,14 +57,27 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .manage(ai::AiService)
         .manage(ai::cancel::CancelRegistry::default())
         .setup(|app| {
             let db = tauri::async_runtime::block_on(db::init(app.handle()))?;
             app.manage(db);
+            create_main_window(app)?;
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    /// `cargo test --lib export_bindings` regenerates `src/bindings.ts` without launching the app.
+    #[test]
+    fn export_bindings() {
+        super::specta_builder()
+            .export(super::Typescript::default(), "../src/bindings.ts")
+            .expect("Failed to export typescript bindings");
+    }
 }

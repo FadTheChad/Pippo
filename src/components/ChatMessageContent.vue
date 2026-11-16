@@ -9,9 +9,9 @@ import {
 } from "ai";
 import { markdownPlugins } from "../lib/markdown";
 // biome-ignore lint/correctness/noUnusedImports: used in the template (Biome limitation)
-import { formatToolPart, toolStatusText } from "../lib/tools";
+import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
 
-defineProps<{ message: UIMessage }>();
+defineProps<{ message: UIMessage; streaming?: boolean }>();
 </script>
 
 <template>
@@ -23,9 +23,8 @@ defineProps<{ message: UIMessage }>();
       <UChatReasoning
         v-if="isReasoningUIPart(part)"
         :text="part.text"
-        :streaming="isPartStreaming(part)"
-        :default-open="true"
-        :auto-close-delay="0"
+        :streaming="streaming && isPartStreaming(part)"
+        :default-open="streaming"
         icon="i-lucide-brain"
         :ui="{
           root: 'mb-3',
@@ -35,7 +34,7 @@ defineProps<{ message: UIMessage }>();
         <Suspense>
           <Markdown
             :value="part.text"
-            :streaming="isPartStreaming(part)"
+            :streaming="streaming && isPartStreaming(part)"
             :plugins="markdownPlugins"
             class="prose max-w-none *:first:mt-0 *:last:mb-0"
           />
@@ -47,13 +46,22 @@ defineProps<{ message: UIMessage }>();
 
       <UChatTool
         v-else-if="isToolUIPart(part)"
-        :text="toolStatusText(part)"
-        :streaming="isToolStreaming(part)"
-        icon="i-lucide-wrench"
+        :text="toolStatusText(part, streaming)"
+        :suffix="toolSuffix(part)"
+        :icon="part.state === 'output-error' ? 'i-lucide-circle-x' : 'i-lucide-wrench'"
+        :loading="streaming && isToolStreaming(part)"
+        :streaming="streaming && isToolStreaming(part)"
+        :ui="
+          part.state === 'output-error'
+            ? { leadingIcon: 'text-error', label: 'text-error' }
+            : undefined
+        "
         variant="card"
+        class="mb-3"
       >
         <pre
-          class="whitespace-pre-wrap text-xs"
+          class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs"
+          :class="part.state === 'output-error' ? 'text-error' : 'text-muted'"
         >{{ formatToolPart(part) }}</pre>
       </UChatTool>
 
@@ -61,10 +69,10 @@ defineProps<{ message: UIMessage }>();
         <Suspense v-if="message.role === 'assistant'">
           <Markdown
             :value="part.text"
-            :streaming="isPartStreaming(part)"
+            :streaming="streaming && isPartStreaming(part)"
             :plugins="markdownPlugins"
             class="prose max-w-none *:first:mt-0 *:last:mb-0"
-            caret
+            :caret="streaming && isPartStreaming(part)"
           />
           <template #fallback>
             <div class="flex w-full flex-col gap-2">

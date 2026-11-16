@@ -1,287 +1,475 @@
 <script setup lang="ts">
 import { useChat } from "@ai-sdk/vue";
+import { useElementSize, useFocusWithin } from "@vueuse/core";
 import type { UIMessage } from "ai";
-import { computed, onMounted, ref } from "vue";
-import { commands, type MessageDto } from "../bindings";
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  onScopeDispose,
+  ref,
+  useTemplateRef,
+  watch,
+} from "vue";
+import { commands } from "../bindings";
 import { useConversations } from "../composables/useConversations";
-import { errorText, TauriChatTransport } from "../transport";
+import { useDrafts } from "../composables/useDrafts";
+import { useSettings } from "../composables/useSettings";
+import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
+import { ChatError, errorText, TauriChatTransport } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
+import ModelChip from "./ModelChip.vue";
 
 const props = defineProps<{ conversationId: string }>();
-const emit = defineEmits<{ "open-settings": [] }>();
 
-const { applyTitle, touch } = useConversations();
 const id = props.conversationId;
+const { applyTitle, touch } = useConversations();
+const { openSettings } = useSettings();
+const drafts = useDrafts();
+const toast = useToast();
 
-const input = ref("");
+const input = ref(drafts.get(id));
+watch(input, (value) => drafts.set(id, value));
+
 const loaded = ref(false);
+const hasStarted = ref(false);
+const ready = ref(false);
+const animate = ref(false);
 const copiedId = ref<string | null>(null);
-
-function toUiMessage(m: MessageDto): UIMessage {
-  const parts: UIMessage["parts"] = [];
-  if (m.reasoning) {
-    parts.push({ type: "reasoning", text: m.reasoning, state: "done" });
-  }
-  if (m.toolCalls) {
-    try {
-      const calls = JSON.parse(m.toolCalls) as {
-        id: string;
-        name: string;
-        arguments: string;
-        result?: string;
-        isError?: boolean;
-      }[];
-      for (const c of calls) {
-        let input: unknown = c.arguments;
-        try {
-          input = JSON.parse(c.arguments);
-        } catch {
-          // keep raw
-        }
-        parts.push(
-          c.isError
-            ? {
-                type: "dynamic-tool",
-                toolCallId: c.id,
-                toolName: c.name,
-                state: "output-error",
-                input,
-                errorText: c.result ?? "",
-              }
-            : {
-                type: "dynamic-tool",
-                toolCallId: c.id,
-                toolName: c.name,
-                state: "output-available",
-                input,
-                output: c.result ?? "",
-              },
-        );
-      }
-    } catch {
-      // ignore malformed tool calls
-    }
-  }
-  if (m.content) parts.push({ type: "text", text: m.content });
-  return {
-    id: m.id,
-    role: m.role === "user" ? "user" : "assistant",
-    parts,
-  };
-}
-
-async function fetchMessages(): Promise<UIMessage[] | null> {
-  const r = await commands.getMessages(id);
-  return r.status === "ok" ? r.data.map(toUiMessage) : null;
-}
+const editingId = ref<string | null>(null);
+const editText = ref("");
 
 const { messages, sendMessage, status, error, stop, clearError } = useChat({
-  // Coalesce token bursts so Markdown and syntax highlighting stay responsive.
+  generateId: () => crypto.randomUUID(),
   throttle: 50,
   transport: new TauriChatTransport(
     () => id,
     (title) => applyTitle(id, title),
   ),
-  onFinish: async () => {
-    touch(id);
-    await sync();
-  },
+  onFinish: () => touch(id),
 });
 
-function setMessages(m: UIMessage[]) {
-  messages.value = m;
-}
+const rootEl = useTemplateRef<HTMLElement>("rootEl");
+const dockEl = useTemplateRef<HTMLElement>("dockEl");
+const heroEl = useTemplateRef<HTMLElement>("heroEl");
+const editRef = useTemplateRef<{
+  textareaRef?: HTMLTextAreaElement | null;
+}>("editRef");
+const promptRef = useTemplateRef<{
+  textareaRef?: HTMLTextAreaElement | null;
+}>("promptRef");
 
-async function sync() {
-  const m = await fetchMessages();
-  if (m && status.value !== "streaming" && status.value !== "submitted") {
-    setMessages(m);
-  }
-}
-
-onMounted(async () => {
-  const m = await fetchMessages();
-  if (m) setMessages(m);
-  loaded.value = true;
-  document
-    .querySelector<HTMLTextAreaElement>("[data-chat-prompt] textarea")
-    ?.focus();
+const { height: rootHeight } = useElementSize(rootEl);
+const { height: dockHeight } = useElementSize(dockEl, undefined, {
+  box: "border-box",
 });
+const { height: heroHeight } = useElementSize(heroEl, undefined, {
+  box: "border-box",
+});
+const { focused: dockFocused } = useFocusWithin(dockEl);
+
+const started = computed(() => hasStarted.value || messages.value.length > 0);
+const showHero = computed(() => loaded.value && !started.value);
+
+const emptyOffset = computed(() =>
+  Math.max(0, (rootHeight.value - dockHeight.value - heroHeight.value) / 2),
+);
+
+const dockStyle = computed(() => ({
+  translate: started.value ? "0 0" : `0 ${-emptyOffset.value}px`,
+}));
+
+const hintVisible = computed(() => dockFocused.value || !!input.value);
 
 const busy = computed(
   () => status.value === "submitted" || status.value === "streaming",
 );
 
+const streamingId = computed(() =>
+  busy.value ? messages.value.at(-1)?.id : undefined,
+);
+const lastAssistantId = computed(
+  () => lastWithRole(messages.value, "assistant", true)?.id,
+);
+const lastUserId = computed(() => lastWithRole(messages.value, "user")?.id);
+
 const notConfigured = computed(
-  () => !!error.value && /notConfigured/i.test(errorText(error.value)),
+  () =>
+    error.value instanceof ChatError && error.value.kind === "notConfigured",
 );
 
-const errorMessage = computed(() => {
-  if (!error.value) return "";
-  const m = errorText(error.value);
-  return /notConfigured/i.test(m) ? "No AI provider is configured yet." : m;
+const errorMessage = computed(() =>
+  error.value ? errorText(error.value) : "",
+);
+
+function setMessages(list: UIMessage[]) {
+  messages.value = list;
+}
+
+async function loadMessages() {
+  const r = await commands.getMessages(id);
+  if (r.status === "ok") {
+    if (!messages.value.length) setMessages(r.data.map(toUiMessage));
+  } else {
+    toast.add({
+      title: "Could not load messages",
+      description: errorText(r.error),
+      color: "error",
+    });
+  }
+  loaded.value = true;
+}
+
+onMounted(async () => {
+  await loadMessages();
+  await nextTick();
+  requestAnimationFrame(() => {
+    ready.value = true;
+    requestAnimationFrame(() => {
+      animate.value = true;
+    });
+  });
 });
 
-async function send(text: string) {
-  const t = text.trim();
-  if (!t || busy.value) return;
-  if (error.value) clearError();
-  await sendMessage({ text: t });
+function focusPrompt(cursorAtEnd = false) {
+  const el = promptRef.value?.textareaRef;
+  if (!el) return;
+  el.focus();
+  if (cursorAtEnd) el.setSelectionRange(el.value.length, el.value.length);
+}
+
+function prefill(text: string) {
+  input.value = text;
+  nextTick(() => focusPrompt(true));
 }
 
 async function onSubmit() {
-  const t = input.value;
-  if (!t.trim() || busy.value) return;
+  const text = input.value.trim();
+  if (!text || busy.value) return;
   input.value = "";
-  await send(t);
-}
-
-async function regenerate() {
-  if (busy.value) return;
-  await sync();
-  const list = messages.value;
-  let idx = -1;
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (list[i].role === "user") {
-      idx = i;
-      break;
-    }
-  }
-  if (idx < 0) return;
-  const user = list[idx];
-  const text = user.parts
-    .map((p) => (p.type === "text" ? p.text : ""))
-    .join("");
-  await commands.deleteMessagesFrom(id, user.id);
-  setMessages(list.slice(0, idx));
+  hasStarted.value = true;
   if (error.value) clearError();
   await sendMessage({ text });
 }
 
-function textOf(m: UIMessage) {
-  return m.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
+async function resend(user: UIMessage, text: string) {
+  if (busy.value) return;
+  const removed = await commands.deleteMessagesFrom(id, user.id);
+  if (removed.status === "error" && removed.error.kind !== "notFound") {
+    toast.add({
+      title: "Could not rewind the conversation",
+      description: errorText(removed.error),
+      color: "error",
+    });
+    return;
+  }
+  if (error.value) clearError();
+  await sendMessage({ text, messageId: user.id });
 }
 
-async function copy(m: UIMessage) {
-  await navigator.clipboard.writeText(textOf(m));
-  copiedId.value = m.id;
-  setTimeout(() => {
-    if (copiedId.value === m.id) copiedId.value = null;
+async function regenerate() {
+  const user = lastWithRole(messages.value, "user");
+  if (user) await resend(user, textOf(user));
+}
+
+function startEdit(message: UIMessage) {
+  if (busy.value) return;
+  editingId.value = message.id;
+  editText.value = textOf(message);
+  nextTick(() => editRef.value?.textareaRef?.focus());
+}
+
+function cancelEdit() {
+  editingId.value = null;
+}
+
+async function saveEdit(message: UIMessage) {
+  const text = editText.value.trim();
+  if (!text) return;
+  editingId.value = null;
+  await resend(message, text);
+}
+
+function onEditKeydown(event: KeyboardEvent, message: UIMessage) {
+  if (event.isComposing) return;
+  if (event.key === "Escape") {
+    cancelEdit();
+  } else if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    saveEdit(message);
+  }
+}
+
+let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function copy(message: UIMessage) {
+  try {
+    await navigator.clipboard.writeText(textOf(message));
+  } catch (e) {
+    toast.add({
+      title: "Could not copy",
+      description: errorText(e),
+      color: "error",
+    });
+    return;
+  }
+  copiedId.value = message.id;
+  clearTimeout(copyTimer);
+  copyTimer = setTimeout(() => {
+    copiedId.value = null;
   }, 1500);
 }
 
-const lastAssistantId = computed(
-  () => [...messages.value].reverse().find((m) => m.role === "assistant")?.id,
-);
+onScopeDispose(() => clearTimeout(copyTimer));
+
+onBeforeUnmount(() => {
+  if (busy.value) stop();
+  drafts.set(id, input.value);
+});
 </script>
 
 <template>
-  <div class="relative h-full min-h-0">
-    <div class="h-full overflow-y-auto px-4 sm:px-6">
-      <div class="mx-auto flex min-h-full w-full max-w-3xl flex-col pb-44 pt-8">
+  <div
+    ref="rootEl"
+    class="relative h-full min-h-0 overflow-hidden"
+    :style="{ '--prompt-h': `${dockHeight}px` }"
+  >
+    <div
+      class="absolute inset-0 overflow-y-auto px-4 pb-(--prompt-h) pt-6 sm:px-6"
+    >
+      <div class="mx-auto w-full max-w-3xl">
         <div v-if="!loaded" class="flex flex-col gap-4">
           <USkeleton class="h-4 w-2/3" />
           <USkeleton class="h-4 w-1/2" />
         </div>
-        <ChatEmptyState v-else-if="!messages.length" @pick="send" />
-        <UChatMessages
-          v-else
-          :messages="messages"
-          :status="status"
-          should-auto-scroll
-          :spacing-offset="160"
-          :user="{
-            side: 'right',
-            variant: 'soft',
-            ui: {
-              body: 'min-w-16',
-              content: 'min-h-10 rounded-2xl px-4 py-2.5',
-              actions: 'group-focus-within/message:opacity-100',
-            },
-          }"
-          :assistant="{
-            variant: 'naked',
-            ui: { actions: 'group-focus-within/message:opacity-100' },
-          }"
-        >
-          <template #content="{ message }">
-            <ChatMessageContent :message="message" />
-          </template>
-          <template #actions="{ message }">
-            <div
-              v-if="!(busy && message.id === lastAssistantId)"
-              class="flex items-center gap-0.5"
-            >
-              <UButton
-                :icon="copiedId === message.id ? 'i-lucide-check' : 'i-lucide-copy'"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                aria-label="Copy message"
-                @click="copy(message)"
-              />
-              <UButton
-                v-if="message.id === lastAssistantId"
-                icon="i-lucide-refresh-cw"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                aria-label="Regenerate response"
-                @click="regenerate"
-              />
-            </div>
-          </template>
-        </UChatMessages>
 
-        <div v-if="error" class="mt-4">
-          <UAlert
-            color="error"
-            variant="subtle"
-            icon="i-lucide-circle-alert"
-            :title="notConfigured ? 'AI provider not configured' : 'Something went wrong'"
-            :description="errorMessage"
-            :actions="[
-              notConfigured
-                ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: () => emit('open-settings') }
-                : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', onClick: regenerate },
-            ]"
-          />
-        </div>
+        <Transition name="chat-messages">
+          <div v-if="loaded && messages.length">
+            <UChatMessages
+              :messages="messages"
+              :status="status"
+              should-auto-scroll
+              :user="{
+                side: 'right',
+                variant: 'soft',
+                ui: {
+                  body: 'min-w-16',
+                  content: 'min-h-10 rounded-2xl px-4 py-2.5',
+                  actions: 'group-focus-within/message:opacity-100',
+                },
+              }"
+              :assistant="{
+                variant: 'naked',
+                ui: { actions: 'group-focus-within/message:opacity-100' },
+              }"
+            >
+              <template #indicator>
+                <UChatShimmer text="Thinking…" class="text-sm" />
+              </template>
+
+              <template #content="{ message }">
+                <div
+                  v-if="editingId === message.id"
+                  class="flex w-[28rem] max-w-full flex-col gap-2"
+                >
+                  <UTextarea
+                    v-model="editText"
+                    ref="editRef"
+                    autoresize
+                    :rows="2"
+                    :maxrows="10"
+                    variant="none"
+                    class="w-full"
+                    aria-label="Edit message"
+                    @keydown="onEditKeydown($event, message)"
+                  />
+                  <div class="flex justify-end gap-2">
+                    <UButton
+                      label="Cancel"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      @click="cancelEdit"
+                    />
+                    <UButton
+                      label="Save & resend"
+                      size="xs"
+                      :disabled="!editText.trim()"
+                      @click="saveEdit(message)"
+                    />
+                  </div>
+                </div>
+                <ChatMessageContent
+                  v-else
+                  :message="message"
+                  :streaming="message.id === streamingId"
+                />
+              </template>
+
+              <template #actions="{ message }">
+                <div
+                  v-if="message.id !== streamingId && editingId !== message.id"
+                  class="flex items-center gap-0.5"
+                >
+                  <UButton
+                    :icon="copiedId === message.id ? 'i-lucide-check' : 'i-lucide-copy'"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Copy message"
+                    @click="copy(message)"
+                  />
+                  <UButton
+                    v-if="message.id === lastUserId && !busy"
+                    icon="i-lucide-pencil"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Edit and resend"
+                    @click="startEdit(message)"
+                  />
+                  <UButton
+                    v-if="message.id === lastAssistantId && !busy"
+                    icon="i-lucide-refresh-cw"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Regenerate response"
+                    @click="regenerate"
+                  />
+                </div>
+              </template>
+            </UChatMessages>
+          </div>
+        </Transition>
+
+        <UAlert
+          v-if="error"
+          class="mt-4"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          close
+          :title="notConfigured ? 'AI provider not configured' : 'Something went wrong'"
+          :description="errorMessage"
+          :actions="[
+            notConfigured
+              ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: openSettings }
+              : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', onClick: regenerate },
+          ]"
+          @update:open="clearError()"
+        />
       </div>
     </div>
 
     <div
-      class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-default via-default/75 to-transparent px-4 pb-5 pt-12 sm:px-6"
+      ref="dockEl"
+      class="chat-dock pointer-events-none absolute inset-x-0 bottom-0 px-4 pb-5 sm:px-6"
+      :class="ready ? 'opacity-100' : 'opacity-0'"
+      :data-animate="animate"
+      :style="dockStyle"
     >
       <div
-        data-chat-prompt
-        class="pointer-events-auto mx-auto w-full max-w-3xl"
-      >
+        class="chat-dock-fade absolute inset-x-0 bottom-0 -top-10 -z-10 bg-linear-to-t from-default via-default/75 to-transparent"
+        :class="started ? 'opacity-100' : 'opacity-0'"
+        aria-hidden="true"
+      />
+      <div class="relative mx-auto w-full max-w-3xl">
+        <Transition name="chat-hero">
+          <div
+            v-if="showHero"
+            ref="heroEl"
+            class="pointer-events-auto absolute inset-x-0 bottom-full"
+          >
+            <ChatEmptyState @pick="prefill" />
+          </div>
+        </Transition>
+
         <UChatPrompt
+          ref="promptRef"
           v-model="input"
           variant="naked"
           :rows="1"
           :maxrows="8"
           placeholder="Message Pippo…"
-          class="acrylic rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25"
+          class="acrylic pointer-events-auto rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25"
           :ui="{
             body: 'items-center gap-2 px-1',
             base: 'px-2 py-1.5 text-base/6',
+            footer: 'flex items-center justify-between gap-2 px-1 pt-1',
           }"
           @submit="onSubmit"
         >
-          <UChatPromptSubmit
-            :status="status"
-            :disabled="!input.trim()"
-            class="rounded-xl"
-            @stop="stop"
-          />
+          <template #footer>
+            <ModelChip />
+            <UChatPromptSubmit
+              :status="status"
+              :disabled="!input.trim()"
+              class="rounded-xl"
+              @stop="stop"
+              @reload="regenerate"
+            />
+          </template>
         </UChatPrompt>
-        <p class="mt-2 text-center text-[11px] tracking-wide text-dimmed">
-          Enter to send · Shift+Enter for a new line
+
+        <p
+          class="chat-hint mt-2 flex h-4 items-center justify-center gap-1.5 text-[11px] text-dimmed"
+          :class="hintVisible ? 'opacity-100' : 'opacity-0'"
+          aria-hidden="true"
+        >
+          <UKbd value="enter" size="sm" />
+          <span>to send</span>
+          <span class="mx-1">·</span>
+          <UKbd value="shift" size="sm" />
+          <UKbd value="enter" size="sm" />
+          <span>for a new line</span>
         </p>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.chat-dock {
+  transition: opacity 200ms ease;
+}
+.chat-dock[data-animate="true"] {
+  transition:
+    opacity 200ms ease,
+    translate 450ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.chat-dock-fade,
+.chat-hint {
+  transition: opacity 250ms ease;
+}
+.chat-hero-enter-active,
+.chat-hero-leave-active {
+  transition:
+    opacity 250ms ease,
+    transform 250ms ease;
+}
+.chat-hero-enter-from,
+.chat-hero-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+.chat-messages-enter-active {
+  transition: opacity 300ms ease 150ms;
+}
+.chat-messages-enter-from {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chat-dock,
+  .chat-dock[data-animate="true"],
+  .chat-dock-fade,
+  .chat-hint,
+  .chat-hero-enter-active,
+  .chat-hero-leave-active,
+  .chat-messages-enter-active {
+    transition: none;
+  }
+}
+</style>

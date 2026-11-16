@@ -1,0 +1,96 @@
+<script setup lang="ts">
+import { computed, ref, watch } from "vue";
+import { useRouter } from "vue-router";
+import ChatView from "../../components/ChatView.vue";
+import InlineRename from "../../components/InlineRename.vue";
+import { useConversationMenu } from "../../composables/useConversationMenu";
+import { useConversations } from "../../composables/useConversations";
+
+const router = useRouter();
+const { activeId, activeConversation, loaded, rename } = useConversations();
+const { items } = useConversationMenu();
+
+const editing = ref(false);
+
+const menu = computed(() =>
+  activeConversation.value
+    ? items(activeConversation.value, () => {
+        editing.value = true;
+      })
+    : [],
+);
+
+watch(
+  [loaded, activeConversation],
+  ([isLoaded, conversation]) => {
+    if (isLoaded && !conversation) router.replace("/");
+  },
+  { immediate: true },
+);
+
+watch(activeId, () => {
+  editing.value = false;
+});
+
+async function commit(value: string) {
+  editing.value = false;
+  if (activeId.value) await rename(activeId.value, value);
+}
+</script>
+
+<template>
+  <UDashboardPanel
+    id="chat"
+    :ui="{
+      root: 'h-full min-h-0 overflow-hidden',
+      body: 'min-h-0 gap-0 overflow-hidden p-0 sm:gap-0 sm:p-0',
+    }"
+  >
+    <template #header>
+      <UDashboardNavbar>
+        <template #title>
+          <InlineRename
+            v-if="editing && activeConversation"
+            class="w-64 max-w-full"
+            :model-value="activeConversation.title"
+            @commit="commit"
+            @cancel="editing = false"
+          />
+          <button
+            v-else
+            type="button"
+            class="-mx-2 max-w-full truncate rounded-md px-2 py-1 text-sm font-medium text-highlighted transition-colors hover:bg-elevated"
+            title="Rename chat"
+            :disabled="!activeConversation"
+            @click="editing = true"
+          >
+            {{ activeConversation?.title || "New chat" }}
+          </button>
+        </template>
+        <template #right>
+          <UDropdownMenu
+            v-if="activeConversation"
+            :items="menu"
+            :content="{ align: 'end' }"
+          >
+            <UButton
+              color="neutral"
+              variant="ghost"
+              icon="i-lucide-ellipsis"
+              aria-label="Chat actions"
+            />
+          </UDropdownMenu>
+        </template>
+      </UDashboardNavbar>
+    </template>
+
+    <template #body>
+      <ChatView
+        v-if="activeId"
+        :key="activeId"
+        :conversation-id="activeId"
+        class="h-full min-h-0"
+      />
+    </template>
+  </UDashboardPanel>
+</template>

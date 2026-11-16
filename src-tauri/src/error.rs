@@ -21,6 +21,20 @@ pub enum AppError {
     ChannelClosed,
 }
 
+impl AppError {
+    /// Stable machine-readable discriminant, same as the serialized `kind`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::NotConfigured => "notConfigured",
+            Self::Database(_) => "database",
+            Self::Provider(_) => "provider",
+            Self::Invalid(_) => "invalid",
+            Self::NotFound(_) => "notFound",
+            Self::ChannelClosed => "channelClosed",
+        }
+    }
+}
+
 pub type AppResult<T> = Result<T, AppError>;
 
 impl From<toasty::Error> for AppError {

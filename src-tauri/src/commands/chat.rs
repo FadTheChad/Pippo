@@ -19,19 +19,30 @@ pub async fn send_message(
     request_id: String,
     conversation_id: String,
     text: String,
+    user_message_id: String,
+    assistant_message_id: String,
     channel: Channel<StreamEvent>,
     db: State<'_, Db>,
     ai: State<'_, AiService>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
     let flag = registry.register(&request_id);
-    let result = run(&conversation_id, text, &channel, &db, &ai, flag.clone()).await;
+    let result = run(
+        &conversation_id,
+        text,
+        MessageIds { user: user_message_id, assistant: assistant_message_id },
+        &channel,
+        &db,
+        &ai,
+        flag.clone(),
+    )
+    .await;
     registry.remove(&request_id);
 
     let event = match &result {
         Ok(()) if flag.is_cancelled() => StreamEvent::Cancelled,
         Ok(()) => StreamEvent::Done,
-        Err(err) => StreamEvent::Error { message: err.to_string() },
+        Err(err) => StreamEvent::Error { kind: err.kind().to_string(), message: err.to_string() },
     };
     let _ = channel.send(event);
     result
@@ -43,9 +54,16 @@ pub fn cancel_message(request_id: String, registry: State<'_, CancelRegistry>) {
     registry.cancel(&request_id);
 }
 
+/// Ids chosen by the frontend so its local state matches the database without a refetch.
+struct MessageIds {
+    user: String,
+    assistant: String,
+}
+
 async fn run(
     conversation_id: &str,
     text: String,
+    ids: MessageIds,
     channel: &Channel<StreamEvent>,
     db: &Db,
     ai: &AiService,
@@ -65,7 +83,7 @@ async fn run(
         .collect();
     let is_first = history.is_empty();
 
-    repo::add_message(db, conversation_id, "user", text.clone(), None, None).await?;
+    repo::add_message(db, ids.user, conversation_id, "user", text.clone(), None, None).await?;
     auto_title(db, conv, &text, is_first, channel).await?;
 
     let mut record = RunRecord::default();
@@ -79,6 +97,7 @@ async fn run(
     if !record.text.is_empty() || reasoning.is_some() || tool_calls.is_some() {
         repo::add_message(
             db,
+            ids.assistant,
             conversation_id,
             "assistant",
             record.text.clone(),

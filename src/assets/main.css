@@ -1,3 +1,5 @@
+@import "@fontsource-variable/inter";
+@import "@fontsource-variable/jetbrains-mono";
 @import "tailwindcss";
 @import "@nuxt/ui";
 
@@ -8,11 +10,11 @@
  */
 @theme static {
   --font-sans:
-    Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto,
-    sans-serif;
+    "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system,
+    "Segoe UI", Roboto, sans-serif;
   --font-mono:
-    "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo,
-    monospace;
+    "JetBrains Mono Variable", "JetBrains Mono", "Fira Code", ui-monospace,
+    SFMono-Regular, Menlo, monospace;
 
   /* neutral: warm greys */
   --color-warm-50: #f7f3ea;
@@ -51,6 +53,11 @@
   --ui-border: #e3dccb;
   --ui-border-muted: #ebe5d6;
   --ui-border-accented: #cfc6b1;
+  --ui-primary: var(--color-ochre-700);
+  --ui-text-muted: #6a6152;
+  --ui-text-dimmed: #8c8270;
+  --ui-header-height: 3rem;
+  --titlebar-height: 2.25rem;
 }
 
 .dark {
@@ -61,6 +68,9 @@
   --ui-border: #312d27;
   --ui-border-muted: #27241f;
   --ui-border-accented: #433d35;
+  --ui-primary: var(--color-ochre-400);
+  --ui-text-muted: #a09581;
+  --ui-text-dimmed: #7f7565;
 }
 
 html {
@@ -84,50 +94,34 @@ body {
   scrollbar-width: thin;
   scrollbar-color: var(--ui-border-accented) transparent;
 }
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--ui-border-accented);
-  border-radius: 0;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-text-dimmed);
-}
 
 /*
  * One focus style: a 2px inset ring in the primary colour. Inset, so it
  * always follows the element's own radius (no mismatched curves).
  * Text fields draw their own ring and have the outline removed.
  */
-button:focus-visible,
-a:focus-visible,
-[role="button"]:focus-visible,
-[role="menuitem"]:focus-visible,
-[role="option"]:focus-visible,
-[role="tab"]:focus-visible {
-  outline: 2px solid var(--ui-primary);
-  outline-offset: -2px;
-}
-input:focus-visible,
-textarea:focus-visible,
-[contenteditable]:focus-visible {
-  outline: none;
+@layer base {
+  button:focus-visible,
+  a:focus-visible,
+  [role="button"]:focus-visible,
+  [role="menuitem"]:focus-visible,
+  [role="option"]:focus-visible,
+  [role="tab"]:focus-visible {
+    outline: 2px solid var(--ui-primary);
+    outline-offset: -2px;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  [contenteditable]:focus-visible {
+    outline: none;
+  }
+  button,
+  [role="button"] {
+    cursor: default;
+  }
 }
 
 /* Utilities */
-.app-drag {
-  -webkit-app-region: drag;
-  app-region: drag;
-}
-.app-no-drag {
-  -webkit-app-region: no-drag;
-  app-region: no-drag;
-}
 /*
  * Floating acrylic surface (prompt bar). Registered as a Tailwind utility so
  * it sits in the utilities layer and composes with ring/shadow utilities
@@ -138,10 +132,17 @@ textarea:focus-visible,
   backdrop-filter: blur(20px) saturate(1.5);
   -webkit-backdrop-filter: blur(20px) saturate(1.5);
 }
+.pippo-rise,
 .fade-in {
-  animation: fade-in 0.18s ease-out both;
+  animation: pippo-rise 0.18s ease-out both;
 }
-@keyframes fade-in {
+@media (prefers-reduced-motion: reduce) {
+  .pippo-rise,
+  .fade-in {
+    animation: none;
+  }
+}
+@keyframes pippo-rise {
   from {
     opacity: 0;
     transform: translateY(3px);
@@ -153,39 +154,41 @@ textarea:focus-visible,
 }
 
 /* Markdown prose */
-.prose pre {
-  border: 1px solid var(--ui-border);
-  border-radius: var(--radius-md);
-  overflow-x: auto;
-}
-.prose :not(pre) > code {
-  background: var(--ui-bg-elevated);
-  border: 1px solid var(--ui-border);
-  border-radius: var(--radius-sm);
-  padding: 0.1em 0.35em;
-  font-size: 0.875em;
-}
-.prose table {
-  border-collapse: separate;
-  border-spacing: 0;
-  border: 1px solid var(--ui-border);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-}
-.prose th {
-  background: var(--ui-bg-elevated);
-}
-.prose td,
-.prose th {
-  border-bottom: 1px solid var(--ui-border);
-  padding: 0.5rem 0.75rem;
-}
-.prose tr:last-child td {
-  border-bottom: 0;
-}
-.prose blockquote {
-  border-left: 2px solid var(--ui-primary);
-  padding: 0.125rem 1rem;
+@layer components {
+  .prose pre {
+    border: 1px solid var(--ui-border);
+    border-radius: var(--radius-md);
+    overflow-x: auto;
+  }
+  .prose :not(pre) > code {
+    background: var(--ui-bg-elevated);
+    border: 1px solid var(--ui-border);
+    border-radius: var(--radius-sm);
+    padding: 0.1em 0.35em;
+    font-size: 0.875em;
+  }
+  .prose table {
+    border-collapse: separate;
+    border-spacing: 0;
+    border: 1px solid var(--ui-border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+  }
+  .prose th {
+    background: var(--ui-bg-elevated);
+  }
+  .prose td,
+  .prose th {
+    border-bottom: 1px solid var(--ui-border);
+    padding: 0.5rem 0.75rem;
+  }
+  .prose tr:last-child td {
+    border-bottom: 0;
+  }
+  .prose blockquote {
+    border-left: 2px solid var(--ui-primary);
+    padding: 0.125rem 1rem;
+  }
 }
 
 html.dark .shiki span {

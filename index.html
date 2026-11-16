@@ -2,15 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8">
-    <link rel="icon" type="image/svg+xml" href="/tauri.svg">
+    <link rel="icon" type="image/svg+xml" href="/pippo.svg">
     <meta name="color-scheme" content="dark light">
     <script>
     (() => {
-      const m = localStorage.getItem("nuxt-ui-color-mode");
-      const dark = m
-        ? m === "dark" ||
-          (m === "system" && matchMedia("(prefers-color-scheme: dark)").matches)
-        : matchMedia("(prefers-color-scheme: dark)").matches;
+      let m = null;
+      try {
+        m = localStorage.getItem("vueuse-color-scheme");
+      } catch {}
+      const system = matchMedia("(prefers-color-scheme: dark)").matches;
+      const dark = m === "dark" || (m !== "light" && system);
       document.documentElement.style.background = dark ? "#1d1b18" : "#faf6ec";
       document.documentElement.classList.toggle("dark", dark);
     })();

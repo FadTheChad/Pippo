@@ -18,5 +18,6 @@ pub enum StreamEvent {
     Done,
     /// The run was stopped by the user.
     Cancelled,
-    Error { message: String },
+    /// `kind` mirrors `AppError`'s serialized `kind` (e.g. `notConfigured`).
+    Error { kind: String, message: String },
 }

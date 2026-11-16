@@ -65,6 +65,7 @@ pub async fn messages(db: &Db, conversation_id: &str) -> AppResult<Vec<StoredMes
 
 pub async fn add_message(
     db: &Db,
+    id: String,
     conversation_id: &str,
     role: &str,
     content: String,
@@ -73,7 +74,7 @@ pub async fn add_message(
 ) -> AppResult<StoredMessage> {
     let mut db = db.clone();
     Ok(StoredMessage::create()
-        .id(new_id())
+        .id(id)
         .conversation_id(conversation_id)
         .role(role)
         .content(content)

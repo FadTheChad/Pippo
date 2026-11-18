@@ -7,19 +7,36 @@ import { useShell } from "../composables/useShell";
 import AppLogo from "./AppLogo.vue";
 import ConversationRow from "./ConversationRow.vue";
 
-const { activeId, search, visibleConversations, create } = useConversations();
+const {
+  activeId,
+  search,
+  searching,
+  searchError,
+  retrySearch,
+  visibleConversations,
+  create,
+} = useConversations();
 const { openSettings } = useSettings();
 const { sidebarOpen, sidebarCollapsed, paletteOpen } = useShell();
 
 const groups = computed(() => groupByDate(visibleConversations.value));
+
+function clearSearch(event: KeyboardEvent) {
+  if (!search.value) return;
+  event.preventDefault();
+  event.stopPropagation();
+  search.value = "";
+}
 </script>
 
 <template>
+  <!-- Navigation stays in #app's isolated layer; dialogs portal above it. -->
   <UDashboardSidebar
     v-model:open="sidebarOpen"
     v-model:collapsed="sidebarCollapsed"
     resizable
     collapsible
+    :menu="{ portal: false }"
     :min-size="14"
     :default-size="18"
     :max-size="30"
@@ -28,6 +45,8 @@ const groups = computed(() => groupByDate(visibleConversations.value));
       body: 'gap-3 overflow-hidden p-3',
       header: 'px-3',
       footer: 'border-t border-default p-3',
+      overlay: 'top-(--titlebar-height) z-40',
+      content: 'top-(--titlebar-height) z-40',
     }"
   >
     <template #header="{ collapsed }">
@@ -70,12 +89,14 @@ const groups = computed(() => groupByDate(visibleConversations.value));
       <UInput
         v-else
         v-model="search"
+        :loading="searching"
         icon="i-lucide-search"
         placeholder="Search chats"
         aria-label="Search chats"
         size="sm"
         variant="subtle"
         class="w-full"
+        @keydown.esc="clearSearch"
       >
         <template #trailing>
           <UButton
@@ -95,12 +116,21 @@ const groups = computed(() => groupByDate(visibleConversations.value));
       </UInput>
 
       <UScrollArea v-if="!collapsed" class="-mx-1 min-h-0 flex-1 px-1">
+        <UAlert
+          v-if="searchError"
+          title="Search failed"
+          :description="searchError"
+          color="error"
+          variant="subtle"
+          :actions="[{ label: 'Try again', onClick: retrySearch }]"
+        />
         <p
-          v-if="!groups.length"
+          v-else-if="searching || !groups.length"
           class="px-2 py-6 text-center text-xs text-muted"
+          role="status"
         >
           {{
-            search.trim() ? `No results for “${search.trim()}”` : "No chats yet"
+            searching ? "Searching chats…" : search.trim() ? `No results for “${search.trim()}”` : "No chats yet"
           }}
         </p>
         <section v-for="g in groups" :key="g.label" class="mb-3">

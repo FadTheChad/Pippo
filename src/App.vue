@@ -85,13 +85,13 @@ onMounted(() => {
     >
       <ConversationSidebar />
       <RouterView />
+      <UDashboardSearch
+        v-model:open="paletteOpen"
+        :groups="groups"
+        placeholder="Search chats and actions..."
+      />
     </UDashboardGroup>
 
-    <UDashboardSearch
-      v-model:open="paletteOpen"
-      :groups="groups"
-      placeholder="Search chats and actions..."
-    />
     <DeleteConfirmModal />
     <SettingsModal />
   </UApp>

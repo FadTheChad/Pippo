@@ -23,23 +23,22 @@ const state = reactive({
   apiKey: "",
 });
 const hasKey = ref(false);
+const savedProviderId = ref<string | null>(null);
+const canReuseSavedKey = computed(
+  () => hasKey.value && state.providerId === savedProviderId.value,
+);
 const saving = ref(false);
 const loading = ref(false);
+const loadError = ref("");
+const loadAttempt = ref(0);
 const showKey = ref(false);
 const showAdvanced = ref(false);
-const search = ref("");
 
 const providerItems = providers.map((p) => ({ label: p.label, value: p.id }));
 const provider = computed(
   () => getProvider(state.providerId) ?? defaultProvider,
 );
 const fullModel = computed(() => buildModel(provider.value, state.name));
-const modelItems = computed(() => {
-  const items = [...provider.value.models];
-  const current = state.name.trim();
-  if (current && !items.includes(current)) items.unshift(current);
-  return items;
-});
 const baseUrlHelp = computed(() =>
   provider.value.defaultBaseUrl
     ? `Default: ${provider.value.defaultBaseUrl}`
@@ -49,8 +48,6 @@ const baseUrlHelp = computed(() =>
 function validate(s: typeof state): FormError[] {
   const errors: FormError[] = [];
   if (!s.name.trim()) {
-    errors.push({ name: "name", message: "Enter a model name" });
-  } else if (!buildModel(provider.value, s.name)) {
     errors.push({ name: "name", message: "Enter a model name" });
   }
   const url = s.baseUrl.trim();
@@ -66,7 +63,7 @@ function validate(s: typeof state): FormError[] {
       message: "Custom providers need a base URL",
     });
   }
-  if (provider.value.needsKey && !hasKey.value && !s.apiKey.trim()) {
+  if (provider.value.needsKey && !canReuseSavedKey.value && !s.apiKey.trim()) {
     errors.push({
       name: "apiKey",
       message: `${provider.value.label} needs an API key`,
@@ -75,64 +72,75 @@ function validate(s: typeof state): FormError[] {
   return errors;
 }
 
-watch(
-  () => state.providerId,
-  (id) => {
-    const p = getProvider(id);
-    if (!p) return;
-    if (p.defaultBaseUrl && !state.baseUrl) state.baseUrl = p.defaultBaseUrl;
-    if (p.custom || p.defaultBaseUrl) showAdvanced.value = true;
-  },
-);
-
-watch(search, (v) => {
-  if (v) state.name = v;
-});
+function selectProvider(id: string) {
+  const p = getProvider(id);
+  if (!p || id === state.providerId) return;
+  state.providerId = id;
+  state.name = "";
+  state.apiKey = "";
+  state.baseUrl = p.defaultBaseUrl ?? "";
+  showAdvanced.value = !!(p.custom || p.defaultBaseUrl);
+}
 
 watch(
-  settingsOpen,
-  async (isOpen) => {
+  [settingsOpen, loadAttempt],
+  async ([isOpen], _, onCleanup) => {
     if (!isOpen) return;
+    let active = true;
+    onCleanup(() => {
+      active = false;
+    });
     loading.value = true;
+    loadError.value = "";
     state.apiKey = "";
     showKey.value = false;
-    const result = await commands.getAiSettings();
-    if (result.status === "ok" && result.data) {
-      const { model, baseUrl, hasApiKey } = result.data;
-      const detected = detectProvider(model, baseUrl) ?? getProvider("custom");
-      state.providerId = (detected ?? defaultProvider).id;
-      state.name = detected ? modelName(detected, model) : model;
-      state.baseUrl = baseUrl ?? "";
-      hasKey.value = hasApiKey;
+    try {
+      const result = await commands.getAiSettings();
+      if (result.status === "error") throw result.error;
+      if (!active) return;
+      const config = result.data;
+      const detected = config
+        ? (detectProvider(config.model, config.baseUrl) ??
+          getProvider("custom") ??
+          defaultProvider)
+        : defaultProvider;
+      state.providerId = detected.id;
+      state.name = config ? modelName(detected, config.model) : "";
+      state.baseUrl = config?.baseUrl ?? "";
+      hasKey.value = config?.hasApiKey ?? false;
+      savedProviderId.value = config ? state.providerId : null;
       showAdvanced.value = !!state.baseUrl;
-    } else {
-      hasKey.value = false;
+    } catch (error) {
+      if (active) loadError.value = errorText(error);
+    } finally {
+      if (active) loading.value = false;
     }
-    search.value = "";
-    loading.value = false;
   },
   { immediate: true },
 );
 
 async function save(event: FormSubmitEvent<typeof state>) {
+  if (loading.value || loadError.value || saving.value) return;
   saving.value = true;
-  const result = await commands.saveAiSettings({
-    model: fullModel.value,
-    baseUrl: event.data.baseUrl.trim() || null,
-    apiKey: event.data.apiKey.trim() || null,
-  });
-  saving.value = false;
-  if (result.status === "error") {
+  try {
+    const result = await commands.saveAiSettings({
+      model: fullModel.value,
+      baseUrl: event.data.baseUrl.trim() || null,
+      apiKey: event.data.apiKey.trim() || (canReuseSavedKey.value ? null : ""),
+    });
+    if (result.status === "error") throw result.error;
+    if (await refresh())
+      toast.add({ title: "Settings saved", color: "success" });
+    settingsOpen.value = false;
+  } catch (error) {
     toast.add({
       title: "Could not save",
-      description: errorText(result.error),
+      description: errorText(error),
       color: "error",
     });
-    return;
+  } finally {
+    saving.value = false;
   }
-  await refresh();
-  toast.add({ title: "Settings saved", color: "success" });
-  settingsOpen.value = false;
 }
 </script>
 
@@ -143,10 +151,19 @@ async function save(event: FormSubmitEvent<typeof state>) {
     description="Appearance and AI provider."
   >
     <template #body>
+      <UAlert
+        v-if="loadError"
+        title="Could not load settings"
+        :description="loadError"
+        color="error"
+        class="mb-4"
+        :actions="[{ label: 'Try again', onClick: () => loadAttempt++ }]"
+      />
       <UForm
         id="settings-form"
         :state="state"
         :validate="validate"
+        :disabled="loading || saving || !!loadError"
         class="flex flex-col gap-5"
         @submit="save"
       >
@@ -156,14 +173,14 @@ async function save(event: FormSubmitEvent<typeof state>) {
 
         <USeparator />
 
-        <UFormField label="Provider" name="providerId">
+        <UFormField label="AI provider" name="providerId">
           <URadioGroup
-            v-model="state.providerId"
+            :model-value="state.providerId"
+            @update:model-value="selectProvider"
             :items="providerItems"
             variant="card"
             orientation="horizontal"
             size="xs"
-            legend="AI provider"
             :ui="{ fieldset: 'gap-1.5' }"
           />
         </UFormField>
@@ -177,13 +194,13 @@ async function save(event: FormSubmitEvent<typeof state>) {
         >
           <UInputMenu
             v-model="state.name"
-            v-model:search-term="search"
-            :items="modelItems"
-            create-item="always"
+            mode="autocomplete"
+            :items="provider.models"
+            :content="{ hideWhenEmpty: true }"
+            :trailing-icon="provider.models.length ? undefined : false"
             :placeholder="provider.hint"
             :loading="loading"
             class="w-full"
-            @create="(item: string) => (state.name = item.trim())"
           />
         </UFormField>
 
@@ -191,7 +208,7 @@ async function save(event: FormSubmitEvent<typeof state>) {
           label="API key"
           name="apiKey"
           :help="
-            hasKey
+            canReuseSavedKey
               ? 'A key is saved. Leave empty to keep it.'
               : 'Stored in the app database on this device, not in the OS keychain.'
           "
@@ -201,7 +218,7 @@ async function save(event: FormSubmitEvent<typeof state>) {
             :type="showKey ? 'text' : 'password'"
             class="w-full"
             autocomplete="off"
-            :placeholder="hasKey ? '••••••••••••' : provider.needsKey ? '' : 'Optional'"
+            :placeholder="canReuseSavedKey ? '••••••••••••' : provider.needsKey ? '' : 'Optional'"
             :ui="{ trailing: 'pe-1' }"
           >
             <template #trailing>
@@ -256,6 +273,7 @@ async function save(event: FormSubmitEvent<typeof state>) {
           type="submit"
           form="settings-form"
           label="Save"
+          :disabled="loading || !!loadError"
           :loading="saving"
         />
       </div>

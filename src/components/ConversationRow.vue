@@ -63,7 +63,7 @@ async function commit(value: string) {
           size="xs"
           icon="i-lucide-ellipsis"
           aria-label="Chat actions"
-          class="absolute top-1/2 right-1 -translate-y-1/2 opacity-0 transition-opacity focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+          class="absolute top-1/2 right-1 -translate-y-1/2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
         />
       </UDropdownMenu>
     </div>

@@ -34,6 +34,7 @@ const input = ref(drafts.get(id));
 watch(input, (value) => drafts.set(id, value));
 
 const loaded = ref(false);
+const loadError = ref("");
 const hasStarted = ref(false);
 const ready = ref(false);
 const animate = ref(false);
@@ -104,22 +105,16 @@ const errorMessage = computed(() =>
   error.value ? errorText(error.value) : "",
 );
 
-function setMessages(list: UIMessage[]) {
-  messages.value = list;
-}
-
 async function loadMessages() {
-  const r = await commands.getMessages(id);
-  if (r.status === "ok") {
-    if (!messages.value.length) setMessages(r.data.map(toUiMessage));
-  } else {
-    toast.add({
-      title: "Could not load messages",
-      description: errorText(r.error),
-      color: "error",
-    });
+  loadError.value = "";
+  try {
+    const result = await commands.getMessages(id);
+    if (result.status === "error") throw result.error;
+    messages.value = result.data.map(toUiMessage);
+    loaded.value = true;
+  } catch (error) {
+    loadError.value = errorText(error);
   }
-  loaded.value = true;
 }
 
 onMounted(async () => {
@@ -147,7 +142,7 @@ function prefill(text: string) {
 
 async function onSubmit() {
   const text = input.value.trim();
-  if (!text || busy.value) return;
+  if (!loaded.value || !text || busy.value) return;
   input.value = "";
   hasStarted.value = true;
   if (error.value) clearError();
@@ -240,7 +235,17 @@ onBeforeUnmount(() => {
       class="absolute inset-0 overflow-y-auto px-4 pb-(--prompt-h) pt-6 sm:px-6"
     >
       <div class="mx-auto w-full max-w-3xl">
-        <div v-if="!loaded" class="flex flex-col gap-4">
+        <UAlert
+          v-if="loadError"
+          title="Could not load conversation"
+          :description="loadError"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          :actions="[{ label: 'Try again', onClick: loadMessages }]"
+        />
+        <div v-else-if="!loaded" class="flex flex-col gap-4" role="status">
+          <span class="sr-only">Loading conversation…</span>
           <USkeleton class="h-4 w-2/3" />
           <USkeleton class="h-4 w-1/2" />
         </div>
@@ -265,6 +270,20 @@ onBeforeUnmount(() => {
                 ui: { actions: 'group-focus-within/message:opacity-100' },
               }"
             >
+              <template #viewport="{ onClick }">
+                <!-- Keep the control outside the scrolling content. -->
+                <Teleport v-if="rootEl" :to="rootEl">
+                  <UButton
+                    icon="i-lucide-arrow-down"
+                    color="neutral"
+                    variant="outline"
+                    aria-label="Scroll to latest message"
+                    class="absolute bottom-[calc(var(--prompt-h)+1rem)] left-1/2 z-10 -translate-x-1/2 rounded-full shadow-sm"
+                    @click="onClick"
+                  />
+                </Teleport>
+              </template>
+
               <template #indicator>
                 <UChatShimmer text="Thinking…" class="text-sm" />
               </template>
@@ -390,6 +409,8 @@ onBeforeUnmount(() => {
         <UChatPrompt
           ref="promptRef"
           v-model="input"
+          :status="status"
+          :disabled="!loaded"
           variant="naked"
           :rows="1"
           :maxrows="8"
@@ -406,7 +427,7 @@ onBeforeUnmount(() => {
             <ModelChip />
             <UChatPromptSubmit
               :status="status"
-              :disabled="!input.trim()"
+              :disabled="!loaded || !input.trim()"
               class="rounded-xl"
               @stop="stop"
               @reload="regenerate"

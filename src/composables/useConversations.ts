@@ -2,12 +2,16 @@ import { computed, ref, watch } from "vue";
 import { type ConversationDto, commands } from "../bindings";
 import { router } from "../router";
 import { errorText } from "../transport";
+import { useShell } from "./useShell";
 
 export type { ConversationDto };
 
 const conversations = ref<ConversationDto[]>([]);
 const search = ref("");
 const searchResults = ref<ConversationDto[] | null>(null);
+const searching = ref(false);
+const searchError = ref("");
+const searchAttempt = ref(0);
 const loaded = ref(false);
 const loadError = ref(false);
 
@@ -34,9 +38,7 @@ function sortList() {
 }
 
 const visibleConversations = computed(() =>
-  search.value.trim() && searchResults.value
-    ? searchResults.value
-    : conversations.value,
+  search.value.trim() ? (searchResults.value ?? []) : conversations.value,
 );
 
 function fail(title: string, error: unknown) {
@@ -48,24 +50,34 @@ function fail(title: string, error: unknown) {
 }
 
 function go(id: string, replace = false) {
+  useShell().sidebarOpen.value = false;
   const path = `/c/${id}`;
   return replace ? router.replace(path) : router.push(path);
 }
 
-let timer: ReturnType<typeof setTimeout> | undefined;
-watch(search, (q) => {
-  clearTimeout(timer);
+watch([search, searchAttempt], ([q], _, onCleanup) => {
+  let active = true;
   const query = q.trim();
-  if (!query) {
-    searchResults.value = null;
-    return;
-  }
-  timer = setTimeout(async () => {
-    const r = await commands.searchConversations(query);
-    if (search.value.trim() !== query) return;
-    if (r.status === "ok") searchResults.value = r.data;
-    else fail("Search failed", r.error);
+  searchResults.value = null;
+  searchError.value = "";
+  searching.value = !!query;
+  if (!query) return;
+
+  const timer = setTimeout(async () => {
+    try {
+      const result = await commands.searchConversations(query);
+      if (result.status === "error") throw result.error;
+      if (active) searchResults.value = result.data;
+    } catch (error) {
+      if (active) searchError.value = errorText(error);
+    } finally {
+      if (active) searching.value = false;
+    }
   }, 200);
+  onCleanup(() => {
+    active = false;
+    clearTimeout(timer);
+  });
 });
 
 function patch(id: string, p: Partial<ConversationDto>) {
@@ -106,6 +118,7 @@ async function load() {
 }
 
 async function select(id: string) {
+  useShell().sidebarOpen.value = false;
   if (id !== activeId.value) await go(id);
 }
 
@@ -176,6 +189,9 @@ export function useConversations() {
     activeId,
     activeConversation,
     search,
+    searching,
+    searchError,
+    retrySearch: () => searchAttempt.value++,
     visibleConversations,
     loaded,
     loadError,

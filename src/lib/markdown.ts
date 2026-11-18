@@ -35,7 +35,17 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 
 export const markdownPlugins = [
   security({
-    blockedTags: ["script", "style", "iframe", "object", "embed", "form"],
+    blockedTags: [
+      "script",
+      "style",
+      "iframe",
+      "object",
+      "embed",
+      "form",
+      "link",
+      "base",
+      "meta",
+    ],
   }),
   shiki({
     registerDefaultThemes: false,

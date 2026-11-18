@@ -8,7 +8,6 @@ import {
   type UIMessage,
 } from "ai";
 import { markdownPlugins } from "../lib/markdown";
-// biome-ignore lint/correctness/noUnusedImports: used in the template (Biome limitation)
 import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
 
 defineProps<{ message: UIMessage; streaming?: boolean }>();
@@ -24,7 +23,6 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
         v-if="isReasoningUIPart(part)"
         :text="part.text"
         :streaming="streaming && isPartStreaming(part)"
-        :default-open="streaming"
         icon="i-lucide-brain"
         :ui="{
           root: 'mb-3',
@@ -51,18 +49,21 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
         :icon="part.state === 'output-error' ? 'i-lucide-circle-x' : 'i-lucide-wrench'"
         :loading="streaming && isToolStreaming(part)"
         :streaming="streaming && isToolStreaming(part)"
-        :ui="
-          part.state === 'output-error'
+        :ui="{
+          body: 'max-h-72',
+          ...(part.state === 'output-error'
             ? { leadingIcon: 'text-error', label: 'text-error' }
-            : undefined
-        "
+            : {}),
+        }"
         variant="card"
         class="mb-3"
       >
-        <pre
-          class="max-h-72 overflow-auto whitespace-pre-wrap break-words font-mono text-xs"
-          :class="part.state === 'output-error' ? 'text-error' : 'text-muted'"
-        >{{ formatToolPart(part) }}</pre>
+        <template v-if="formatToolPart(part)" #default>
+          <pre
+            class="whitespace-pre-wrap break-words font-mono text-xs"
+            :class="part.state === 'output-error' ? 'text-error' : 'text-muted'"
+          >{{ formatToolPart(part) }}</pre>
+        </template>
       </UChatTool>
 
       <template v-else-if="isTextUIPart(part)">

@@ -8,10 +8,10 @@ export const commands = {
 	 *  Persists the user message, streams the reply and persists it too.
 	 *  Failures are also delivered as a final `error` event on the channel.
 	 */
-	sendMessage: (requestId: string, conversationId: string, text: string, userMessageId: string, assistantMessageId: string, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { requestId, conversationId, text, userMessageId, assistantMessageId, channel })),
+	sendMessage: (request: SendMessage, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
-	listConversations: () => typedError<ConversationDto[], AppError>(__TAURI_INVOKE("list_conversations")),
-	createConversation: () => typedError<ConversationDto, AppError>(__TAURI_INVOKE("create_conversation")),
+	listConversations: () => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("list_conversations")),
+	createConversation: () => typedError<ConversationDto_Serialize, AppError>(__TAURI_INVOKE("create_conversation")),
 	renameConversation: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_conversation", { id, title })),
 	setConversationPinned: (id: string, pinned: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_pinned", { id, pinned })),
 	deleteConversation: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_conversation", { id })),
@@ -19,7 +19,7 @@ export const commands = {
 	/**  Deletes `message_id` and every message after it. */
 	deleteMessagesFrom: (conversationId: string, messageId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_messages_from", { conversationId, messageId })),
 	/**  Case-insensitive match on title or any message content. */
-	searchConversations: (query: string) => typedError<ConversationDto[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
+	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
 	/**  Markdown transcript of a conversation. */
 	exportConversation: (id: string) => typedError<string, AppError>(__TAURI_INVOKE("export_conversation", { id })),
 	/**
@@ -27,34 +27,24 @@ export const commands = {
 	 *  Returns the chosen path, or `None` when the dialog was dismissed.
 	 */
 	exportConversationToFile: (id: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_conversation_to_file", { id })),
-	getAiSettings: () => typedError<AiSettings_Serialize | null, AppError>(__TAURI_INVOKE("get_ai_settings")),
-	saveAiSettings: (settings: SaveAiSettings_Deserialize) => typedError<null, AppError>(__TAURI_INVOKE("save_ai_settings", { settings })),
+	listProviders: () => typedError<ProviderDto_Serialize[], AppError>(__TAURI_INVOKE("list_providers")),
+	saveProvider: (provider: SaveProvider_Deserialize) => typedError<ProviderDto_Serialize, AppError>(__TAURI_INVOKE("save_provider", { provider })),
+	deleteProvider: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_provider", { id })),
+	listModels: (providerId: string, refresh: boolean) => typedError<ModelInfo_Serialize[], AppError>(__TAURI_INVOKE("list_models", { providerId, refresh })),
+	getDefaultModel: () => typedError<ModelRef | null, AppError>(__TAURI_INVOKE("get_default_model")),
+	setConversationModel: (conversationId: string, model: ModelRef) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_model", { conversationId, model })),
 };
 
 /* Types */
-/**  Config as shown in the UI. The API key never leaves the backend. */
-export type AiSettings = AiSettings_Serialize | AiSettings_Deserialize;
-
-/**  Config as shown in the UI. The API key never leaves the backend. */
-export type AiSettings_Deserialize = {
-	model: string,
-	baseUrl?: string | null,
-	hasApiKey: boolean,
-};
-
-/**  Config as shown in the UI. The API key never leaves the backend. */
-export type AiSettings_Serialize = {
-	model: string,
-	baseUrl: string | null,
-	hasApiKey: boolean,
-};
-
 export type AppError = 
 /**  No AI provider has been configured yet. */
 { kind: "notConfigured" } | { kind: "database"; message: string } | { kind: "provider"; message: string } | { kind: "invalid"; message: string } | { kind: "notFound"; message: string } | { kind: "channelClosed" };
 
 /**  A conversation as shown in the chat list. */
-export type ConversationDto = {
+export type ConversationDto = ConversationDto_Serialize | ConversationDto_Deserialize;
+
+/**  A conversation as shown in the chat list. */
+export type ConversationDto_Deserialize = {
 	id: string,
 	title: string,
 	pinned: boolean,
@@ -62,6 +52,19 @@ export type ConversationDto = {
 	createdAt: number | null,
 	/**  Unix milliseconds. */
 	updatedAt: number | null,
+	model?: ModelRef | null,
+};
+
+/**  A conversation as shown in the chat list. */
+export type ConversationDto_Serialize = {
+	id: string,
+	title: string,
+	pinned: boolean,
+	/**  Unix milliseconds. */
+	createdAt: number | null,
+	/**  Unix milliseconds. */
+	updatedAt: number | null,
+	model: ModelRef | null,
 };
 
 /**  A persisted message. */
@@ -91,20 +94,86 @@ export type MessageDto_Serialize = {
 	createdAt: number | null,
 };
 
-export type SaveAiSettings = SaveAiSettings_Serialize | SaveAiSettings_Deserialize;
+export type ModelInfo = ModelInfo_Serialize | ModelInfo_Deserialize;
 
-export type SaveAiSettings_Deserialize = {
+export type ModelInfo_Deserialize = {
+	id: string,
+	/**  Display name when the API provides one. */
+	name?: string | null,
+};
+
+export type ModelInfo_Serialize = {
+	id: string,
+	/**  Display name when the API provides one. */
+	name: string | null,
+};
+
+/**
+ *  Provider-native model id, no vendor prefix: "gpt-5.5", "claude-sonnet-4-5",
+ *  "anthropic/claude-sonnet-4.5" (OpenRouter).
+ */
+export type ModelRef = {
+	providerId: string,
 	model: string,
+};
+
+/**  A provider profile as shown in the UI. The API key never leaves the backend. */
+export type ProviderDto = ProviderDto_Serialize | ProviderDto_Deserialize;
+
+/**  A provider profile as shown in the UI. The API key never leaves the backend. */
+export type ProviderDto_Deserialize = {
+	id: string,
+	kind: ProviderKind,
+	name: string,
 	baseUrl?: string | null,
-	/**  `None` keeps the stored key. */
+	hasApiKey: boolean,
+};
+
+/**  A provider profile as shown in the UI. The API key never leaves the backend. */
+export type ProviderDto_Serialize = {
+	id: string,
+	kind: ProviderKind,
+	name: string,
+	baseUrl: string | null,
+	hasApiKey: boolean,
+};
+
+export type ProviderKind = "openai" | "anthropic" | "gemini" | "openrouter" | "ollama" | "deepseek" | "openaiCompatible";
+
+export type SaveProvider = SaveProvider_Serialize | SaveProvider_Deserialize;
+
+export type SaveProvider_Deserialize = {
+	/**  `None` creates a provider. */
+	id?: string | null,
+	/**  Cannot change on update. */
+	kind: ProviderKind,
+	name: string,
+	/**  Empty means the kind's default; required for `openaiCompatible`. */
+	baseUrl?: string | null,
+	/**  `None` keeps the stored key, `""` removes it. */
 	apiKey?: string | null,
 };
 
-export type SaveAiSettings_Serialize = {
-	model: string,
+export type SaveProvider_Serialize = {
+	/**  `None` creates a provider. */
+	id: string | null,
+	/**  Cannot change on update. */
+	kind: ProviderKind,
+	name: string,
+	/**  Empty means the kind's default; required for `openaiCompatible`. */
 	baseUrl: string | null,
-	/**  `None` keeps the stored key. */
+	/**  `None` keeps the stored key, `""` removes it. */
 	apiKey: string | null,
+};
+
+export type SendMessage = {
+	requestId: string,
+	conversationId: string,
+	text: string,
+	/**  Ids chosen by the frontend so its local state matches the database without a refetch. */
+	userMessageId: string,
+	assistantMessageId: string,
+	model: ModelRef,
 };
 
 /**  A single chunk streamed from the AI backend to the frontend. */

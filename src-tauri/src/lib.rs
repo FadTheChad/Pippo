@@ -6,6 +6,7 @@ pub mod ai;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod secrets;
 
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
@@ -21,8 +22,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::conversations::search_conversations,
         commands::conversations::export_conversation,
         commands::conversations::export_conversation_to_file,
-        commands::settings::get_ai_settings,
-        commands::settings::save_ai_settings,
+        commands::providers::list_providers,
+        commands::providers::save_provider,
+        commands::providers::delete_provider,
+        commands::providers::list_models,
+        commands::providers::get_default_model,
+        commands::providers::set_conversation_model,
     ])
 }
 
@@ -60,9 +65,20 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .manage(ai::cancel::CancelRegistry::default())
+        .manage(commands::providers::ModelCache::default())
         .setup(|app| {
-            let db = tauri::async_runtime::block_on(db::init(app.handle()))?;
+            let secrets = secrets::Secrets::keychain(&app.config().identifier);
+            let db = tauri::async_runtime::block_on(async {
+                let db = db::init(app.handle()).await?;
+                // A locked or missing keychain must not block startup; the
+                // keys stay in the database and move on a later launch.
+                if let Err(e) = db::move_legacy_keys(&db, &secrets).await {
+                    eprintln!("legacy API keys stay in the database for now: {e}");
+                }
+                Ok::<_, error::AppError>(db)
+            })?;
             app.manage(db);
+            app.manage(secrets);
             create_main_window(app)?;
             Ok(())
         })

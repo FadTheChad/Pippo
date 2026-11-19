@@ -27,6 +27,7 @@ const sendMessageMock = vi.mocked(commands.sendMessage);
 const cancelMessageMock = vi.mocked(commands.cancelMessage);
 type SendResult = Awaited<ReturnType<typeof commands.sendMessage>>;
 const OK: SendResult = { status: "ok", data: null };
+const MODEL = { providerId: "p1", model: "gpt-5.5" };
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -51,7 +52,7 @@ function messages(): UIMessage[] {
 function channel(): Channel<StreamEvent> {
   const call = sendMessageMock.mock.calls.at(-1);
   if (!call) throw new Error("sendMessage was not called");
-  return call[5];
+  return call[1];
 }
 
 async function flushMicrotasks() {
@@ -215,7 +216,10 @@ describe("TauriChatTransport", () => {
   it("waits for a terminal event after command success and finishes once", async () => {
     const command = deferred<SendResult>();
     sendMessageMock.mockReturnValue(command.promise);
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
     const stream = await transport.sendMessages({ messages: messages() });
     const reader = stream.getReader();
 
@@ -245,7 +249,7 @@ describe("TauriChatTransport", () => {
 
   it("delivers every queued delta chunk before a terminal error", async () => {
     sendMessageMock.mockImplementation(async (...args) => {
-      const channel = args[5];
+      const channel = args[1];
       channel.onmessage({ event: "textDelta", text: "partial" });
       channel.onmessage({
         event: "error",
@@ -254,7 +258,10 @@ describe("TauriChatTransport", () => {
       });
       return OK;
     });
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
 
     const { chunks, error } = await collect(
       await transport.sendMessages({ messages: messages() }),
@@ -275,7 +282,10 @@ describe("TauriChatTransport", () => {
   it("drains deltas and a typed terminal error delivered after an error result", async () => {
     const command = deferred<SendResult>();
     sendMessageMock.mockReturnValue(command.promise);
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
     const stream = await transport.sendMessages({ messages: messages() });
     const reader = stream.getReader();
     expect((await reader.read()).value).toMatchObject({ type: "start" });
@@ -322,7 +332,10 @@ describe("TauriChatTransport", () => {
     const command = deferred<SendResult>();
     sendMessageMock.mockReturnValue(command.promise);
     const abort = new AbortController();
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
     const stream = await transport.sendMessages({
       messages: messages(),
       abortSignal: abort.signal,
@@ -333,7 +346,7 @@ describe("TauriChatTransport", () => {
     abort.abort();
     expect(cancelMessageMock).toHaveBeenCalledTimes(1);
     expect(cancelMessageMock).toHaveBeenCalledWith(
-      sendMessageMock.mock.calls[0][0],
+      sendMessageMock.mock.calls[0][0].requestId,
     );
     await expect(reader.read()).resolves.toMatchObject({
       done: false,
@@ -350,7 +363,7 @@ describe("TauriChatTransport", () => {
 
   it("preserves typed notConfigured command errors", async () => {
     sendMessageMock.mockImplementation(async (...args) => {
-      args[5].onmessage({
+      args[1].onmessage({
         event: "error",
         kind: "notConfigured",
         message: "",
@@ -360,7 +373,10 @@ describe("TauriChatTransport", () => {
         error: { kind: "notConfigured" },
       };
     });
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
 
     const { chunks, error } = await collect(
       await transport.sendMessages({ messages: messages() }),
@@ -374,9 +390,44 @@ describe("TauriChatTransport", () => {
     );
   });
 
+  it("sends one request object with the chosen model", async () => {
+    sendMessageMock.mockImplementation(async (...args) => {
+      args[1].onmessage({ event: "done" });
+      return OK;
+    });
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
+    await collect(await transport.sendMessages({ messages: messages() }));
+
+    expect(sendMessageMock.mock.calls[0][0]).toMatchObject({
+      conversationId: "conversation-1",
+      text: "hello",
+      userMessageId: "user-1",
+      model: MODEL,
+    });
+  });
+
+  it("refuses to send without a model", async () => {
+    for (const model of [null, { providerId: "p1", model: "" }]) {
+      const transport = new TauriChatTransport(
+        () => "c",
+        () => model,
+      );
+      await expect(
+        transport.sendMessages({ messages: messages() }),
+      ).rejects.toMatchObject({ kind: "notConfigured" });
+    }
+    expect(sendMessageMock).not.toHaveBeenCalled();
+  });
+
   it("errors the stream when the IPC invocation rejects", async () => {
     sendMessageMock.mockRejectedValue(new Error("IPC unavailable"));
-    const transport = new TauriChatTransport(() => "conversation-1");
+    const transport = new TauriChatTransport(
+      () => "conversation-1",
+      () => MODEL,
+    );
 
     const { chunks, error } = await collect(
       await transport.sendMessages({ messages: messages() }),

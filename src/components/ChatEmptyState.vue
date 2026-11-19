@@ -1,15 +1,7 @@
 <script setup lang="ts">
-import { useSettings } from "../composables/useSettings";
 import { greeting } from "../lib/greeting";
-import ModelChip from "./ModelChip.vue";
 
 defineEmits<{ pick: [text: string] }>();
-
-const {
-  configured,
-  loaded,
-  openProviderSettings: openSettings,
-} = useSettings();
 
 const headline = greeting(new Date().getHours());
 
@@ -39,17 +31,6 @@ const suggestions = [
       >
         {{ s.label }}
       </button>
-
-      <template v-if="loaded">
-        <span class="mx-1 h-4 w-px bg-accented" aria-hidden="true" />
-        <UButton
-          v-if="!configured"
-          label="Connect a provider"
-          size="sm"
-          @click="openSettings"
-        />
-        <ModelChip v-else />
-      </template>
     </div>
   </div>
 </template>

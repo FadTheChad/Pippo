@@ -1,25 +1,8 @@
-import { computed, ref } from "vue";
-import { type AiSettings_Serialize, commands } from "../bindings";
-import { notifyError } from "../lib/notify";
+import { ref } from "vue";
 import { useShell } from "./useShell";
 
-const settings = ref<AiSettings_Serialize | null>(null);
-const loaded = ref(false);
 const settingsOpen = ref(false);
 const settingsSection = ref("themes");
-
-async function refresh() {
-  try {
-    const r = await commands.getAiSettings();
-    if (r.status === "error") throw r.error;
-    settings.value = r.data;
-    loaded.value = true;
-    return true;
-  } catch (error) {
-    notifyError("Could not load settings", error);
-    return false;
-  }
-}
 
 function openSettings() {
   const { paletteOpen } = useShell();
@@ -35,13 +18,8 @@ function openProviderSettings() {
 
 export function useSettings() {
   return {
-    settings,
-    loaded,
     settingsOpen,
     settingsSection,
-    configured: computed(() => !!settings.value),
-    modelLabel: computed(() => settings.value?.model ?? ""),
-    refresh,
     openSettings,
     openProviderSettings,
   };

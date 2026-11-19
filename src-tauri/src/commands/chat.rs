@@ -3,46 +3,48 @@ use rig::message::{
     AssistantContent, AssistantMessage, ToolCall as RigToolCall, ToolFunction, ToolName,
     ToolResult as RigToolResult, ToolResultContent,
 };
+use serde::Deserialize;
+use specta::Type;
 use tauri::{ipc::Channel, State};
 use toasty::Db;
 
+use super::dto::ModelRef;
+use super::providers;
 use crate::ai::cancel::{CancelFlag, CancelRegistry};
 use crate::ai::record::{stored_parts, RunRecord, StoredPart, ToolPart};
 use crate::ai::{service, StreamEvent};
-use crate::db::models::{AiConfig, StoredMessage};
+use crate::db::models::StoredMessage;
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::secrets::Secrets;
 
 const TITLE_MAX_CHARS: usize = 48;
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SendMessage {
+    pub request_id: String,
+    pub conversation_id: String,
+    pub text: String,
+    /// Ids chosen by the frontend so its local state matches the database without a refetch.
+    pub user_message_id: String,
+    pub assistant_message_id: String,
+    pub model: ModelRef,
+}
 
 /// Persists the user message, streams the reply and persists it too.
 /// Failures are also delivered as a final `error` event on the channel.
 #[tauri::command]
 #[specta::specta]
-#[allow(clippy::too_many_arguments)] // IPC arguments plus injected state; becomes a request struct with model selection.
 pub async fn send_message(
-    request_id: String,
-    conversation_id: String,
-    text: String,
-    user_message_id: String,
-    assistant_message_id: String,
+    request: SendMessage,
     channel: Channel<StreamEvent>,
     db: State<'_, Db>,
+    secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let run_guard = registry.register(&request_id);
-    let result = run(
-        &conversation_id,
-        text,
-        MessageIds {
-            user: user_message_id,
-            assistant: assistant_message_id,
-        },
-        &channel,
-        &db,
-        &run_guard.flag,
-    )
-    .await;
+    let run_guard = registry.register(&request.request_id);
+    let result = run(request, &channel, &db, &secrets, &run_guard.flag).await;
     let cancelled = run_guard.flag.is_cancelled();
     drop(run_guard);
 
@@ -64,25 +66,29 @@ pub fn cancel_message(request_id: String, registry: State<'_, CancelRegistry>) {
     registry.cancel(&request_id);
 }
 
-/// Ids chosen by the frontend so its local state matches the database without a refetch.
-struct MessageIds {
-    user: String,
-    assistant: String,
-}
-
 async fn run(
-    conversation_id: &str,
-    text: String,
-    ids: MessageIds,
+    request: SendMessage,
     channel: &Channel<StreamEvent>,
     db: &Db,
+    secrets: &Secrets,
     cancel: &CancelFlag,
 ) -> AppResult<()> {
+    let SendMessage {
+        conversation_id,
+        text,
+        user_message_id,
+        assistant_message_id,
+        model,
+        ..
+    } = request;
+    let conversation_id = conversation_id.as_str();
     if text.trim().is_empty() {
         return Err(AppError::Invalid("message is empty".into()));
     }
-    let config = load_config(db).await?;
+    let model = providers::clean_model(model)?;
+    let connection = providers::connection(db, secrets, &model.provider_id).await?;
     let conv = repo::get_conversation(db, conversation_id).await?;
+    repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
     let messages = repo::messages(db, conversation_id).await?;
     let is_first = messages.is_empty();
@@ -90,7 +96,7 @@ async fn run(
 
     repo::add_message(
         db,
-        ids.user,
+        user_message_id,
         conversation_id,
         "user",
         text.clone(),
@@ -101,8 +107,16 @@ async fn run(
     auto_title(db, conv, &text, is_first, channel).await?;
 
     let mut record = RunRecord::default();
-    let result =
-        service::stream_response(&config, history, text, cancel, channel, &mut record).await;
+    let result = service::stream_response(
+        &connection,
+        &model.model,
+        history,
+        text,
+        cancel,
+        channel,
+        &mut record,
+    )
+    .await;
 
     // The chat may have been deleted mid-stream; never leave orphaned rows.
     if matches!(
@@ -118,7 +132,7 @@ async fn run(
     if !record.text.is_empty() || reasoning.is_some() || tool_calls.is_some() {
         repo::add_message(
             db,
-            ids.assistant,
+            assistant_message_id,
             conversation_id,
             "assistant",
             record.text.clone(),
@@ -241,15 +255,6 @@ fn make_title(text: &str) -> String {
     }
     let cut: String = collapsed.chars().take(TITLE_MAX_CHARS).collect();
     format!("{}…", cut.trim_end())
-}
-
-pub(super) async fn load_config(db: &Db) -> AppResult<AiConfig> {
-    let mut db = db.clone();
-    AiConfig::all()
-        .first()
-        .exec(&mut db)
-        .await?
-        .ok_or(AppError::NotConfigured)
 }
 
 #[cfg(test)]

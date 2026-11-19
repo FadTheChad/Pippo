@@ -7,7 +7,10 @@ import DeleteConfirmModal from "./components/DeleteConfirmModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
 import WindowResizeHandles from "./components/WindowResizeHandles.vue";
 import { useAppearance } from "./composables/useAppearance";
+import { useDefaultModel } from "./composables/useChatModel";
+import { useConversationMenu } from "./composables/useConversationMenu";
 import { useConversations } from "./composables/useConversations";
+import { useProviders } from "./composables/useProviders";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
 import { useWindowState } from "./composables/useWindowState";
@@ -16,8 +19,11 @@ import { installNotifier } from "./lib/notify";
 installNotifier(useToast());
 const { conversations, load, create, select } = useConversations();
 useAppearance();
-const { refresh, openSettings } = useSettings();
+const { openSettings } = useSettings();
+const { load: loadProviders } = useProviders();
+const { loadDefault } = useDefaultModel();
 const { paletteOpen, toggleSidebar } = useShell();
+const { deleteOpen, deleteTarget, confirmDelete } = useConversationMenu();
 const { isTauri, isMac, maximized, fullscreen } = useWindowState();
 
 const showResizeHandles = computed(
@@ -67,7 +73,7 @@ defineShortcuts({
 });
 
 onMounted(() => {
-  void Promise.all([load(), refresh()]);
+  void Promise.all([load(), loadProviders(), loadDefault()]);
 });
 </script>
 
@@ -96,7 +102,12 @@ onMounted(() => {
       />
     </UDashboardGroup>
 
-    <DeleteConfirmModal />
+    <DeleteConfirmModal
+      v-model:open="deleteOpen"
+      title="Delete chat?"
+      :description="`“${deleteTarget?.title ?? ''}” and its messages will be permanently deleted.`"
+      @confirm="confirmDelete"
+    />
     <SettingsModal />
   </UApp>
 </template>

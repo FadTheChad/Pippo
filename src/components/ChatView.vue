@@ -13,6 +13,7 @@ import {
   watch,
 } from "vue";
 import { commands } from "../bindings";
+import { useChatModel } from "../composables/useChatModel";
 import { useConversations } from "../composables/useConversations";
 import { useDrafts } from "../composables/useDrafts";
 import { useSettings } from "../composables/useSettings";
@@ -21,13 +22,14 @@ import { notifyError } from "../lib/notify";
 import { ChatError, errorText, TauriChatTransport } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
-import ModelChip from "./ModelChip.vue";
+import ModelPicker from "./ModelPicker.vue";
 
 const props = defineProps<{ conversationId: string }>();
 
 const id = props.conversationId;
 const { applyTitle, touch } = useConversations();
 const { openProviderSettings: openSettings } = useSettings();
+const { model, usable: hasModel, remember: rememberModel } = useChatModel(id);
 const drafts = useDrafts();
 
 const input = ref(drafts.get(id));
@@ -47,6 +49,7 @@ const { messages, sendMessage, status, error, stop, clearError } = useChat({
   throttle: 50,
   transport: new TauriChatTransport(
     () => id,
+    () => model.value,
     (title) => applyTitle(id, title),
   ),
   onFinish: () => touch(id),
@@ -144,15 +147,18 @@ function prefill(text: string) {
 
 async function onSubmit() {
   const text = input.value.trim();
-  if (!loaded.value || !text || locked.value) return;
+  if (!loaded.value || !text || locked.value || !model.value?.model) return;
   input.value = "";
   hasStarted.value = true;
   if (error.value) clearError();
+  // The backend stores the model it is sent with; mirror that locally.
+  rememberModel(model.value);
   await sendMessage({ text });
 }
 
 async function resend(user: UIMessage, text: string) {
-  if (locked.value) return;
+  if (locked.value || !model.value?.model) return;
+  rememberModel(model.value);
   // Status stays "ready" while the backend rewinds, so lock sends meanwhile.
   rewinding.value = true;
   try {
@@ -428,10 +434,10 @@ onBeforeUnmount(() => {
           @submit="onSubmit"
         >
           <template #footer>
-            <ModelChip />
+            <ModelPicker :conversation-id="id" />
             <UChatPromptSubmit
               :status="status"
-              :disabled="!loaded || rewinding || !input.trim()"
+              :disabled="!loaded || rewinding || !input.trim() || !hasModel"
               class="rounded-xl"
               @stop="stop"
               @reload="regenerate"

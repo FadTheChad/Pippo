@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use toasty::Db;
 
-use super::models::{Conversation, StoredMessage};
+use super::models::{AppSetting, Conversation, Provider, StoredMessage};
 use crate::error::{AppError, AppResult};
 
 /// Default title for fresh conversations.
@@ -173,6 +173,93 @@ pub async fn add_message(
         .await?)
 }
 
+const DEFAULT_PROVIDER_KEY: &str = "default_provider_id";
+const DEFAULT_MODEL_KEY: &str = "default_model";
+
+/// Providers, oldest first.
+pub async fn all_providers(db: &Db) -> AppResult<Vec<Provider>> {
+    let mut db = db.clone();
+    Ok(Provider::all()
+        .order_by(Provider::fields().created_at().asc())
+        .exec(&mut db)
+        .await?)
+}
+
+pub async fn get_provider(db: &Db, id: &str) -> AppResult<Provider> {
+    let mut db = db.clone();
+    Provider::filter_by_id(id)
+        .first()
+        .exec(&mut db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("provider".into()))
+}
+
+/// Deletes a provider and clears the default model if it pointed there.
+pub async fn delete_provider(db: &Db, id: &str) -> AppResult<()> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    Provider::filter_by_id(id).delete().exec(&mut tx).await?;
+    if setting(&mut tx, DEFAULT_PROVIDER_KEY).await?.as_deref() == Some(id) {
+        for key in [DEFAULT_PROVIDER_KEY, DEFAULT_MODEL_KEY] {
+            AppSetting::filter_by_key(key)
+                .delete()
+                .exec(&mut tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `(provider_id, model)` of the last picked model, if any.
+pub async fn default_model(db: &Db) -> AppResult<Option<(String, String)>> {
+    let mut db = db.clone();
+    let provider = setting(&mut db, DEFAULT_PROVIDER_KEY).await?;
+    let model = setting(&mut db, DEFAULT_MODEL_KEY).await?;
+    Ok(provider.zip(model))
+}
+
+/// Remembers the model on the conversation and as the default for new chats.
+pub async fn set_conversation_model(
+    db: &Db,
+    conversation_id: &str,
+    provider_id: &str,
+    model: &str,
+) -> AppResult<()> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    Conversation::filter_by_id(conversation_id)
+        .update()
+        .model_provider_id(Some(provider_id.to_owned()))
+        .model(Some(model.to_owned()))
+        .exec(&mut tx)
+        .await?;
+    for (key, value) in [
+        (DEFAULT_PROVIDER_KEY, provider_id),
+        (DEFAULT_MODEL_KEY, model),
+    ] {
+        AppSetting::filter_by_key(key)
+            .delete()
+            .exec(&mut tx)
+            .await?;
+        AppSetting::create()
+            .key(key)
+            .value(value)
+            .exec(&mut tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn setting(exec: &mut dyn toasty::Executor, key: &str) -> AppResult<Option<String>> {
+    Ok(AppSetting::filter_by_key(key)
+        .first()
+        .exec(exec)
+        .await?
+        .map(|s| s.value))
+}
+
 /// Sets `updated_at` to now.
 pub async fn touch_conversation(db: &Db, id: &str) -> AppResult<()> {
     let mut db = db.clone();
@@ -189,13 +276,7 @@ mod tests {
     use super::*;
 
     async fn test_db() -> Db {
-        let db = Db::builder()
-            .models(toasty::models!(Conversation, StoredMessage))
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        db.push_schema().await.unwrap();
-        db
+        crate::db::open_url("sqlite::memory:").await.unwrap()
     }
 
     async fn insert_conversation(db: &Db, id: &str) {

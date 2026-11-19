@@ -1,63 +1,42 @@
 import { describe, expect, it } from "vitest";
-import {
-  buildModel,
-  detectProvider,
-  getProvider,
-  modelName,
-  providers,
-} from "./providers";
+import type { ProviderKind } from "../bindings";
+import { isValidBaseUrl, kindInfo, providerKinds } from "./providers";
 
-const p = (id: string) => {
-  const found = getProvider(id);
-  if (!found) throw new Error(id);
-  return found;
-};
-
-describe("detectProvider", () => {
-  it("matches by prefix", () => {
-    expect(detectProvider("anthropic/claude-sonnet-5-5")?.id).toBe("anthropic");
-    expect(detectProvider("openrouter/anthropic/x")?.id).toBe("openrouter");
-    expect(detectProvider("ollama/llama3", "http://localhost:11434")?.id).toBe(
+describe("provider kinds", () => {
+  it("lists every backend kind once, keyed consistently", () => {
+    const kinds: ProviderKind[] = [
+      "openai",
+      "anthropic",
+      "gemini",
+      "openrouter",
       "ollama",
-    );
+      "deepseek",
+      "openaiCompatible",
+    ];
+    expect(providerKinds.map((k) => k.kind).sort()).toEqual([...kinds].sort());
+    for (const kind of kinds) expect(kindInfo(kind).kind).toBe(kind);
   });
 
-  it("treats openai/ with a base URL as custom", () => {
-    expect(detectProvider("openai/gpt-5.5")?.id).toBe("openai");
-    expect(detectProvider("openai/foo", "  ")?.id).toBe("openai");
-    expect(detectProvider("openai/foo", "http://localhost:1234/v1")?.id).toBe(
-      "custom",
-    );
+  it("only requires a base URL for OpenAI-compatible servers", () => {
+    expect(
+      providerKinds.filter((k) => k.needsBaseUrl).map((k) => k.kind),
+    ).toEqual(["openaiCompatible"]);
   });
 
-  it("returns undefined for unknown or empty models", () => {
-    expect(detectProvider("")).toBeUndefined();
-    expect(detectProvider("mystery/model")).toBeUndefined();
+  it("uses provider-native model ids without vendor prefixes", () => {
+    expect(kindInfo("openai").suggestions).toContain("gpt-5.5");
+    expect(kindInfo("openrouter").placeholder).toBe(
+      "anthropic/claude-sonnet-4.5",
+    );
   });
 });
 
-describe("buildModel", () => {
-  it("prepends the prefix", () => {
-    expect(buildModel(p("anthropic"), " claude-x ")).toBe("anthropic/claude-x");
-    expect(buildModel(p("custom"), "foo")).toBe("openai/foo");
-  });
-
-  it("does not double the prefix and keeps nested slashes", () => {
-    expect(buildModel(p("openai"), "openai/gpt-5.5")).toBe("openai/gpt-5.5");
-    expect(buildModel(p("openrouter"), "anthropic/claude")).toBe(
-      "openrouter/anthropic/claude",
-    );
-  });
-
-  it("returns empty for an empty name", () => {
-    expect(buildModel(p("openai"), "  ")).toBe("");
-    expect(buildModel(p("openai"), "openai/")).toBe("");
-  });
-
-  it("round-trips with modelName for every provider", () => {
-    for (const provider of providers) {
-      const full = buildModel(provider, "a/b");
-      expect(modelName(provider, full)).toBe("a/b");
-    }
+describe("isValidBaseUrl", () => {
+  it("accepts http(s) URLs only", () => {
+    expect(isValidBaseUrl(" http://localhost:11434 ")).toBe(true);
+    expect(isValidBaseUrl("https://api.example.com/v1")).toBe(true);
+    expect(isValidBaseUrl("localhost:1234")).toBe(false);
+    expect(isValidBaseUrl("ftp://x")).toBe(false);
+    expect(isValidBaseUrl("")).toBe(false);
   });
 });

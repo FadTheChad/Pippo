@@ -1,99 +1,78 @@
-export interface Provider {
-  id: string;
+import type { ProviderKind } from "../bindings";
+
+export interface ProviderKindInfo {
+  kind: ProviderKind;
   label: string;
-  prefix: string;
-  hint: string;
-  models: string[];
   needsKey: boolean;
   defaultBaseUrl?: string;
-  custom?: boolean;
+  /** Base URL is required (no built-in endpoint). */
+  needsBaseUrl?: boolean;
+  placeholder: string;
+  /** Offered in the picker only when listing models fails. */
+  suggestions: string[];
 }
 
-export const providers: Provider[] = [
-  {
-    id: "openai",
+// `satisfies` makes a new backend kind a compile error until it is listed here.
+const KINDS = {
+  openai: {
+    kind: "openai",
     label: "OpenAI",
-    prefix: "openai/",
-    hint: "gpt-5.5",
-    models: ["gpt-5.5", "gpt-5-mini", "gpt-4.1"],
     needsKey: true,
+    placeholder: "gpt-5.5",
+    suggestions: ["gpt-5.5", "gpt-5-mini", "gpt-4.1"],
   },
-  {
-    id: "anthropic",
+  anthropic: {
+    kind: "anthropic",
     label: "Anthropic",
-    prefix: "anthropic/",
-    hint: "claude-sonnet-5-5",
-    models: ["claude-sonnet-5-5", "claude-sonnet-4-5", "claude-haiku-4-5"],
     needsKey: true,
+    placeholder: "claude-sonnet-4-5",
+    suggestions: ["claude-sonnet-4-5", "claude-haiku-4-5"],
   },
-  {
-    id: "gemini",
+  gemini: {
+    kind: "gemini",
     label: "Google Gemini",
-    prefix: "gemini/",
-    hint: "gemini-2.5-pro",
-    models: ["gemini-2.5-pro", "gemini-2.5-flash"],
     needsKey: true,
+    placeholder: "gemini-2.5-pro",
+    suggestions: ["gemini-2.5-pro", "gemini-2.5-flash"],
   },
-  {
-    id: "openrouter",
+  openrouter: {
+    kind: "openrouter",
     label: "OpenRouter",
-    prefix: "openrouter/",
-    hint: "vendor/model",
-    models: ["anthropic/claude-sonnet-4.5", "openai/gpt-5"],
     needsKey: true,
+    placeholder: "anthropic/claude-sonnet-4.5",
+    suggestions: ["anthropic/claude-sonnet-4.5", "openai/gpt-5"],
   },
-  {
-    id: "ollama",
+  ollama: {
+    kind: "ollama",
     label: "Ollama",
-    prefix: "ollama/",
-    hint: "llama3",
-    models: ["llama3", "qwen3"],
     needsKey: false,
     defaultBaseUrl: "http://localhost:11434",
+    placeholder: "llama3",
+    suggestions: [],
   },
-  {
-    id: "deepseek",
+  deepseek: {
+    kind: "deepseek",
     label: "DeepSeek",
-    prefix: "deepseek/",
-    hint: "deepseek-chat",
-    models: ["deepseek-chat", "deepseek-reasoner"],
     needsKey: true,
+    placeholder: "deepseek-chat",
+    suggestions: ["deepseek-chat", "deepseek-reasoner"],
   },
-  {
-    id: "custom",
-    label: "Custom",
-    prefix: "openai/",
-    hint: "model",
-    models: [],
+  openaiCompatible: {
+    kind: "openaiCompatible",
+    label: "OpenAI-compatible",
     needsKey: false,
-    custom: true,
+    needsBaseUrl: true,
+    placeholder: "model",
+    suggestions: [],
   },
-];
+} satisfies { [K in ProviderKind]: ProviderKindInfo & { kind: K } };
 
-export const defaultProvider = providers[0] as Provider;
+export const providerKinds: readonly ProviderKindInfo[] = Object.values(KINDS);
 
-export function getProvider(id: string): Provider | undefined {
-  return providers.find((p) => p.id === id);
+export function kindInfo(kind: ProviderKind): ProviderKindInfo {
+  return KINDS[kind];
 }
 
-export function detectProvider(
-  model: string,
-  baseUrl?: string | null,
-): Provider | undefined {
-  const m = model.trim();
-  const custom = providers.find((p) => p.custom);
-  const match = providers.find((p) => !p.custom && m.startsWith(p.prefix));
-  if (match?.prefix === custom?.prefix && baseUrl?.trim()) return custom;
-  return match;
-}
-
-export function modelName(provider: Provider, model: string): string {
-  const m = model.trim();
-  return m.startsWith(provider.prefix) ? m.slice(provider.prefix.length) : m;
-}
-
-export function buildModel(provider: Provider, name: string): string {
-  let n = name.trim();
-  if (n.startsWith(provider.prefix)) n = n.slice(provider.prefix.length);
-  return n ? provider.prefix + n : "";
+export function isValidBaseUrl(url: string): boolean {
+  return /^https?:\/\/\S+$/i.test(url.trim());
 }

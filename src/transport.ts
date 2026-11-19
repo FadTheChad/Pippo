@@ -1,6 +1,11 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
-import { type AppError, commands, type StreamEvent } from "./bindings";
+import {
+  type AppError,
+  commands,
+  type ModelRef,
+  type StreamEvent,
+} from "./bindings";
 import { parseJsonOr } from "./lib/messages";
 
 export type ChatErrorKind = AppError["kind"] | "unknown";
@@ -199,6 +204,7 @@ function lastUserMessage(messages: UIMessage[]) {
 export class TauriChatTransport implements ChatTransport<UIMessage> {
   constructor(
     private getConversationId: () => string,
+    private getModel: () => ModelRef | null,
     private onTitle?: (title: string) => void,
   ) {}
 
@@ -211,6 +217,8 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
   }): Promise<ReadableStream<UIMessageChunk>> {
     const user = lastUserMessage(messages);
     if (!user) throw new ChatError("invalid", "There is no message to send.");
+    const model = this.getModel();
+    if (!model?.model) throw new ChatError("notConfigured", "Choose a model.");
 
     const requestId = crypto.randomUUID();
     const assistantMessageId = crypto.randomUUID();
@@ -299,11 +307,14 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
         };
 
         await commands.sendMessage(
-          requestId,
-          conversationId,
-          text,
-          user.id,
-          assistantMessageId,
+          {
+            requestId,
+            conversationId,
+            text,
+            userMessageId: user.id,
+            assistantMessageId,
+            model,
+          },
           channel,
         );
         // Fulfilled AppResult errors also deliver their terminal channel event.

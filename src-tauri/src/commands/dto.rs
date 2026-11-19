@@ -1,9 +1,18 @@
 //! Wire types for conversations and messages, plus model mapping.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::db::models::{Conversation, StoredMessage};
+
+/// Provider-native model id, no vendor prefix: "gpt-5.5", "claude-sonnet-4-5",
+/// "anthropic/claude-sonnet-4.5" (OpenRouter).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model: String,
+}
 
 /// A conversation as shown in the chat list.
 #[derive(Debug, Serialize, Type)]
@@ -16,6 +25,7 @@ pub struct ConversationDto {
     pub created_at: f64,
     /// Unix milliseconds.
     pub updated_at: f64,
+    pub model: Option<ModelRef>,
 }
 
 /// A persisted message.
@@ -40,6 +50,10 @@ impl From<Conversation> for ConversationDto {
             pinned: c.pinned,
             created_at: c.created_at as f64,
             updated_at: c.updated_at as f64,
+            model: c
+                .model_provider_id
+                .zip(c.model)
+                .map(|(provider_id, model)| ModelRef { provider_id, model }),
         }
     }
 }

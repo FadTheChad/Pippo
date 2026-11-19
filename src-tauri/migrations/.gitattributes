@@ -1,0 +1,2 @@
+# toasty splits statements on "\n-- #[toasty::breakpoint]\n"; CRLF would break that.
+*.sql text eol=lf

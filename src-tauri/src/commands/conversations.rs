@@ -211,6 +211,8 @@ mod tests {
             pinned: false,
             created_at: 0,
             updated_at: 0,
+            model_provider_id: None,
+            model: None,
         };
         let parts = r#"{"version":1,"parts":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Checking."},{"type":"tool","id":"t1","name":"weather","arguments":"{}","result":"sunny","isError":false},{"type":"text","text":"Sunny."}]}"#;
         let out = transcript(

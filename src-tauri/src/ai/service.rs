@@ -8,9 +8,9 @@ use rig::streaming::{Item, StreamEvent as Rig};
 use tauri::ipc::Channel;
 
 use super::cancel::CancelFlag;
+use super::provider::{self, Connection};
 use super::record::RunRecord;
-use super::{provider, StreamEvent};
-use crate::db::models::AiConfig;
+use super::StreamEvent;
 use crate::db::repo::now_ms;
 use crate::error::{AppError, AppResult};
 
@@ -23,15 +23,15 @@ const MAX_TURNS: usize = 10;
 /// Cancelling drops the provider stream, which aborts the HTTP request even
 /// while the model is still thinking and has not produced a token yet.
 pub async fn stream_response(
-    config: &AiConfig,
+    connection: &Connection,
+    model: &str,
     history: Vec<Message>,
     prompt: String,
     cancel: &CancelFlag,
     channel: &Channel<StreamEvent>,
     record: &mut RunRecord,
 ) -> AppResult<()> {
-    let model = provider::connect(config)?;
-    let agent = AgentBuilder::new(model)
+    let agent = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(preamble(now_ms()))
         .build();
 

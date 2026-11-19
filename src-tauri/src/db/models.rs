@@ -1,17 +1,26 @@
-//! Database models.
+//! Database models. The schema itself lives in `migrations/*.sql`.
 
-/// The single active AI provider configuration.
+/// A named connection to an AI provider. The API key lives in the OS keychain.
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
-pub struct AiConfig {
+pub struct Provider {
+    /// UUID v4 string; also the keychain account.
     #[key]
-    #[auto]
-    pub id: u64,
-
-    /// rig model reference, e.g. `openai/gpt-5.5` or `anthropic/claude-sonnet-5-5`.
-    pub model: String,
-    pub api_key: String,
-    /// Optional override for proxies / OpenAI-compatible servers (LM Studio, vLLM...).
+    pub id: String,
+    /// Serialized [`crate::ai::provider::ProviderKind`].
+    pub kind: String,
+    pub name: String,
     pub base_url: Option<String>,
+    pub created_at: i64,
+    /// Key carried over from the pre-keychain schema; moved to the keychain at startup.
+    pub legacy_api_key: Option<String>,
+}
+
+/// Key/value app settings.
+#[derive(Debug, Clone, PartialEq, toasty::Model)]
+pub struct AppSetting {
+    #[key]
+    pub key: String,
+    pub value: String,
 }
 
 /// A chat conversation. Timestamps are unix milliseconds.
@@ -24,6 +33,9 @@ pub struct Conversation {
     pub pinned: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Last model used; may point at a deleted provider.
+    pub model_provider_id: Option<String>,
+    pub model: Option<String>,
 }
 
 /// A persisted chat message belonging to a [`Conversation`].

@@ -1,5 +1,9 @@
 import { computed, ref, watch } from "vue";
-import { type ConversationDto, commands } from "../bindings";
+import {
+  type ConversationDto_Serialize as ConversationDto,
+  commands,
+  type ModelRef,
+} from "../bindings";
 import { notify, notifyError } from "../lib/notify";
 import { router } from "../router";
 import { errorText } from "../transport";
@@ -187,6 +191,10 @@ function touch(id: string) {
   sortList();
 }
 
+function setModel(id: string, model: ModelRef) {
+  patch(id, { model });
+}
+
 export function useConversations() {
   return {
     conversations,
@@ -208,5 +216,6 @@ export function useConversations() {
     exportMarkdown,
     applyTitle,
     touch,
+    setModel,
   };
 }

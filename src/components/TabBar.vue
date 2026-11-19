@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import type { ContextMenuItem } from "@nuxt/ui";
+import type { ContextMenuItem, DropdownMenuItem } from "@nuxt/ui";
 import { useEventListener, useResizeObserver, useScroll } from "@vueuse/core";
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
 import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
+import { useLibrary } from "../composables/useLibrary";
 import { useTabs } from "../composables/useTabs";
 import { useNewTabKinds } from "../lib/tabKinds";
 import { DASHBOARD_ID, type Tab } from "../lib/tabs";
@@ -20,16 +21,32 @@ const {
   move,
 } = useTabs();
 const { conversations } = useConversations();
+const { books, askDelete, askRename } = useLibrary();
 const { items: chatItems, renameRequest } = useConversationMenu();
 const { isStreaming } = useChatSessions();
 const kinds = useNewTabKinds();
 
 const byId = computed(() => new Map(conversations.value.map((c) => [c.id, c])));
+const booksById = computed(() => new Map(books.value.map((b) => [b.id, b])));
 const pageTabs = computed(() => tabs.value.slice(1));
+const kindItems = computed<DropdownMenuItem[][]>(() => [
+  kinds.value.map((kind) => ({
+    label: kind.label,
+    icon: kind.icon,
+    kbds: kind.kbds,
+    onSelect: () => {
+      void kind.open();
+    },
+  })),
+]);
 
 function title(tab: Tab) {
   if (tab.kind === "dashboard") return "Dashboard";
   if (tab.kind === "draft") return "New chat";
+  if (tab.kind === "library") return "Library";
+  if (tab.kind === "book") {
+    return booksById.value.get(tab.bookId)?.title || "Book";
+  }
   return byId.value.get(tab.conversationId)?.title || "Untitled";
 }
 
@@ -46,7 +63,7 @@ function menu(tab: Tab, i: number): ContextMenuItem[][] {
     return [
       [
         {
-          label: "Close all chat tabs",
+          label: "Close all tabs",
           icon: "i-lucide-x",
           onSelect: () => closeOthers(DASHBOARD_ID),
         },
@@ -73,6 +90,37 @@ function menu(tab: Tab, i: number): ContextMenuItem[][] {
       onSelect: () => closeToRight(tab.id),
     },
   ];
+  const book = tab.kind === "book" && booksById.value.get(tab.bookId);
+  if (tab.kind === "book") {
+    return [
+      close,
+      [
+        {
+          label: "Rename",
+          icon: "i-lucide-pencil",
+          disabled: !book,
+          onSelect: () => {
+            if (!book) return;
+            keepFocus = true;
+            askRename(book);
+          },
+        },
+      ],
+      [
+        {
+          label: "Delete book",
+          icon: "i-lucide-trash-2",
+          color: "error",
+          disabled: !book,
+          onSelect: () => {
+            if (!book) return;
+            keepFocus = true;
+            askDelete(book);
+          },
+        },
+      ],
+    ];
+  }
   const c = tab.kind === "chat" && byId.value.get(tab.conversationId);
   if (!c) return [close];
   return [
@@ -290,6 +338,17 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
         @click="kinds[0].open()"
       />
     </UTooltip>
+    <UDropdownMenu :items="kindItems" :content="{ align: 'start' }">
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        icon="i-lucide-chevron-down"
+        aria-label="Choose new tab kind"
+        square
+        class="shrink-0 text-muted"
+      />
+    </UDropdownMenu>
   </div>
 </template>
 

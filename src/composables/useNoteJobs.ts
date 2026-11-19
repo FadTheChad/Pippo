@@ -1,0 +1,185 @@
+import { Channel } from "@tauri-apps/api/core";
+import { computed, reactive, shallowReactive } from "vue";
+import { commands, type ModelRef, type NoteEvent } from "../bindings";
+import type { NoteProgress } from "../lib/notes";
+import { notifyError } from "../lib/notify";
+import { errorText } from "../transport";
+import { useDefaultModel } from "./useChatModel";
+
+export type NoteJobStatus = "generating" | "done" | "cancelled" | "failed";
+
+export type NoteJob = {
+  id: string;
+  requestId: string;
+  bookId: string;
+  title: string;
+  content: string;
+  sectionIds: string[];
+  status: NoteJobStatus;
+  progress: NoteProgress | null;
+  model: ModelRef;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+};
+
+type Entry = {
+  job: NoteJob;
+  settled: boolean;
+  terminal: Promise<void>;
+  resolveTerminal: () => void;
+};
+
+// Detached from components: closing a book never stops or loses its stream.
+const entries = shallowReactive(new Map<string, Entry>());
+
+function current(noteId: string) {
+  return entries.get(noteId);
+}
+
+function fail(entry: Entry, error: unknown) {
+  if (entry.settled) return;
+  entry.settled = true;
+  entry.job.status = "failed";
+  entry.job.error = errorText(error);
+  entry.job.updatedAt = Date.now();
+  entry.resolveTerminal();
+  notifyError("Could not make notes", error);
+}
+
+function onEvent(entry: Entry, event: NoteEvent) {
+  const { job } = entry;
+  if (entry.settled && event.event !== "error") return;
+  switch (event.event) {
+    case "started":
+      job.title = event.title;
+      job.updatedAt = Date.now();
+      break;
+    case "sectionStarted":
+      job.progress = {
+        sectionId: event.sectionId,
+        title: event.title,
+        index: event.index,
+        total: event.total,
+      };
+      job.updatedAt = Date.now();
+      break;
+    case "textDelta":
+      if (job.status !== "generating") return;
+      job.content += event.text;
+      job.updatedAt = Date.now();
+      break;
+    case "done":
+      entry.settled = true;
+      job.status = "done";
+      job.updatedAt = Date.now();
+      entry.resolveTerminal();
+      break;
+    case "cancelled":
+      entry.settled = true;
+      job.status = "cancelled";
+      job.updatedAt = Date.now();
+      entry.resolveTerminal();
+      break;
+    case "error":
+      fail(entry, { kind: event.kind, message: event.message });
+      break;
+  }
+}
+
+async function run(entry: Entry, instructions?: string) {
+  const { job } = entry;
+  const channel = new Channel<NoteEvent>();
+  channel.onmessage = (event) => onEvent(entry, event);
+  try {
+    const result = await commands.generateNote(
+      {
+        requestId: job.requestId,
+        noteId: job.id,
+        bookId: job.bookId,
+        sectionIds: job.sectionIds,
+        instructions: instructions?.trim() || null,
+        model: job.model,
+      },
+      channel,
+    );
+    if (result.status === "error") fail(entry, result.error);
+    else if (!entry.settled) await entry.terminal;
+  } catch (error) {
+    fail(entry, error);
+  }
+}
+
+function start(
+  bookId: string,
+  sectionIds: string[],
+  instructions?: string,
+): string | null {
+  const { defaultModel, loadDefault } = useDefaultModel();
+  const model = defaultModel.value;
+  if (!model?.model) {
+    void loadDefault();
+    notifyError("Could not make notes", "Choose a model.");
+    return null;
+  }
+
+  const now = Date.now();
+  const noteId = crypto.randomUUID();
+  const job = reactive<NoteJob>({
+    id: noteId,
+    requestId: crypto.randomUUID(),
+    bookId,
+    title: "New notes",
+    content: "",
+    sectionIds: [...sectionIds],
+    status: "generating",
+    progress: null,
+    model,
+    error: "",
+    createdAt: now,
+    updatedAt: now,
+  });
+  let resolveTerminal!: () => void;
+  const terminal = new Promise<void>((resolve) => {
+    resolveTerminal = resolve;
+  });
+  const entry: Entry = { job, settled: false, terminal, resolveTerminal };
+  entries.set(noteId, entry);
+  void run(entry, instructions);
+  return noteId;
+}
+
+function job(noteId: string): NoteJob | undefined {
+  return current(noteId)?.job;
+}
+
+function stop(noteId: string) {
+  const entry = current(noteId);
+  if (entry?.job.status !== "generating") return;
+  entry.settled = true;
+  entry.job.status = "cancelled";
+  entry.job.updatedAt = Date.now();
+  entry.resolveTerminal();
+  void commands.cancelNote(entry.job.requestId).catch((error) => {
+    notifyError("Could not stop note generation", error);
+  });
+}
+
+function forget(noteId: string) {
+  const entry = current(noteId);
+  if (entry && entry.job.status !== "generating") entries.delete(noteId);
+}
+
+const all = computed(() =>
+  [...entries.values()]
+    .map((entry) => entry.job)
+    .sort((a, b) => b.createdAt - a.createdAt),
+);
+
+const active = computed(() =>
+  all.value.filter((job) => job.status === "generating"),
+);
+
+export function useNoteJobs() {
+  return { start, job, stop, forget, active, all };
+}

@@ -3,6 +3,7 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_specta::{collect_commands, Builder};
 
 pub mod ai;
+pub mod books;
 pub mod commands;
 pub mod db;
 pub mod error;
@@ -12,6 +13,20 @@ fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
         commands::chat::send_message,
         commands::chat::cancel_message,
+        commands::books::list_books,
+        commands::books::import_book,
+        commands::books::get_book,
+        commands::books::get_section_text,
+        commands::books::rename_book,
+        commands::books::delete_book,
+        commands::books::touch_book,
+        commands::notes::list_notes,
+        commands::notes::get_note,
+        commands::notes::save_note,
+        commands::notes::delete_note,
+        commands::notes::export_note_to_file,
+        commands::notes::generate_note,
+        commands::notes::cancel_note,
         commands::conversations::list_conversations,
         commands::conversations::create_conversation,
         commands::conversations::rename_conversation,
@@ -71,6 +86,10 @@ pub fn run() {
             let secrets = secrets::Secrets::keychain(&app.config().identifier);
             let db = tauri::async_runtime::block_on(async {
                 let db = db::init(app.handle()).await?;
+                // Cleanup only; a failure must not block startup.
+                if let Err(e) = db::repo::fail_interrupted_notes(&db).await {
+                    eprintln!("could not mark interrupted notes as failed: {e}");
+                }
                 // A locked or missing keychain must not block startup; the
                 // keys stay in the database and move on a later launch.
                 if let Err(e) = db::move_legacy_keys(&db, &secrets).await {

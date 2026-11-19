@@ -4,11 +4,14 @@ export type Tab =
   | { id: string; kind: "dashboard" }
   | { id: string; kind: "chat"; conversationId: string }
   // A chat with no conversation row yet; its route is keyed by the tab id.
-  | { id: string; kind: "draft" };
-// future: | { id: string; kind: "notes"; ... }
+  | { id: string; kind: "draft" }
+  // At most one.
+  | { id: string; kind: "library" }
+  | { id: string; kind: "book"; bookId: string };
 
 export type ChatTab = Extract<Tab, { kind: "chat" }>;
 export type DraftTab = Extract<Tab, { kind: "draft" }>;
+export type BookTab = Extract<Tab, { kind: "book" }>;
 
 export type TabState = { tabs: readonly Tab[]; activeTabId: string };
 
@@ -16,7 +19,9 @@ export type TabState = { tabs: readonly Tab[]; activeTabId: string };
 export type TabTarget =
   | { kind: "dashboard" }
   | { kind: "chat"; id: string }
-  | { kind: "draft"; id: string };
+  | { kind: "draft"; id: string }
+  | { kind: "library" }
+  | { kind: "book"; id: string };
 
 export const DASHBOARD_ID = "dashboard";
 export const DASHBOARD: Tab = { id: DASHBOARD_ID, kind: "dashboard" };
@@ -41,21 +46,42 @@ export function findChat(tabs: readonly Tab[], conversationId: string) {
   return tabs.find((t) => isChat(t) && t.conversationId === conversationId);
 }
 
+export function isBook(tab: Tab | undefined): tab is BookTab {
+  return tab?.kind === "book";
+}
+
+export function findBook(tabs: readonly Tab[], bookId: string) {
+  return tabs.find((t) => isBook(t) && t.bookId === bookId);
+}
+
+export function findLibrary(tabs: readonly Tab[]) {
+  return tabs.find((t) => t.kind === "library");
+}
+
 export function tabPath(tab: Tab) {
   if (tab.kind === "chat") return `/c/${tab.conversationId}`;
   if (tab.kind === "draft") return `/new/${tab.id}`;
+  if (tab.kind === "library") return "/library";
+  if (tab.kind === "book") return `/books/${tab.bookId}`;
   return "/";
 }
 
-export function targetOf(path: string, params: Record<string, unknown>) {
+export function targetOf(
+  path: string,
+  params: Record<string, unknown>,
+): TabTarget {
   const { id, draftId } = params;
   if (path.startsWith("/c/") && typeof id === "string") {
-    return { kind: "chat", id } as const;
+    return { kind: "chat", id };
   }
   if (path.startsWith("/new/") && typeof draftId === "string") {
-    return { kind: "draft", id: draftId } as const;
+    return { kind: "draft", id: draftId };
   }
-  return { kind: "dashboard" } as const;
+  if (path === "/library") return { kind: "library" };
+  if (path.startsWith("/books/") && typeof id === "string") {
+    return { kind: "book", id };
+  }
+  return { kind: "dashboard" };
 }
 
 function insertAfterActive(state: TabState, tab: Tab): readonly Tab[] {
@@ -111,6 +137,84 @@ export function addChat(
   };
 }
 
+/**
+ * Browser-style open for library and book tabs: focus `existing`; otherwise
+ * replace the active tab unless it is the dashboard or `newTab` is set.
+ */
+function openPage(
+  state: TabState,
+  existing: Tab | undefined,
+  make: (id: string) => Tab,
+  newId: () => string,
+  newTab = false,
+): TabState {
+  if (existing) return { tabs: state.tabs, activeTabId: existing.id };
+  const active = activeOf(state);
+  if (!newTab && active && active.kind !== "dashboard") {
+    return replaceTab(state, active.id, make(active.id));
+  }
+  const tab = make(newId());
+  return { tabs: insertAfterActive(state, tab), activeTabId: tab.id };
+}
+
+function addPage(
+  state: TabState,
+  existing: Tab | undefined,
+  make: () => Tab,
+): TabState {
+  if (existing) return state;
+  return {
+    tabs: insertAfterActive(state, make()),
+    activeTabId: state.activeTabId,
+  };
+}
+
+export function openLibrary(
+  state: TabState,
+  newId: () => string,
+  opts: { newTab?: boolean } = {},
+): TabState {
+  const make = (id: string): Tab => ({ id, kind: "library" });
+  return openPage(state, findLibrary(state.tabs), make, newId, opts.newTab);
+}
+
+export function openBook(
+  state: TabState,
+  bookId: string,
+  newId: () => string,
+  opts: { newTab?: boolean } = {},
+): TabState {
+  const make = (id: string): Tab => ({ id, kind: "book", bookId });
+  return openPage(
+    state,
+    findBook(state.tabs, bookId),
+    make,
+    newId,
+    opts.newTab,
+  );
+}
+
+/** Adds a background library tab unless one exists. */
+export function addLibrary(state: TabState, newId: () => string): TabState {
+  return addPage(state, findLibrary(state.tabs), () => ({
+    id: newId(),
+    kind: "library",
+  }));
+}
+
+/** Adds a background tab for the book unless one exists. */
+export function addBook(
+  state: TabState,
+  bookId: string,
+  newId: () => string,
+): TabState {
+  return addPage(state, findBook(state.tabs, bookId), () => ({
+    id: newId(),
+    kind: "book",
+    bookId,
+  }));
+}
+
 /** A draft with this id, replacing the active chat or draft tab unless `newTab`. */
 function draftAt(state: TabState, id: string, newTab: boolean): TabState {
   const active = activeOf(state);
@@ -155,13 +259,15 @@ export function promoteDraft(
   };
 }
 
-/** Applies a route: focus or open the chat or draft, or focus the dashboard. */
+/** Applies a route: focus or open what it names, or focus the dashboard. */
 export function applyTarget(
   state: TabState,
   target: TabTarget,
   newId: () => string,
 ): TabState {
   if (target.kind === "chat") return openChat(state, target.id, newId);
+  if (target.kind === "library") return openLibrary(state, newId);
+  if (target.kind === "book") return openBook(state, target.id, newId);
   if (target.kind === "dashboard") {
     return { tabs: state.tabs, activeTabId: DASHBOARD_ID };
   }
@@ -169,8 +275,7 @@ export function applyTarget(
   if (tab?.kind === "dashboard") return { ...state, activeTabId: tab.id };
   if (isDraft(tab)) return { tabs: state.tabs, activeTabId: tab.id };
   // History back to a tab that was a draft, or to a closed draft.
-  if (isChat(tab))
-    return replaceTab(state, tab.id, { id: tab.id, kind: "draft" });
+  if (tab) return replaceTab(state, tab.id, { id: tab.id, kind: "draft" });
   return draftAt(state, target.id, false);
 }
 
@@ -206,7 +311,7 @@ function closeWhere(
   return { tabs, activeTabId };
 }
 
-/** Closes every tab but this one; for the dashboard, every chat tab. */
+/** Closes every tab but this one (the dashboard always stays). */
 export function closeOthers(state: TabState, tabId: string): TabState {
   return closeWhere(state, tabId, (t) => t.id === tabId);
 }
@@ -242,36 +347,80 @@ export function cycle(state: TabState, step: 1 | -1): string {
   return tabs[(i + step + tabs.length) % tabs.length].id;
 }
 
-/** Saved chat tabs; `active` is 0 for the dashboard, else the chat's index + 1. */
-export type SavedTabs = { chats: string[]; active: number };
+export type SavedTab =
+  | { kind: "chat"; id: string }
+  | { kind: "book"; id: string }
+  | { kind: "library" };
+
+/** Saved tabs; `active` is 0 for the dashboard, else the tab's index + 1. */
+export type SavedTabs = { tabs: SavedTab[]; active: number };
+
+function saved(tab: Tab): SavedTab | null {
+  if (tab.kind === "chat") return { kind: "chat", id: tab.conversationId };
+  if (tab.kind === "book") return { kind: "book", id: tab.bookId };
+  if (tab.kind === "library") return { kind: "library" };
+  return null;
+}
 
 /** Drafts are not saved; an active draft saves the dashboard as active. */
 export function serialize(state: TabState): SavedTabs {
-  const chats = state.tabs.filter(isChat);
-  const active = chats.findIndex((t) => t.id === state.activeTabId);
-  return { chats: chats.map((t) => t.conversationId), active: active + 1 };
+  const tabs: SavedTab[] = [];
+  let active = 0;
+  for (const t of state.tabs) {
+    const s = saved(t);
+    if (!s) continue;
+    tabs.push(s);
+    if (t.id === state.activeTabId) active = tabs.length;
+  }
+  return { tabs, active };
+}
+
+/** What restore checks against: chats and books that still exist. */
+export type Existing = {
+  chat: (conversationId: string) => boolean;
+  book: (bookId: string) => boolean;
+};
+
+/** Reads saved entries, including the older `{ chats: string[] }` shape. */
+function savedEntries(value: unknown): { tabs: unknown[]; active: unknown } {
+  if (!value || typeof value !== "object") return { tabs: [], active: 0 };
+  const v = value as { tabs?: unknown; chats?: unknown; active?: unknown };
+  if (Array.isArray(v.tabs)) return { tabs: v.tabs, active: v.active };
+  if (Array.isArray(v.chats)) {
+    const tabs = v.chats.map((id) => ({ kind: "chat", id }));
+    return { tabs, active: v.active };
+  }
+  return { tabs: [], active: 0 };
 }
 
 /**
- * Rebuilds saved tabs, dropping chats that no longer exist (and duplicates).
- * A dropped active tab falls back to the dashboard.
+ * Rebuilds saved tabs, dropping chats and books that no longer exist (and
+ * duplicates). A dropped active tab falls back to the dashboard.
  */
 export function restore(
-  saved: unknown,
-  exists: (conversationId: string) => boolean,
+  value: unknown,
+  exists: Existing,
   newId: () => string,
 ): TabState {
-  const state = initialState();
-  if (!saved || typeof saved !== "object") return state;
-  const { chats, active } = saved as Partial<SavedTabs>;
-  if (!Array.isArray(chats)) return state;
+  const { tabs: entries, active } = savedEntries(value);
   const tabs: Tab[] = [DASHBOARD];
   let activeTabId = DASHBOARD_ID;
   const seen = new Set<string>();
-  chats.forEach((id, i) => {
-    if (typeof id !== "string" || seen.has(id) || !exists(id)) return;
-    seen.add(id);
-    const tab: Tab = { id: newId(), kind: "chat", conversationId: id };
+  entries.forEach((entry, i) => {
+    if (!entry || typeof entry !== "object") return;
+    const { kind, id } = entry as { kind?: unknown; id?: unknown };
+    const key = kind === "library" ? "library" : `${kind}:${id}`;
+    if (seen.has(key)) return;
+    let tab: Tab | null = null;
+    if (kind === "library") tab = { id: newId(), kind: "library" };
+    else if (typeof id !== "string") return;
+    else if (kind === "chat" && exists.chat(id)) {
+      tab = { id: newId(), kind: "chat", conversationId: id };
+    } else if (kind === "book" && exists.book(id)) {
+      tab = { id: newId(), kind: "book", bookId: id };
+    }
+    if (!tab) return;
+    seen.add(key);
     tabs.push(tab);
     if (active === i + 1) activeTabId = tab.id;
   });

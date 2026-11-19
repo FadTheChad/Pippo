@@ -4,6 +4,7 @@ import { useConversations } from "../composables/useConversations";
 import { groupByDate } from "../composables/useDate";
 import { useSettings } from "../composables/useSettings";
 import { useShell } from "../composables/useShell";
+import { useTabs } from "../composables/useTabs";
 import AppLogo from "./AppLogo.vue";
 import ConversationRow from "./ConversationRow.vue";
 
@@ -18,8 +19,14 @@ const {
 } = useConversations();
 const { openSettings } = useSettings();
 const { sidebarOpen, sidebarCollapsed, paletteOpen } = useShell();
+const { activeTab, openLibrary } = useTabs();
 
 const groups = computed(() => groupByDate(visibleConversations.value));
+
+function showLibrary(event: MouseEvent) {
+  sidebarOpen.value = false;
+  void openLibrary({ newTab: event.ctrlKey || event.metaKey });
+}
 
 function clearSearch(event: KeyboardEvent) {
   if (!search.value) return;
@@ -75,6 +82,21 @@ function clearSearch(event: KeyboardEvent) {
           </span>
         </template>
       </UButton>
+
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="sm"
+        icon="i-lucide-book-open"
+        :label="collapsed ? undefined : 'Library'"
+        :aria-label="collapsed ? 'Library' : undefined"
+        :aria-current="activeTab?.kind === 'library' ? 'page' : undefined"
+        :square="collapsed"
+        block
+        class="justify-start"
+        :class="{ 'bg-elevated text-highlighted': activeTab?.kind === 'library' }"
+        @click="showLibrary"
+      />
 
       <UButton
         v-if="collapsed"

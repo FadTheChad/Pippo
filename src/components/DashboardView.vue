@@ -8,24 +8,32 @@ import {
 import { computed, useTemplateRef } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
 import { useConversations } from "../composables/useConversations";
+import { useLibrary } from "../composables/useLibrary";
+import { useNoteJobs } from "../composables/useNoteJobs";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import { useTabs } from "../composables/useTabs";
 import { greeting } from "../lib/greeting";
 import { useNewTabKinds } from "../lib/tabKinds";
+import DashboardBookList from "./dashboard/DashboardBookList.vue";
 import DashboardChatList from "./dashboard/DashboardChatList.vue";
 import DashboardReplying from "./dashboard/DashboardReplying.vue";
 import { pickLists, rowBudget } from "./dashboard/dashboard";
 import ModelPicker from "./ModelPicker.vue";
 
 const MAX_REPLYING = 3;
+const MAX_BOOKS = 4;
 // Heading, gap and two-line rows of the replying section, in pixels.
 const REPLYING_HEAD = 60;
 const REPLYING_ROW = 50;
+const BOOK_HEAD = 52;
+const BOOK_ROW = 32;
 
 const { conversations, loaded, loadError, load } = useConversations();
 const { isStreaming } = useChatSessions();
 const { openChat } = useTabs();
+const { books, loaded: booksLoaded, load: loadBooks, openBook } = useLibrary();
+const noteJobs = useNoteJobs();
 const {
   providers,
   loaded: providersLoaded,
@@ -55,11 +63,21 @@ const streaming = computed(() =>
   conversations.value.filter((c) => isStreaming(c.id)),
 );
 const replying = computed(() => streaming.value.slice(0, MAX_REPLYING));
+const writing = computed(() => noteJobs.active.value);
+// Books being written about are listed under "Replying now" instead.
+const recentBooks = computed(() => {
+  const busy = new Set(writing.value.map((job) => job.bookId));
+  return books.value.filter((book) => !busy.has(book.id)).slice(0, MAX_BOOKS);
+});
+if (!booksLoaded.value) void loadBooks();
 
 const shown = computed(() => {
-  const reserved = replying.value.length
-    ? REPLYING_HEAD + replying.value.length * REPLYING_ROW
-    : 0;
+  const activity = replying.value.length + writing.value.length;
+  const reserved =
+    (activity ? REPLYING_HEAD + activity * REPLYING_ROW : 0) +
+    (recentBooks.value.length
+      ? BOOK_HEAD + recentBooks.value.length * BOOK_ROW
+      : 0);
   // Streaming chats are listed under "Replying now" instead.
   const idle = conversations.value.filter((c) => !isStreaming(c.id));
   return pickLists(idle, {
@@ -76,6 +94,10 @@ const hasChats = computed(
 
 function open(id: string, newTab: boolean) {
   void openChat(id, { newTab });
+}
+
+function openBookTab(id: string, newTab: boolean) {
+  void openBook(id, { newTab });
 }
 </script>
 
@@ -137,10 +159,12 @@ function open(id: string, newTab: boolean) {
 
           <div class="flex min-h-0 flex-1 flex-col gap-8 overflow-hidden pb-4">
             <DashboardReplying
-              v-if="replying.length"
+              v-if="replying.length || writing.length"
               :items="replying"
               :more="streaming.length - replying.length"
+              :note-jobs="writing"
               @open="open"
+              @open-book="openBookTab"
             />
 
             <div v-if="loadError" class="flex items-center gap-3 px-2">
@@ -191,6 +215,13 @@ function open(id: string, newTab: boolean) {
                 @open="open"
               />
             </div>
+
+            <DashboardBookList
+              v-if="recentBooks.length"
+              :items="recentBooks"
+              :now="now"
+              @open="openBookTab"
+            />
           </div>
         </div>
 

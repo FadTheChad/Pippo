@@ -108,6 +108,7 @@ async fn run(
 
     let mut record = RunRecord::default();
     let result = service::stream_response(
+        db,
         &connection,
         &model.model,
         history,

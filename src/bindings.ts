@@ -10,6 +10,21 @@ export const commands = {
 	 */
 	sendMessage: (request: SendMessage, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
+	listBooks: () => typedError<BookDto_Serialize[], AppError>(__TAURI_INVOKE("list_books")),
+	importBook: (path: string) => typedError<BookDto_Serialize, AppError>(__TAURI_INVOKE("import_book", { path })),
+	getBook: (id: string) => typedError<BookDetailDto_Serialize, AppError>(__TAURI_INVOKE("get_book", { id })),
+	getSectionText: (sectionId: string) => typedError<string, AppError>(__TAURI_INVOKE("get_section_text", { sectionId })),
+	renameBook: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_book", { id, title })),
+	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
+	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
+	listNotes: (bookId: string) => typedError<NoteDto_Serialize[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
+	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
+	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
+	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
+	exportNoteToFile: (id: string, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_to_file", { id, path })),
+	/**  Creates the row, streams its Markdown and retains partial output on stop/error. */
+	generateNote: (request: GenerateNote_Deserialize, channel: Channel<NoteEvent>) => typedError<null, AppError>(__TAURI_INVOKE("generate_note", { request, channel })),
+	cancelNote: (requestId: string) => __TAURI_INVOKE<void>("cancel_note", { requestId }),
 	listConversations: () => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("list_conversations")),
 	createConversation: () => typedError<ConversationDto_Serialize, AppError>(__TAURI_INVOKE("create_conversation")),
 	renameConversation: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_conversation", { id, title })),
@@ -42,6 +57,44 @@ export type AppError =
 /**  No AI provider has been configured yet. */
 { kind: "notConfigured" } | { kind: "database"; message: string } | { kind: "provider"; message: string } | { kind: "invalid"; message: string } | { kind: "notFound"; message: string } | { kind: "channelClosed" };
 
+export type BookDetailDto = BookDetailDto_Serialize | BookDetailDto_Deserialize;
+
+export type BookDetailDto_Deserialize = {
+	book: BookDto_Deserialize,
+	sections: SectionDto_Deserialize[],
+};
+
+export type BookDetailDto_Serialize = {
+	book: BookDto_Serialize,
+	sections: SectionDto_Serialize[],
+};
+
+export type BookDto = BookDto_Serialize | BookDto_Deserialize;
+
+export type BookDto_Deserialize = {
+	id: string,
+	title: string,
+	author?: string | null,
+	fileName: string,
+	pageCount: number | null,
+	sectionCount: number | null,
+	noteCount: number | null,
+	createdAt: number | null,
+	updatedAt: number | null,
+};
+
+export type BookDto_Serialize = {
+	id: string,
+	title: string,
+	author: string | null,
+	fileName: string,
+	pageCount: number | null,
+	sectionCount: number | null,
+	noteCount: number | null,
+	createdAt: number | null,
+	updatedAt: number | null,
+};
+
 /**  A conversation as shown in the chat list. */
 export type ConversationDto = ConversationDto_Serialize | ConversationDto_Deserialize;
 
@@ -67,6 +120,30 @@ export type ConversationDto_Serialize = {
 	/**  Unix milliseconds. */
 	updatedAt: number | null,
 	model: ModelRef | null,
+};
+
+export type GenerateNote = GenerateNote_Serialize | GenerateNote_Deserialize;
+
+export type GenerateNote_Deserialize = {
+	requestId: string,
+	/**  Chosen by the frontend so its live job matches the database row. */
+	noteId: string,
+	bookId: string,
+	/**  Empty selects every depth-0 section and its children. */
+	sectionIds: string[],
+	instructions?: string | null,
+	model: ModelRef,
+};
+
+export type GenerateNote_Serialize = {
+	requestId: string,
+	/**  Chosen by the frontend so its live job matches the database row. */
+	noteId: string,
+	bookId: string,
+	/**  Empty selects every depth-0 section and its children. */
+	sectionIds: string[],
+	instructions: string | null,
+	model: ModelRef,
 };
 
 /**  A persisted message. */
@@ -119,6 +196,47 @@ export type ModelRef = {
 	model: string,
 };
 
+export type NoteDto = NoteDto_Serialize | NoteDto_Deserialize;
+
+export type NoteDto_Deserialize = {
+	id: string,
+	bookId: string,
+	title: string,
+	content: string,
+	sectionIds: string[],
+	status: NoteStatus,
+	model?: ModelRef | null,
+	/**  Unix milliseconds. */
+	createdAt: number | null,
+	/**  Unix milliseconds. */
+	updatedAt: number | null,
+};
+
+export type NoteDto_Serialize = {
+	id: string,
+	bookId: string,
+	title: string,
+	content: string,
+	sectionIds: string[],
+	status: NoteStatus,
+	model: ModelRef | null,
+	/**  Unix milliseconds. */
+	createdAt: number | null,
+	/**  Unix milliseconds. */
+	updatedAt: number | null,
+};
+
+/**  Streamed while a note is generated. */
+export type NoteEvent = 
+/**  The note row exists (status `generating`). */
+{ event: "started"; noteId: string; title: string } | 
+/**  `index` is 0-based; `total` is the number of units. */
+{ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number } | { event: "textDelta"; text: string } | { event: "done" } | { event: "cancelled" } | 
+/**  `kind` mirrors `AppError`'s serialized `kind`. */
+{ event: "error"; kind: string; message: string };
+
+export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
+
 /**  A provider profile as shown in the UI. The API key never leaves the backend. */
 export type ProviderDto = ProviderDto_Serialize | ProviderDto_Deserialize;
 
@@ -166,6 +284,30 @@ export type SaveProvider_Serialize = {
 	baseUrl: string | null,
 	/**  `None` keeps the stored key, `""` removes it. */
 	apiKey: string | null,
+};
+
+export type SectionDto = SectionDto_Serialize | SectionDto_Deserialize;
+
+export type SectionDto_Deserialize = {
+	id: string,
+	parentId?: string | null,
+	position: number | null,
+	depth: number | null,
+	title: string,
+	startPage: number | null,
+	endPage: number | null,
+	charCount: number | null,
+};
+
+export type SectionDto_Serialize = {
+	id: string,
+	parentId: string | null,
+	position: number | null,
+	depth: number | null,
+	title: string,
+	startPage: number | null,
+	endPage: number | null,
+	charCount: number | null,
 };
 
 export type SendMessage = {

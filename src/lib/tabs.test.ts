@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  addBook,
   addChat,
+  addLibrary,
   applyTarget,
   closeOthers,
   closeTab,
@@ -10,8 +12,10 @@ import {
   initialState,
   jumpIndex,
   moveTab,
+  openBook,
   openChat,
   openDraft,
+  openLibrary,
   promoteDraft,
   restore,
   serialize,
@@ -25,9 +29,13 @@ function ids() {
 }
 
 const chats = (s: TabState) =>
-  s.tabs.map((t) =>
-    t.kind === "chat" ? t.conversationId : t.kind === "draft" ? "+" : "*",
-  );
+  s.tabs.map((t) => {
+    if (t.kind === "chat") return t.conversationId;
+    if (t.kind === "draft") return "+";
+    if (t.kind === "library") return "L";
+    if (t.kind === "book") return `b:${t.bookId}`;
+    return "*";
+  });
 
 describe("tabs", () => {
   it("opens from the dashboard in a new tab, then replaces the chat tab", () => {
@@ -174,31 +182,106 @@ describe("tabs", () => {
     expect(closeToRight(s, "t3")).toBe(s);
   });
 
-  it("saves only chats, with an active draft saved as the dashboard", () => {
+  it("saves chats, books and the library; an active draft saves the dashboard", () => {
     const id = ids();
     let s = openChat(initialState(), "a", id);
     s = openDraft(s, id, { newTab: true });
     s = openChat(s, "b", id, { newTab: true });
-    expect(serialize(s)).toEqual({ chats: ["a", "b"], active: 2 });
+    s = openLibrary(s, id, { newTab: true });
+    s = openBook(s, "x", id, { newTab: true });
+    expect(serialize(s)).toEqual({
+      tabs: [
+        { kind: "chat", id: "a" },
+        { kind: "chat", id: "b" },
+        { kind: "library" },
+        { kind: "book", id: "x" },
+      ],
+      active: 4,
+    });
     expect(serialize({ ...s, activeTabId: "t2" }).active).toBe(0);
   });
 
-  it("restores saved tabs, dropping missing chats and duplicates", () => {
+  it("restores saved tabs, dropping missing chats and books and duplicates", () => {
+    const all = { chat: () => true, book: () => true };
     const id = ids();
     let s = openChat(initialState(), "a", id);
-    s = openChat(s, "b", id, { newTab: true });
-    const saved = serialize(s);
-    expect(saved).toEqual({ chats: ["a", "b"], active: 2 });
-    const back = restore(saved, () => true, ids());
-    expect(chats(back)).toEqual(["*", "a", "b"]);
+    s = openBook(s, "x", id, { newTab: true });
+    s = openLibrary(s, id, { newTab: true });
+    s = { ...s, activeTabId: "t2" };
+    const back = restore(serialize(s), all, ids());
+    expect(chats(back)).toEqual(["*", "a", "b:x", "L"]);
     expect(back.activeTabId).toBe("t2");
     const dropped = restore(
-      { chats: ["a", "a", "b"], active: 3 },
-      (c) => c === "a",
+      {
+        tabs: [
+          { kind: "chat", id: "a" },
+          { kind: "chat", id: "a" },
+          { kind: "book", id: "gone" },
+          { kind: "library" },
+          { kind: "library" },
+          { kind: "chat", id: "b" },
+        ],
+        active: 3,
+      },
+      { chat: (c) => c === "a", book: () => false },
       ids(),
     );
-    expect(chats(dropped)).toEqual(["*", "a"]);
+    expect(chats(dropped)).toEqual(["*", "a", "L"]);
     expect(dropped.activeTabId).toBe(DASHBOARD_ID);
-    expect(chats(restore("junk", () => true, ids()))).toEqual(["*"]);
+    expect(chats(restore("junk", all, ids()))).toEqual(["*"]);
+  });
+
+  it("restores the older chats-only shape", () => {
+    const all = { chat: () => true, book: () => true };
+    const back = restore({ chats: ["a", "b"], active: 2 }, all, ids());
+    expect(chats(back)).toEqual(["*", "a", "b"]);
+    expect(back.activeTabId).toBe("t2");
+  });
+
+  it("maps library and book routes", () => {
+    expect(targetOf("/library", {})).toEqual({ kind: "library" });
+    expect(targetOf("/books/x", { id: "x" })).toEqual({
+      kind: "book",
+      id: "x",
+    });
+  });
+
+  it("opens the library once, replacing the active page unless from the dashboard", () => {
+    const id = ids();
+    let s = openLibrary(initialState(), id);
+    expect(chats(s)).toEqual(["*", "L"]);
+    expect(openLibrary(s, id, { newTab: true }).tabs).toBe(s.tabs);
+    s = openChat(s, "a", id, { newTab: true });
+    s = applyTarget(s, { kind: "library" }, id);
+    expect(s.activeTabId).toBe("t1");
+    expect(s.tabs).toHaveLength(3);
+    s = closeTab(s, "t1");
+    s = openLibrary(s, id);
+    expect(chats(s)).toEqual(["*", "L"]);
+    expect(s.activeTabId).toBe("t2");
+  });
+
+  it("opens books browser-style", () => {
+    const id = ids();
+    let s = openLibrary(initialState(), id);
+    // From the library, a book takes over its tab.
+    s = openBook(s, "x", id);
+    expect(chats(s)).toEqual(["*", "b:x"]);
+    expect(s.activeTabId).toBe("t1");
+    s = openBook(s, "y", id, { newTab: true });
+    expect(chats(s)).toEqual(["*", "b:x", "b:y"]);
+    s = openBook(s, "x", id);
+    expect(s.activeTabId).toBe("t1");
+    s = applyTarget(s, { kind: "dashboard" }, id);
+    s = applyTarget(s, { kind: "book", id: "z" }, id);
+    expect(chats(s)).toEqual(["*", "b:z", "b:x", "b:y"]);
+    const bg = addBook(s, "w", id);
+    expect(bg.activeTabId).toBe(s.activeTabId);
+    expect(addBook(bg, "w", id)).toBe(bg);
+    expect(addLibrary(bg, id).tabs).toHaveLength(6);
+    // History back to a draft whose tab now shows a book.
+    s = applyTarget(s, { kind: "draft", id: "t1" }, id);
+    expect(chats(s)).toEqual(["*", "b:z", "+", "b:y"]);
+    expect(s.activeTabId).toBe("t1");
   });
 });

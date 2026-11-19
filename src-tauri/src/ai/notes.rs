@@ -1,0 +1,347 @@
+//! AI study notes for book sections: unit selection, chunking and streaming.
+
+use futures::StreamExt;
+use rig::agent::{AgentBuilder, MultiTurnStreamItem};
+use rig::streaming::{Item, StreamEvent as Rig};
+use serde::Serialize;
+use specta::Type;
+use tauri::ipc::Channel;
+use toasty::Db;
+
+use super::cancel::CancelFlag;
+use super::provider::{self, Connection};
+use crate::db::models::BookSection;
+use crate::db::repo;
+use crate::error::{AppError, AppResult};
+
+/// Text longer than this is sent in several parts, split between paragraphs.
+pub const PART_MAX_CHARS: usize = 60_000;
+
+/// Streamed while a note is generated.
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(tag = "event", rename_all = "camelCase")]
+pub enum NoteEvent {
+    /// The note row exists (status `generating`).
+    #[serde(rename_all = "camelCase")]
+    Started {
+        note_id: String,
+        title: String,
+    },
+    /// `index` is 0-based; `total` is the number of units.
+    #[serde(rename_all = "camelCase")]
+    SectionStarted {
+        section_id: String,
+        title: String,
+        index: u32,
+        total: u32,
+    },
+    TextDelta {
+        text: String,
+    },
+    Done,
+    Cancelled,
+    /// `kind` mirrors `AppError`'s serialized `kind`.
+    Error {
+        kind: String,
+        message: String,
+    },
+}
+
+/// One heading in the note: a section plus its children's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unit {
+    pub section_id: String,
+    pub title: String,
+    pub text: String,
+}
+
+/// Units for `selected` (empty = whole book = every chapter), in reading
+/// order. A child whose parent is also selected is covered by the parent.
+pub fn select_units(sections: &[BookSection], selected: &[String]) -> AppResult<Vec<Unit>> {
+    if let Some(missing) = selected
+        .iter()
+        .find(|id| !sections.iter().any(|s| &s.id == *id))
+    {
+        return Err(AppError::NotFound(format!("section {missing}")));
+    }
+    let is_selected = |id: &str| selected.iter().any(|s| s == id);
+    let mut picked: Vec<&BookSection> = sections
+        .iter()
+        .filter(|s| {
+            if selected.is_empty() {
+                s.depth == 0
+            } else {
+                is_selected(&s.id) && !s.parent_id.as_deref().is_some_and(is_selected)
+            }
+        })
+        .collect();
+    picked.sort_by_key(|s| s.position);
+    Ok(picked
+        .into_iter()
+        .map(|section| {
+            let mut children: Vec<&BookSection> = sections
+                .iter()
+                .filter(|c| c.parent_id.as_deref() == Some(section.id.as_str()))
+                .collect();
+            children.sort_by_key(|c| c.position);
+            let mut text = section.text.trim().to_owned();
+            for child in children {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(&format!("### {}\n\n{}", child.title, child.text.trim()));
+            }
+            Unit {
+                section_id: section.id.clone(),
+                title: section.title.clone(),
+                text,
+            }
+        })
+        .collect())
+}
+
+/// Splits `text` into parts of at most `max` chars, between paragraphs when
+/// possible; a paragraph longer than `max` is cut on char boundaries.
+pub fn split_parts(text: &str, max: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut current_chars = 0;
+    for paragraph in text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
+        let chars = paragraph.chars().count();
+        let joined = if current.is_empty() {
+            chars
+        } else {
+            current_chars + 2 + chars
+        };
+        if joined <= max {
+            if !current.is_empty() {
+                current.push_str("\n\n");
+            }
+            current.push_str(paragraph);
+            current_chars = joined;
+            continue;
+        }
+        if !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+        }
+        if chars <= max {
+            current = paragraph.to_owned();
+            current_chars = chars;
+        } else {
+            let all: Vec<char> = paragraph.chars().collect();
+            let mut chunks = all.chunks(max).map(|c| c.iter().collect::<String>());
+            let last = chunks.next_back().unwrap_or_default();
+            parts.extend(chunks);
+            current_chars = last.chars().count();
+            current = last;
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
+/// The section title for one unit, the book title for the whole book,
+/// else "{n} sections from {book}".
+pub fn note_title(units: &[Unit], whole_book: bool, book_title: &str) -> String {
+    match units {
+        [unit] => unit.title.clone(),
+        _ if whole_book => book_title.to_owned(),
+        _ => format!("{} sections from {book_title}", units.len()),
+    }
+}
+
+fn system_prompt(instructions: Option<&str>) -> String {
+    let mut prompt = String::from(
+        "You write faithful study notes from book text. Use Markdown: short \
+         subheadings (### or deeper), bullet points, **bold** key terms, clear \
+         definitions and the examples the text gives. Only use facts from the \
+         text; never invent or add outside facts. Write in the same language as \
+         the source text. Do not repeat the section title as a heading; it is \
+         already added. Output only the notes.",
+    );
+    if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        prompt.push_str("\n\nAdditional instructions from the user:\n");
+        prompt.push_str(extra);
+    }
+    prompt
+}
+
+fn part_prompt(book_title: &str, unit: &Unit, part: &str, index: usize, total: usize) -> String {
+    let which = if total > 1 {
+        format!(
+            " (part {} of {total}; continue the notes without repeating earlier parts)",
+            index + 1
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "Book: {book_title}\nSection: {}{which}\n\nWrite study notes for this text:\n\n<text>\n{part}\n</text>",
+        unit.title
+    )
+}
+
+/// Streams notes for every unit into `content`, persisting it after each unit.
+/// Returns early (`Ok`) when cancelled; `content` keeps the partial output.
+#[allow(clippy::too_many_arguments)]
+pub async fn generate(
+    db: &Db,
+    note_id: &str,
+    connection: &Connection,
+    model: &str,
+    book_title: &str,
+    units: &[Unit],
+    instructions: Option<&str>,
+    cancel: &CancelFlag,
+    channel: &Channel<NoteEvent>,
+    content: &mut String,
+) -> AppResult<()> {
+    let agent = AgentBuilder::new(provider::connect(connection, model)?)
+        .preamble(system_prompt(instructions))
+        .build();
+    let total = units.len() as u32;
+    for (index, unit) in units.iter().enumerate() {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        send(
+            channel,
+            NoteEvent::SectionStarted {
+                section_id: unit.section_id.clone(),
+                title: unit.title.clone(),
+                index: index as u32,
+                total,
+            },
+        )?;
+        let heading = if content.is_empty() {
+            format!("## {}\n\n", unit.title)
+        } else {
+            format!("\n\n## {}\n\n", unit.title)
+        };
+        emit(channel, content, heading)?;
+
+        let parts = split_parts(&unit.text, PART_MAX_CHARS);
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                emit(channel, content, "\n\n".into())?;
+            }
+            let prompt = part_prompt(book_title, unit, part, i, parts.len());
+            let mut stream = agent.prompt(prompt).stream();
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => return Ok(()),
+                    item = stream.next() => item,
+                };
+                let Some(item) = item else { break };
+                let item = item.map_err(|e| AppError::Provider(e.to_string()))?;
+                if let MultiTurnStreamItem::StreamAssistantItem(Item::Event(Rig::Text {
+                    text,
+                    ..
+                })) = item
+                {
+                    if !text.is_empty() {
+                        emit(channel, content, text)?;
+                    }
+                }
+            }
+        }
+        repo::update_note_content(db, note_id, content.clone(), "generating").await?;
+    }
+    Ok(())
+}
+
+fn emit(channel: &Channel<NoteEvent>, content: &mut String, text: String) -> AppResult<()> {
+    content.push_str(&text);
+    send(channel, NoteEvent::TextDelta { text })
+}
+
+fn send(channel: &Channel<NoteEvent>, event: NoteEvent) -> AppResult<()> {
+    channel.send(event).map_err(|_| AppError::ChannelClosed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section(id: &str, parent: Option<&str>, position: i64, text: &str) -> BookSection {
+        BookSection {
+            id: id.into(),
+            book_id: "b".into(),
+            parent_id: parent.map(Into::into),
+            position,
+            depth: i64::from(parent.is_some()),
+            title: id.to_uppercase(),
+            start_page: 1,
+            end_page: 1,
+            text: text.into(),
+            char_count: text.chars().count() as i64,
+        }
+    }
+
+    fn book() -> Vec<BookSection> {
+        vec![
+            section("c1", None, 0, "intro"),
+            section("c1a", Some("c1"), 1, "alpha"),
+            section("c1b", Some("c1"), 2, "beta"),
+            section("c2", None, 3, "two"),
+        ]
+    }
+
+    fn ids(units: &[Unit]) -> Vec<&str> {
+        units.iter().map(|u| u.section_id.as_str()).collect()
+    }
+
+    #[test]
+    fn whole_book_is_every_chapter_with_children() {
+        let units = select_units(&book(), &[]).unwrap();
+        assert_eq!(ids(&units), ["c1", "c2"]);
+        assert_eq!(
+            units[0].text,
+            "intro\n\n### C1A\n\nalpha\n\n### C1B\n\nbeta"
+        );
+    }
+
+    #[test]
+    fn selected_parent_collapses_its_children() {
+        let pick = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let units = select_units(&book(), &pick(&["c2", "c1b", "c1"])).unwrap();
+        assert_eq!(ids(&units), ["c1", "c2"]);
+        let units = select_units(&book(), &pick(&["c1b"])).unwrap();
+        assert_eq!(ids(&units), ["c1b"]);
+        assert_eq!(units[0].text, "beta");
+        assert!(matches!(
+            select_units(&book(), &pick(&["nope"])),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn splits_between_paragraphs_and_cuts_long_ones_on_chars() {
+        assert_eq!(
+            split_parts("aaa\n\nbbb\n\n\n\nccc", 8),
+            ["aaa\n\nbbb", "ccc"]
+        );
+        assert_eq!(split_parts("ab\n\néééééé", 4), ["ab", "éééé", "éé"]);
+        assert!(split_parts("  \n\n ", 10).is_empty());
+        let text = "x".repeat(PART_MAX_CHARS - 10) + "\n\n" + &"y".repeat(20);
+        assert_eq!(split_parts(&text, PART_MAX_CHARS).len(), 2);
+    }
+
+    #[test]
+    fn titles_notes_by_selection() {
+        let unit = |t: &str| Unit {
+            section_id: t.into(),
+            title: t.into(),
+            text: String::new(),
+        };
+        assert_eq!(note_title(&[unit("Ch 1")], false, "Book"), "Ch 1");
+        assert_eq!(note_title(&[unit("a"), unit("b")], true, "Book"), "Book");
+        assert_eq!(
+            note_title(&[unit("a"), unit("b")], false, "Book"),
+            "2 sections from Book"
+        );
+    }
+}

@@ -8,11 +8,13 @@ use rig::streaming::{Item, StreamEvent as Rig};
 use tauri::ipc::Channel;
 
 use super::cancel::CancelFlag;
+use super::library;
 use super::provider::{self, Connection};
 use super::record::RunRecord;
 use super::StreamEvent;
-use crate::db::repo::now_ms;
+use crate::db::repo::{self, now_ms};
 use crate::error::{AppError, AppResult};
+use toasty::Db;
 
 const MAX_TURNS: usize = 10;
 
@@ -22,7 +24,9 @@ const MAX_TURNS: usize = 10;
 ///
 /// Cancelling drops the provider stream, which aborts the HTTP request even
 /// while the model is still thinking and has not produced a token yet.
+#[allow(clippy::too_many_arguments)]
 pub async fn stream_response(
+    db: &Db,
     connection: &Connection,
     model: &str,
     history: Vec<Message>,
@@ -31,9 +35,13 @@ pub async fn stream_response(
     channel: &Channel<StreamEvent>,
     record: &mut RunRecord,
 ) -> AppResult<()> {
-    let agent = AgentBuilder::new(provider::connect(connection, model)?)
-        .preamble(preamble(now_ms()))
-        .build();
+    let has_books = !repo::all_books(db).await?.is_empty();
+    let mut builder = AgentBuilder::new(provider::connect(connection, model)?)
+        .preamble(preamble(now_ms(), has_books));
+    if has_books {
+        builder = library::add_tools(builder, db.clone());
+    }
+    let agent = builder.build();
 
     let mut stream = agent
         .prompt(prompt)
@@ -56,12 +64,20 @@ pub async fn stream_response(
     }
 }
 
-fn preamble(now_ms: i64) -> String {
-    format!(
+fn preamble(now_ms: i64, has_books: bool) -> String {
+    let mut prompt = format!(
         "You are Pippo, a helpful assistant in a desktop app. Answer in Markdown. \
          Today's date is {} (UTC).",
         utc_date(now_ms)
-    )
+    );
+    if has_books {
+        prompt.push_str(
+            " The user's book library is available through list_books, book_outline, \
+             read_section and search_books. Use these tools when the question can be answered \
+             from their books; cite the book, section and page range you used.",
+        );
+    }
+    prompt
 }
 
 /// `YYYY-MM-DD` for a Unix millisecond timestamp (Howard Hinnant's civil-from-days).

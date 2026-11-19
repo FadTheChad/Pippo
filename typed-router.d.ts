@@ -38,11 +38,25 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/books/[id]': RouteRecordInfo<
+      '/books/[id]',
+      '/books/:id',
+      { id: ParamValue<true> },
+      { id: ParamValue<false> },
+      | never
+    >,
     '/c/[id]': RouteRecordInfo<
       '/c/[id]',
       '/c/:id',
       { id: ParamValue<true> },
       { id: ParamValue<false> },
+      | never
+    >,
+    '/library': RouteRecordInfo<
+      '/library',
+      '/library',
+      Record<never, never>,
+      Record<never, never>,
       | never
     >,
     '/new/[draftId]': RouteRecordInfo<
@@ -73,6 +87,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/pages/books/[id].vue': {
+      routes:
+        | '/books/[id]'
+      views:
+        | never
+      pathParamNames:
+        | 'id'
+    }
     'src/pages/c/[id].vue': {
       routes:
         | '/c/[id]'
@@ -80,6 +102,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'id'
+    }
+    'src/pages/library.vue': {
+      routes:
+        | '/library'
+      views:
+        | never
+      pathParamNames:
+        | never
     }
     'src/pages/new/[draftId].vue': {
       routes:

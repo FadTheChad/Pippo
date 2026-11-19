@@ -2,11 +2,23 @@
 import { computed } from "vue";
 import { useChatSessions } from "../../composables/useChatSessions";
 import type { ConversationDto } from "../../composables/useConversations";
+import type { NoteJob } from "../../composables/useNoteJobs";
 import { textOf } from "../../lib/messages";
+import { noteProgressText } from "../../lib/notes";
 import { replyTail, wantsNewTab } from "./dashboard";
 
-const props = defineProps<{ items: ConversationDto[]; more: number }>();
-const emit = defineEmits<{ open: [id: string, newTab: boolean] }>();
+const props = withDefaults(
+  defineProps<{
+    items: ConversationDto[];
+    more: number;
+    noteJobs?: NoteJob[];
+  }>(),
+  { noteJobs: () => [] },
+);
+const emit = defineEmits<{
+  open: [id: string, newTab: boolean];
+  openBook: [id: string, newTab: boolean];
+}>();
 
 const { isStreaming, session } = useChatSessions();
 
@@ -24,6 +36,10 @@ const rows = computed(() =>
 function onClick(e: MouseEvent, id: string) {
   emit("open", id, wantsNewTab(e));
 }
+
+function onBookClick(e: MouseEvent, id: string) {
+  emit("openBook", id, wantsNewTab(e));
+}
 </script>
 
 <template>
@@ -37,6 +53,21 @@ function onClick(e: MouseEvent, id: string) {
       <span v-if="more" class="font-normal text-dimmed">+{{ more }}</span>
     </h2>
     <ul class="flex flex-col">
+      <li v-for="job in props.noteJobs" :key="`note-${job.id}`">
+        <button
+          type="button"
+          class="flex w-full min-w-0 flex-col gap-0.5 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-elevated/60"
+          @click="onBookClick($event, job.bookId)"
+          @mousedown.middle.prevent
+          @auxclick="$event.button === 1 && onBookClick($event, job.bookId)"
+        >
+          <span class="truncate text-sm text-highlighted">{{ job.title }}</span>
+          <UChatShimmer
+            :text="`Writing notes${job.progress ? ` · ${noteProgressText(job.progress)}` : ''}`"
+            class="text-xs"
+          />
+        </button>
+      </li>
       <li v-for="c in rows" :key="c.id">
         <button
           type="button"

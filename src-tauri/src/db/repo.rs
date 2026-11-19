@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use toasty::Db;
 
-use super::models::{AppSetting, Conversation, Provider, StoredMessage};
+use super::models::{AppSetting, Book, BookSection, Conversation, Note, Provider, StoredMessage};
 use crate::error::{AppError, AppResult};
 
 /// Default title for fresh conversations.
@@ -309,6 +309,239 @@ pub async fn touch_conversation(db: &Db, id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Every imported book, most recently opened first.
+pub async fn all_books(db: &Db) -> AppResult<Vec<Book>> {
+    let mut db = db.clone();
+    Ok(Book::all()
+        .order_by(Book::fields().updated_at().desc())
+        .exec(&mut db)
+        .await?)
+}
+
+pub async fn get_book(db: &Db, id: &str) -> AppResult<Book> {
+    let mut db = db.clone();
+    Book::filter_by_id(id)
+        .first()
+        .exec(&mut db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("book".into()))
+}
+
+/// Sections in global reading order, including their text.
+pub async fn book_sections(db: &Db, book_id: &str) -> AppResult<Vec<BookSection>> {
+    let mut db = db.clone();
+    Ok(BookSection::filter_by_book_id(book_id)
+        .order_by(BookSection::fields().position().asc())
+        .exec(&mut db)
+        .await?)
+}
+
+pub async fn get_section(db: &Db, section_id: &str) -> AppResult<BookSection> {
+    let mut db = db.clone();
+    BookSection::filter_by_id(section_id)
+        .first()
+        .exec(&mut db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("section".into()))
+}
+
+/// Inserts a book and all its sections atomically.
+pub async fn insert_book(db: &Db, book: Book, sections: Vec<BookSection>) -> AppResult<()> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    Book::create()
+        .id(book.id)
+        .title(book.title)
+        .author(book.author)
+        .file_name(book.file_name)
+        .page_count(book.page_count)
+        .created_at(book.created_at)
+        .updated_at(book.updated_at)
+        .exec(&mut tx)
+        .await?;
+    for section in sections {
+        BookSection::create()
+            .id(section.id)
+            .book_id(section.book_id)
+            .parent_id(section.parent_id)
+            .position(section.position)
+            .depth(section.depth)
+            .title(section.title)
+            .start_page(section.start_page)
+            .end_page(section.end_page)
+            .text(section.text)
+            .char_count(section.char_count)
+            .exec(&mut tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn rename_book(db: &Db, id: &str, title: String) -> AppResult<()> {
+    let mut book = get_book(db, id).await?;
+    let mut db = db.clone();
+    book.update()
+        .title(title)
+        .updated_at(now_ms())
+        .exec(&mut db)
+        .await?;
+    Ok(())
+}
+
+pub async fn touch_book(db: &Db, id: &str) -> AppResult<()> {
+    let mut book = get_book(db, id).await?;
+    let mut db = db.clone();
+    book.update().updated_at(now_ms()).exec(&mut db).await?;
+    Ok(())
+}
+
+/// Deletes a book, its sections and its notes atomically.
+pub async fn delete_book(db: &Db, id: &str) -> AppResult<()> {
+    get_book(db, id).await?;
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    Note::filter_by_book_id(id).delete().exec(&mut tx).await?;
+    BookSection::filter_by_book_id(id)
+        .delete()
+        .exec(&mut tx)
+        .await?;
+    Book::filter_by_id(id).delete().exec(&mut tx).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// `(section_count, note_count)` for one book.
+pub async fn book_counts(db: &Db, book_id: &str) -> AppResult<(i64, i64)> {
+    let mut conn = db.clone();
+    let sections = BookSection::filter_by_book_id(book_id)
+        .exec(&mut conn)
+        .await?
+        .len() as i64;
+    let notes = Note::filter_by_book_id(book_id)
+        .exec(&mut conn)
+        .await?
+        .len() as i64;
+    Ok((sections, notes))
+}
+
+pub async fn insert_note(db: &Db, note: Note) -> AppResult<()> {
+    let mut db = db.clone();
+    Note::create()
+        .id(note.id)
+        .book_id(note.book_id)
+        .title(note.title)
+        .content(note.content)
+        .section_ids(note.section_ids)
+        .status(note.status)
+        .model_provider_id(note.model_provider_id)
+        .model(note.model)
+        .created_at(note.created_at)
+        .updated_at(note.updated_at)
+        .exec(&mut db)
+        .await?;
+    Ok(())
+}
+
+pub async fn get_note(db: &Db, id: &str) -> AppResult<Note> {
+    let mut db = db.clone();
+    Note::filter_by_id(id)
+        .first()
+        .exec(&mut db)
+        .await?
+        .ok_or_else(|| AppError::NotFound("note".into()))
+}
+
+pub async fn notes_for_book(db: &Db, book_id: &str) -> AppResult<Vec<Note>> {
+    let mut db = db.clone();
+    Ok(Note::filter_by_book_id(book_id)
+        .order_by(Note::fields().updated_at().desc())
+        .exec(&mut db)
+        .await?)
+}
+
+pub async fn update_note_content(
+    db: &Db,
+    id: &str,
+    content: String,
+    status: &str,
+) -> AppResult<()> {
+    let mut note = get_note(db, id).await?;
+    let mut db = db.clone();
+    note.update()
+        .content(content)
+        .status(status)
+        .updated_at(now_ms())
+        .exec(&mut db)
+        .await?;
+    Ok(())
+}
+
+pub async fn save_note(db: &Db, id: &str, title: String, content: String) -> AppResult<()> {
+    let mut note = get_note(db, id).await?;
+    let mut db = db.clone();
+    note.update()
+        .title(title)
+        .content(content)
+        .updated_at(now_ms())
+        .exec(&mut db)
+        .await?;
+    Ok(())
+}
+
+pub async fn delete_note(db: &Db, id: &str) -> AppResult<()> {
+    get_note(db, id).await?;
+    let mut db = db.clone();
+    Note::filter_by_id(id).delete().exec(&mut db).await?;
+    Ok(())
+}
+
+/// Marks work left by a previous process as interrupted. Returns the count.
+pub async fn fail_interrupted_notes(db: &Db) -> AppResult<usize> {
+    let mut db = db.clone();
+    let interrupted = Note::filter(Note::fields().status().eq("generating"))
+        .exec(&mut db)
+        .await?
+        .len();
+    Note::filter(Note::fields().status().eq("generating"))
+        .update()
+        .status("failed")
+        .updated_at(now_ms())
+        .exec(&mut db)
+        .await?;
+    Ok(interrupted)
+}
+
+/// Case-insensitive substring matches in section text, capped at `limit`.
+pub async fn search_sections(
+    db: &Db,
+    query: &str,
+    book_id: Option<&str>,
+    limit: usize,
+) -> AppResult<Vec<BookSection>> {
+    let pattern = like_contains(query);
+    let mut conn = db.clone();
+    let fields = BookSection::fields();
+    let mut matches = if let Some(book_id) = book_id {
+        BookSection::filter(
+            fields
+                .text()
+                .like_with_escape(pattern.clone(), '\\')
+                .and(fields.book_id().eq(book_id)),
+        )
+        .order_by(fields.position().asc())
+        .exec(&mut conn)
+        .await?
+    } else {
+        BookSection::filter(fields.text().like_with_escape(pattern, '\\'))
+            .order_by(fields.position().asc())
+            .exec(&mut conn)
+            .await?
+    };
+    matches.truncate(limit);
+    Ok(matches)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -539,5 +772,127 @@ mod tests {
 
         assert_eq!(message_ids(&db, "c1").await, ["m1", "m2"]);
         assert_eq!(message_ids(&db, "c2").await, ["other"]);
+    }
+
+    fn book(id: &str) -> Book {
+        Book {
+            id: id.into(),
+            title: format!("Book {id}"),
+            author: None,
+            file_name: format!("{id}.pdf"),
+            page_count: 3,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    fn section(id: &str, book_id: &str, parent_id: Option<&str>, position: i64) -> BookSection {
+        BookSection {
+            id: id.into(),
+            book_id: book_id.into(),
+            parent_id: parent_id.map(Into::into),
+            position,
+            depth: i64::from(parent_id.is_some()),
+            title: format!("Section {id}"),
+            start_page: position + 1,
+            end_page: position + 1,
+            text: format!("Text {id}"),
+            char_count: 6,
+        }
+    }
+
+    fn note(id: &str, book_id: &str, status: &str) -> Note {
+        Note {
+            id: id.into(),
+            book_id: book_id.into(),
+            title: format!("Note {id}"),
+            content: String::new(),
+            section_ids: "[]".into(),
+            status: status.into(),
+            model_provider_id: None,
+            model: None,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn inserts_books_with_sections_and_deletes_all_owned_rows() {
+        let db = test_db().await;
+        insert_book(
+            &db,
+            book("b1"),
+            vec![
+                section("s1", "b1", None, 1),
+                section("s2", "b1", Some("s1"), 0),
+            ],
+        )
+        .await
+        .unwrap();
+        insert_book(&db, book("b2"), vec![section("other", "b2", None, 0)])
+            .await
+            .unwrap();
+        insert_note(&db, note("n1", "b1", "done")).await.unwrap();
+        insert_note(&db, note("other-note", "b2", "done"))
+            .await
+            .unwrap();
+
+        assert_eq!(book_counts(&db, "b1").await.unwrap(), (2, 1));
+        let sections = book_sections(&db, "b1").await.unwrap();
+        assert_eq!(
+            sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["s2", "s1"]
+        );
+        assert_eq!(sections[1].text, "Text s1");
+
+        delete_book(&db, "b1").await.unwrap();
+
+        assert!(get_book(&db, "b1").await.is_err());
+        assert!(book_sections(&db, "b1").await.unwrap().is_empty());
+        assert!(notes_for_book(&db, "b1").await.unwrap().is_empty());
+        assert_eq!(book_counts(&db, "b2").await.unwrap(), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn delete_book_rolls_back_cascade_on_failure() {
+        let db = test_db().await;
+        insert_book(&db, book("b1"), vec![section("s1", "b1", None, 0)])
+            .await
+            .unwrap();
+        insert_note(&db, note("n1", "b1", "done")).await.unwrap();
+        let mut raw_db = db.clone();
+        toasty::sql::statement(
+            "CREATE TRIGGER fail_book_delete BEFORE DELETE ON books WHEN OLD.id = 'b1' \
+             BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+        )
+        .exec(&mut raw_db)
+        .await
+        .unwrap();
+
+        assert!(delete_book(&db, "b1").await.is_err());
+
+        assert_eq!(book_counts(&db, "b1").await.unwrap(), (1, 1));
+        assert!(get_book(&db, "b1").await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn fails_only_interrupted_notes() {
+        let db = test_db().await;
+        insert_note(&db, note("running", "b1", "generating"))
+            .await
+            .unwrap();
+        insert_note(&db, note("finished", "b1", "done"))
+            .await
+            .unwrap();
+        insert_note(&db, note("stopped", "b1", "cancelled"))
+            .await
+            .unwrap();
+
+        assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 1);
+        assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 0);
+
+        assert_eq!(get_note(&db, "running").await.unwrap().status, "failed");
+        assert_eq!(get_note(&db, "finished").await.unwrap().status, "done");
+        assert_eq!(get_note(&db, "stopped").await.unwrap().status, "cancelled");
     }
 }

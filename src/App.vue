@@ -10,6 +10,7 @@ import { useAppearance } from "./composables/useAppearance";
 import { useDefaultModel } from "./composables/useChatModel";
 import { useConversationMenu } from "./composables/useConversationMenu";
 import { useConversations } from "./composables/useConversations";
+import { useLibrary } from "./composables/useLibrary";
 import { useProviders } from "./composables/useProviders";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
@@ -19,11 +20,23 @@ import { installNotifier } from "./lib/notify";
 
 installNotifier(useToast());
 const { conversations, load, create, select } = useConversations();
-const { activeTab, closeTab, cycle, jump } = useTabs();
+const { activeTab, closeTab, cycle, jump, openLibrary, restore } = useTabs();
 useAppearance();
 const { openSettings } = useSettings();
 const { load: loadProviders } = useProviders();
 const { loadDefault } = useDefaultModel();
+const {
+  books,
+  load: loadBooks,
+  pickAndImport,
+  deleteOpen: bookDeleteOpen,
+  deleteTarget: bookDeleteTarget,
+  confirmDelete: confirmBookDelete,
+  renameOpen: bookRenameOpen,
+  renameTitle: bookRenameTitle,
+  renaming: bookRenaming,
+  confirmRename: confirmBookRename,
+} = useLibrary();
 const { paletteOpen, toggleSidebar } = useShell();
 const { deleteOpen, deleteTarget, confirmDelete } = useConversationMenu();
 const { isTauri, isMac, maximized, fullscreen } = useWindowState();
@@ -58,6 +71,17 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
         kbds: ["meta", "t"],
         onSelect: () => create({ newTab: true }),
       },
+      {
+        label: "Open library",
+        icon: "i-lucide-book-open",
+        kbds: ["meta", "shift", "n"],
+        onSelect: () => openLibrary(),
+      },
+      {
+        label: "Import PDF",
+        icon: "i-lucide-upload",
+        onSelect: importPdf,
+      },
       ...(activeTab.value && activeTab.value.kind !== "dashboard"
         ? [
             {
@@ -89,6 +113,11 @@ function closeActive() {
   if (tab && tab.kind !== "dashboard") void closeTab(tab.id);
 }
 
+async function importPdf() {
+  await openLibrary();
+  await pickAndImport();
+}
+
 const jumps = Object.fromEntries(
   [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [
     `meta_${n}`,
@@ -100,6 +129,10 @@ defineShortcuts({
   // A draft in the current tab (a new tab from the dashboard); T: always new.
   meta_n: { usingInput: true, handler: () => create() },
   meta_t: { usingInput: true, handler: () => create({ newTab: true }) },
+  meta_shift_n: {
+    usingInput: true,
+    handler: () => openLibrary({ newTab: true }),
+  },
   meta_w: { usingInput: true, handler: closeActive },
   ctrl_tab: { usingInput: true, handler: () => cycle(1) },
   ctrl_shift_tab: { usingInput: true, handler: () => cycle(-1) },
@@ -108,8 +141,20 @@ defineShortcuts({
   meta_b: { usingInput: true, handler: () => toggleSidebar() },
 });
 
-onMounted(() => {
-  void Promise.all([load(), loadProviders(), loadDefault()]);
+onMounted(async () => {
+  const [chatsLoaded, booksLoaded] = await Promise.all([
+    load(),
+    loadBooks(),
+    loadProviders(),
+    loadDefault(),
+  ]);
+  if (!chatsLoaded || !booksLoaded) return;
+  const chatIds = new Set(conversations.value.map((chat) => chat.id));
+  const bookIds = new Set(books.value.map((book) => book.id));
+  await restore(
+    (id) => chatIds.has(id),
+    (id) => bookIds.has(id),
+  );
 });
 </script>
 
@@ -144,6 +189,41 @@ onMounted(() => {
       :description="`“${deleteTarget?.title ?? ''}” and its messages will be permanently deleted.`"
       @confirm="confirmDelete"
     />
+    <DeleteConfirmModal
+      v-model:open="bookDeleteOpen"
+      title="Delete book?"
+      :description="`“${bookDeleteTarget?.title ?? ''}”, its notes and its imported PDF will be permanently deleted.`"
+      @confirm="confirmBookDelete"
+    />
+    <UModal
+      v-model:open="bookRenameOpen"
+      title="Rename book"
+      :ui="{ footer: 'justify-end' }"
+    >
+      <template #body>
+        <UInput
+          v-model="bookRenameTitle"
+          aria-label="Book title"
+          @keydown.enter.prevent="confirmBookRename"
+        />
+      </template>
+      <template #footer>
+        <UButton
+          color="neutral"
+          variant="outline"
+          @click="bookRenameOpen = false"
+        >
+          Cancel
+        </UButton>
+        <UButton
+          :loading="bookRenaming"
+          :disabled="!bookRenameTitle.trim()"
+          @click="confirmBookRename"
+        >
+          Rename
+        </UButton>
+      </template>
+    </UModal>
     <SettingsModal />
   </UApp>
 </template>

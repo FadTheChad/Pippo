@@ -110,12 +110,11 @@ async function load() {
   if (r.status === "error") {
     loadError.value = true;
     notifyError("Could not load chats", r.error);
-    return;
+    return false;
   }
   conversations.value = r.data;
   loaded.value = true;
-  const ids = new Set(r.data.map((c) => c.id));
-  await useTabs().restore((id) => ids.has(id));
+  return true;
 }
 
 async function select(id: string, opts: OpenOptions = {}) {

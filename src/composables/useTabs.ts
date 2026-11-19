@@ -4,7 +4,7 @@ import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
 import { useSettings } from "./useSettings";
 
-export type { ChatTab, DraftTab, Tab } from "../lib/tabs";
+export type { BookTab, ChatTab, DraftTab, Tab } from "../lib/tabs";
 
 const SAVED_KEY = "pippo:tabs";
 
@@ -81,6 +81,19 @@ async function openChat(
   await navigate(`/c/${conversationId}`, opts.replace);
 }
 
+async function openLibrary(opts: { newTab?: boolean; replace?: boolean } = {}) {
+  if (opts.newTab) state.value = T.addLibrary(state.value, newId);
+  await navigate("/library", opts.replace);
+}
+
+async function openBook(
+  bookId: string,
+  opts: { newTab?: boolean; replace?: boolean } = {},
+) {
+  if (opts.newTab) state.value = T.addBook(state.value, bookId, newId);
+  await navigate(`/books/${bookId}`, opts.replace);
+}
+
 /** Opens a chat draft (see `T.openDraft`) and focuses its prompt. */
 async function openDraft(opts: { newTab?: boolean } = {}) {
   state.value = T.openDraft(state.value, newId, opts);
@@ -131,6 +144,11 @@ async function closeChat(conversationId: string) {
   if (tab) await closeTab(tab.id);
 }
 
+async function closeBook(bookId: string) {
+  const tab = T.findBook(tabs.value, bookId);
+  if (tab) await closeTab(tab.id);
+}
+
 function move(from: number, to: number) {
   const next = T.moveTab(tabs.value, from, to);
   if (next !== tabs.value) state.value = { ...state.value, tabs: next };
@@ -146,10 +164,13 @@ async function jump(n: number) {
 }
 
 /**
- * Restores saved tabs once chats have loaded, when the setting is on.
+ * Restores saved tabs once chats and books have loaded, when the setting is on.
  * The tab for the current route is kept.
  */
-async function restore(exists: (conversationId: string) => boolean) {
+async function restore(
+  chatExists: (conversationId: string) => boolean,
+  bookExists: (bookId: string) => boolean,
+) {
   if (restored) return;
   restored = true;
   if (!useSettings().restoreTabs.value) return;
@@ -159,7 +180,7 @@ async function restore(exists: (conversationId: string) => boolean) {
   } catch {
     // Corrupt entry: start fresh.
   }
-  let next = T.restore(saved, exists, newId);
+  let next = T.restore(saved, { chat: chatExists, book: bookExists }, newId);
   const target = routeTarget();
   if (target.kind === "chat") next = T.addChat(next, target.id, newId);
   if (target.kind !== "dashboard") {
@@ -170,7 +191,7 @@ async function restore(exists: (conversationId: string) => boolean) {
     );
   }
   state.value = next;
-  const active = activeTab.value;
+  const active = T.activeOf(next);
   if (active) await navigate(T.tabPath(active), true);
 }
 
@@ -182,6 +203,8 @@ export function useTabs() {
     activeTab,
     promptFocus,
     openChat,
+    openLibrary,
+    openBook,
     openDraft,
     promoteDraft,
     openDashboard,
@@ -189,6 +212,7 @@ export function useTabs() {
     closeOthers,
     closeToRight,
     closeChat,
+    closeBook,
     activate,
     move,
     cycle,

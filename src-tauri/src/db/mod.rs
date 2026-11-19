@@ -26,6 +26,11 @@ const MIGRATION_FILES: &[MigrationFile] = &[
         "providers",
         include_str!("../../migrations/0002_providers.sql"),
     ),
+    MigrationFile::new(
+        3,
+        "library",
+        include_str!("../../migrations/0003_library.sql"),
+    ),
 ];
 
 /// Opens (creating on first run) and migrates the database inside the app data dir.
@@ -50,7 +55,10 @@ pub(crate) async fn open_url(url: &str) -> AppResult<Db> {
             models::Provider,
             models::AppSetting,
             models::Conversation,
-            models::StoredMessage
+            models::StoredMessage,
+            models::Book,
+            models::BookSection,
+            models::Note
         ))
         .connect(url)
         .await?;
@@ -210,7 +218,10 @@ mod tests {
                 models::Provider,
                 models::AppSetting,
                 models::Conversation,
-                models::StoredMessage
+                models::StoredMessage,
+                models::Book,
+                models::BookSection,
+                models::Note
             ))
             .connect("sqlite::memory:")
             .await
@@ -323,7 +334,7 @@ mod tests {
         .is_empty());
 
         let report = MigrationSet::new(MIGRATION_FILES).apply(&db).await.unwrap();
-        assert_eq!((report.applied(), report.skipped()), (0, 2));
+        assert_eq!((report.applied(), report.skipped()), (0, 3));
     }
 
     #[tokio::test]

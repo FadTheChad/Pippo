@@ -116,6 +116,25 @@ describe("buildPickerGroups", () => {
     expect(failed?.items?.slice(1).map((i) => i.label)).toEqual(["gpt-5-mini"]);
   });
 
+  it("lists every model, naming the provider when there are several", () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `model-${i}`);
+    const groups = buildPickerGroups(
+      options({
+        providers: [provider("a", "Work"), provider("b", "Home")],
+        lists: { a: list(ids), b: list(["m1"]) },
+      }),
+    );
+    expect(groups[0]?.items).toHaveLength(120);
+    expect(groups[0]?.items?.[0]?.prefix).toBe("Work");
+    expect(groups[1]?.items?.[0]?.prefix).toBe("Home");
+    expect(groups[0]?.ignoreFilter).toBeUndefined();
+
+    const single = buildPickerGroups(
+      options({ providers: [provider("a")], lists: { a: list(ids) } }),
+    );
+    expect(single[0]?.items?.[0]?.prefix).toBeUndefined();
+  });
+
   it("offers the typed id as an override unless it is listed", () => {
     const onPick = vi.fn();
     const groups = buildPickerGroups(

@@ -44,6 +44,16 @@ function manage() {
   openProviderSettings();
 }
 
+// Long catalogs are virtualized instead of capped: every model stays reachable.
+// Reka UI flattens groups when virtualizing, so small lists keep their labels.
+const many = computed(
+  () =>
+    providers.value.reduce(
+      (total, p) => total + (lists[p.id]?.models.length ?? 0),
+      0,
+    ) > 50,
+);
+
 const groups = computed(() =>
   buildPickerGroups({
     providers: providers.value,
@@ -96,10 +106,11 @@ const groups = computed(() =>
         v-model:search-term="search"
         :groups="groups"
         :fuse="{ resultLimit: 1000 }"
+        :virtualize="many ? { estimateSize: 32, overscan: 12 } : false"
         preserve-group-order
         size="sm"
         placeholder="Search models…"
-        class="max-h-96"
+        :class="many ? 'h-96' : 'max-h-96'"
         :ui="{ input: '[&>input]:h-9 [&>input]:text-sm', label: 'text-muted font-medium' }"
       />
     </template>

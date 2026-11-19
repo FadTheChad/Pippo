@@ -76,6 +76,8 @@ export function buildPickerGroups(
     return {
       label: m.name || m.id,
       suffix: m.name && m.name !== m.id ? m.id : undefined,
+      // Virtualized palettes flatten their groups, so the provider goes on the row.
+      prefix: o.providers.length > 1 ? p.name : undefined,
       active: sameModel(ref, o.current),
       onSelect: () => o.onPick(ref),
     };

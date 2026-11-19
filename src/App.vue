@@ -11,6 +11,7 @@ import { useDefaultModel } from "./composables/useChatModel";
 import { useConversationMenu } from "./composables/useConversationMenu";
 import { useConversations } from "./composables/useConversations";
 import { useLibrary } from "./composables/useLibrary";
+import { useModels } from "./composables/useModels";
 import { useProviders } from "./composables/useProviders";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
@@ -23,8 +24,9 @@ const { conversations, load, create, select } = useConversations();
 const { activeTab, closeTab, cycle, jump, openLibrary, restore } = useTabs();
 useAppearance();
 const { openSettings } = useSettings();
-const { load: loadProviders } = useProviders();
+const { load: loadProviders, providers } = useProviders();
 const { loadDefault } = useDefaultModel();
+const { listModels } = useModels();
 const {
   books,
   load: loadBooks,
@@ -149,6 +151,8 @@ onMounted(async () => {
     loadDefault(),
   ]);
   if (!chatsLoaded || !booksLoaded) return;
+  // Warm the model lists so the first picker open doesn't wait on the network.
+  for (const provider of providers.value) void listModels(provider.id);
   const chatIds = new Set(conversations.value.map((chat) => chat.id));
   const bookIds = new Set(books.value.map((book) => book.id));
   await restore(

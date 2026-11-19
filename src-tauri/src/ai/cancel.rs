@@ -1,52 +1,34 @@
 //! Cooperative cancellation of running streams.
 
-use rig::agent::{
-    AgentHook, CompletionCallAction, CompletionCallEvent, HookContext, ObservationAction,
-    TextDelta,
-};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
-const REASON: &str = "cancelled by user";
+use tokio::sync::watch;
 
-/// Shared flag checked by [`CancelHook`].
-#[derive(Clone, Default)]
-pub struct CancelFlag(Arc<AtomicBool>);
+/// One run's cancellation signal. Clones share the same state.
+#[derive(Clone)]
+pub struct CancelFlag(Arc<watch::Sender<bool>>);
 
-impl CancelFlag {
-    pub fn cancel(&self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-
-    pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+impl Default for CancelFlag {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(false)))
     }
 }
 
-/// Stops the agent run at the next text delta / model call once flagged.
-#[derive(Clone)]
-pub struct CancelHook(pub CancelFlag);
-
-impl AgentHook for CancelHook {
-    async fn on_text_delta(&self, _: &HookContext, _: TextDelta<'_>) -> ObservationAction {
-        if self.0.is_cancelled() {
-            ObservationAction::stop(REASON)
-        } else {
-            ObservationAction::continue_run()
-        }
+impl CancelFlag {
+    pub fn cancel(&self) {
+        self.0.send_replace(true);
     }
 
-    async fn on_completion_call(
-        &self,
-        _: &HookContext,
-        _: CompletionCallEvent<'_>,
-    ) -> CompletionCallAction {
-        if self.0.is_cancelled() {
-            CompletionCallAction::stop(REASON)
-        } else {
-            CompletionCallAction::continue_run()
-        }
+    pub fn is_cancelled(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    /// Resolves once [`cancel`](Self::cancel) has been called, immediately if it already was.
+    pub async fn cancelled(&self) {
+        let mut rx = self.0.subscribe();
+        // The sender lives in `self`, so the channel cannot close while we wait.
+        let _ = rx.wait_for(|cancelled| *cancelled).await;
     }
 }
 
@@ -55,10 +37,15 @@ impl AgentHook for CancelHook {
 pub struct CancelRegistry(Mutex<HashMap<String, CancelFlag>>);
 
 impl CancelRegistry {
-    pub fn register(&self, id: &str) -> CancelFlag {
+    /// Registers a run; the returned guard unregisters it when dropped, including on panic.
+    pub fn register(&self, id: &str) -> Registration<'_> {
         let flag = CancelFlag::default();
         self.lock().insert(id.to_owned(), flag.clone());
-        flag
+        Registration {
+            registry: self,
+            id: id.to_owned(),
+            flag,
+        }
     }
 
     pub fn cancel(&self, id: &str) {
@@ -67,11 +54,46 @@ impl CancelRegistry {
         }
     }
 
-    pub fn remove(&self, id: &str) {
-        self.lock().remove(id);
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, CancelFlag>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Registration<'a> {
+    registry: &'a CancelRegistry,
+    id: String,
+    pub flag: CancelFlag,
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.registry.lock().remove(&self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancel_wakes_a_waiting_run_and_unregisters_on_drop() {
+        let registry = CancelRegistry::default();
+        let run = registry.register("r1");
+        let flag = run.flag.clone();
+        let waiter = tokio::spawn(async move { flag.cancelled().await });
+
+        registry.cancel("r1");
+        waiter.await.unwrap();
+        assert!(run.flag.is_cancelled());
+
+        drop(run);
+        assert!(registry.lock().is_empty());
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CancelFlag>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    #[tokio::test]
+    async fn cancelled_resolves_immediately_when_already_cancelled() {
+        let flag = CancelFlag::default();
+        flag.cancel();
+        flag.cancelled().await;
     }
 }

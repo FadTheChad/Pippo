@@ -59,7 +59,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
-        .manage(ai::AiService)
         .manage(ai::cancel::CancelRegistry::default())
         .setup(|app| {
             let db = tauri::async_runtime::block_on(db::init(app.handle()))?;

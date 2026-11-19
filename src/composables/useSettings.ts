@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import { type AiSettings_Serialize, commands } from "../bindings";
-import { errorText } from "../transport";
+import { notifyError } from "../lib/notify";
 import { useShell } from "./useShell";
 
 const settings = ref<AiSettings_Serialize | null>(null);
@@ -16,11 +16,7 @@ async function refresh() {
     loaded.value = true;
     return true;
   } catch (error) {
-    useToast().add({
-      title: "Could not load settings",
-      description: errorText(error),
-      color: "error",
-    });
+    notifyError("Could not load settings", error);
     return false;
   }
 }

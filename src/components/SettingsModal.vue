@@ -4,6 +4,7 @@ import { useMediaQuery } from "@vueuse/core";
 import { computed, reactive, ref, watch } from "vue";
 import { commands } from "../bindings";
 import { useSettings } from "../composables/useSettings";
+import { notify, notifyError } from "../lib/notify";
 import {
   buildModel,
   defaultProvider,
@@ -17,7 +18,6 @@ import SettingsAbout from "./SettingsAbout.vue";
 import SettingsThemes from "./SettingsThemes.vue";
 
 const { settingsOpen, settingsSection: section, refresh } = useSettings();
-const toast = useToast();
 const wide = useMediaQuery("(min-width: 640px)");
 const sections = [
   {
@@ -153,15 +153,10 @@ async function save(event: FormSubmitEvent<typeof state>) {
       apiKey: event.data.apiKey.trim() || (canReuseSavedKey.value ? null : ""),
     });
     if (result.status === "error") throw result.error;
-    if (await refresh())
-      toast.add({ title: "Settings saved", color: "success" });
+    if (await refresh()) notify({ title: "Settings saved", color: "success" });
     settingsOpen.value = false;
   } catch (error) {
-    toast.add({
-      title: "Could not save",
-      description: errorText(error),
-      color: "error",
-    });
+    notifyError("Could not save", error);
   } finally {
     saving.value = false;
   }

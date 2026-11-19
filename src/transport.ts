@@ -1,17 +1,20 @@
 import { Channel } from "@tauri-apps/api/core";
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
 import { type AppError, commands, type StreamEvent } from "./bindings";
+import { parseJsonOr } from "./lib/messages";
 
 export type ChatErrorKind = AppError["kind"] | "unknown";
 
-const KNOWN_KINDS: readonly string[] = [
-  "notConfigured",
-  "database",
-  "provider",
-  "invalid",
-  "notFound",
-  "channelClosed",
-];
+// `satisfies` makes a new backend kind a compile error until it is listed here.
+const KNOWN_KINDS = {
+  notConfigured: true,
+  database: true,
+  provider: true,
+  invalid: true,
+  notFound: true,
+  channelClosed: true,
+} as const satisfies Record<AppError["kind"], true>;
+const KIND_SET: ReadonlySet<string> = new Set(Object.keys(KNOWN_KINDS));
 
 const DEFAULT_MESSAGES: Partial<Record<ChatErrorKind, string>> = {
   notConfigured: "No AI provider is configured yet.",
@@ -29,7 +32,7 @@ export class ChatError extends Error {
 }
 
 function normalizeKind(kind: unknown): ChatErrorKind {
-  return typeof kind === "string" && KNOWN_KINDS.includes(kind)
+  return typeof kind === "string" && KIND_SET.has(kind)
     ? (kind as ChatErrorKind)
     : "unknown";
 }
@@ -131,12 +134,9 @@ export function createChunkMapper(
 
         case "toolCall": {
           out.push(...flush());
-          let input: unknown = event.arguments;
-          try {
-            input = JSON.parse(event.arguments);
-          } catch {
-            // keep the raw string
-          }
+          // Unparsable arguments stay a raw string.
+          const input = parseJsonOr(event.arguments, event.arguments);
+
           out.push(
             {
               type: "tool-input-start",

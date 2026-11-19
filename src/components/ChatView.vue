@@ -17,6 +17,7 @@ import { useConversations } from "../composables/useConversations";
 import { useDrafts } from "../composables/useDrafts";
 import { useSettings } from "../composables/useSettings";
 import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
+import { notifyError } from "../lib/notify";
 import { ChatError, errorText, TauriChatTransport } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
@@ -28,7 +29,6 @@ const id = props.conversationId;
 const { applyTitle, touch } = useConversations();
 const { openProviderSettings: openSettings } = useSettings();
 const drafts = useDrafts();
-const toast = useToast();
 
 const input = ref(drafts.get(id));
 watch(input, (value) => drafts.set(id, value));
@@ -87,6 +87,8 @@ const hintVisible = computed(() => dockFocused.value || !!input.value);
 const busy = computed(
   () => status.value === "submitted" || status.value === "streaming",
 );
+const rewinding = ref(false);
+const locked = computed(() => busy.value || rewinding.value);
 
 const streamingId = computed(() =>
   busy.value ? messages.value.at(-1)?.id : undefined,
@@ -142,7 +144,7 @@ function prefill(text: string) {
 
 async function onSubmit() {
   const text = input.value.trim();
-  if (!loaded.value || !text || busy.value) return;
+  if (!loaded.value || !text || locked.value) return;
   input.value = "";
   hasStarted.value = true;
   if (error.value) clearError();
@@ -150,18 +152,22 @@ async function onSubmit() {
 }
 
 async function resend(user: UIMessage, text: string) {
-  if (busy.value) return;
-  const removed = await commands.deleteMessagesFrom(id, user.id);
-  if (removed.status === "error" && removed.error.kind !== "notFound") {
-    toast.add({
-      title: "Could not rewind the conversation",
-      description: errorText(removed.error),
-      color: "error",
-    });
-    return;
+  if (locked.value) return;
+  // Status stays "ready" while the backend rewinds, so lock sends meanwhile.
+  rewinding.value = true;
+  try {
+    const removed = await commands.deleteMessagesFrom(id, user.id);
+    if (removed.status === "error" && removed.error.kind !== "notFound") {
+      notifyError("Could not rewind the conversation", removed.error);
+      return;
+    }
+    if (error.value) clearError();
+    await sendMessage({ text, messageId: user.id });
+  } catch (e) {
+    notifyError("Could not resend the message", e);
+  } finally {
+    rewinding.value = false;
   }
-  if (error.value) clearError();
-  await sendMessage({ text, messageId: user.id });
 }
 
 async function regenerate() {
@@ -170,7 +176,7 @@ async function regenerate() {
 }
 
 function startEdit(message: UIMessage) {
-  if (busy.value) return;
+  if (locked.value) return;
   editingId.value = message.id;
   editText.value = textOf(message);
   nextTick(() => editRef.value?.textareaRef?.focus());
@@ -178,12 +184,14 @@ function startEdit(message: UIMessage) {
 
 function cancelEdit() {
   editingId.value = null;
+  // The editor unmounts; keep keyboard focus in the chat.
+  nextTick(() => focusPrompt());
 }
 
 async function saveEdit(message: UIMessage) {
   const text = editText.value.trim();
   if (!text) return;
-  editingId.value = null;
+  cancelEdit();
   await resend(message, text);
 }
 
@@ -203,11 +211,7 @@ async function copy(message: UIMessage) {
   try {
     await navigator.clipboard.writeText(textOf(message));
   } catch (e) {
-    toast.add({
-      title: "Could not copy",
-      description: errorText(e),
-      color: "error",
-    });
+    notifyError("Could not copy", e);
     return;
   }
   copiedId.value = message.id;
@@ -220,7 +224,7 @@ async function copy(message: UIMessage) {
 onScopeDispose(() => clearTimeout(copyTimer));
 
 onBeforeUnmount(() => {
-  if (busy.value) stop();
+  if (busy.value) void stop();
   drafts.set(id, input.value);
 });
 </script>
@@ -341,7 +345,7 @@ onBeforeUnmount(() => {
                     @click="copy(message)"
                   />
                   <UButton
-                    v-if="message.id === lastUserId && !busy"
+                    v-if="message.id === lastUserId && !locked"
                     icon="i-lucide-pencil"
                     color="neutral"
                     variant="ghost"
@@ -350,7 +354,7 @@ onBeforeUnmount(() => {
                     @click="startEdit(message)"
                   />
                   <UButton
-                    v-if="message.id === lastAssistantId && !busy"
+                    v-if="message.id === lastAssistantId && !locked"
                     icon="i-lucide-refresh-cw"
                     color="neutral"
                     variant="ghost"
@@ -427,7 +431,7 @@ onBeforeUnmount(() => {
             <ModelChip />
             <UChatPromptSubmit
               :status="status"
-              :disabled="!loaded || !input.trim()"
+              :disabled="!loaded || rewinding || !input.trim()"
               class="rounded-xl"
               @stop="stop"
               @reload="regenerate"

@@ -22,7 +22,11 @@ pub fn connect(config: &AiConfig) -> AppResult<DynModel<Completion>> {
         .model
         .split_once('/')
         .ok_or_else(|| AppError::Invalid("model must look like `vendor/model`".into()))?;
-    let base_url = config.base_url.as_deref().map(str::trim).filter(|u| !u.is_empty());
+    let base_url = config
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
 
     match (vendor, base_url) {
         ("openai", Some(url)) => Ok(openai_compatible(&config.api_key, url, model)),

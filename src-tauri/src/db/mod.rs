@@ -29,7 +29,11 @@ async fn open(path: &Path) -> AppResult<Db> {
     let url = format!("sqlite://{}", path.display());
 
     let db = Db::builder()
-        .models(toasty::models!(models::AiConfig, models::Conversation, models::StoredMessage))
+        .models(toasty::models!(
+            models::AiConfig,
+            models::Conversation,
+            models::StoredMessage
+        ))
         .connect(&url)
         .await?;
 

@@ -42,9 +42,3 @@ impl From<toasty::Error> for AppError {
         Self::Database(err.to_string())
     }
 }
-
-impl From<tauri::ipc::InvokeError> for AppError {
-    fn from(err: tauri::ipc::InvokeError) -> Self {
-        Self::Invalid(format!("{err:?}"))
-    }
-}

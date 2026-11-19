@@ -1,7 +1,9 @@
 import { computed, ref, watch } from "vue";
 import { type ConversationDto, commands } from "../bindings";
+import { notify, notifyError } from "../lib/notify";
 import { router } from "../router";
 import { errorText } from "../transport";
+import { useDrafts } from "./useDrafts";
 import { useShell } from "./useShell";
 
 export type { ConversationDto };
@@ -41,14 +43,6 @@ const visibleConversations = computed(() =>
   search.value.trim() ? (searchResults.value ?? []) : conversations.value,
 );
 
-function fail(title: string, error: unknown) {
-  useToast().add({
-    title,
-    description: errorText(error),
-    color: "error",
-  });
-}
-
 function go(id: string, replace = false) {
   useShell().sidebarOpen.value = false;
   const path = `/c/${id}`;
@@ -86,6 +80,8 @@ function patch(id: string, p: Partial<ConversationDto>) {
   if (searchResults.value) searchResults.value = searchResults.value.map(apply);
 }
 
+let creating: Promise<ConversationDto | null> | null = null;
+
 async function create(opts: { replace?: boolean } = {}) {
   const active = activeConversation.value;
   const reusable =
@@ -94,14 +90,23 @@ async function create(opts: { replace?: boolean } = {}) {
     await go(reusable.id, opts.replace);
     return reusable;
   }
+  // Concurrent callers (shortcut, index page, delete fallback) share one chat.
+  creating ??= insertConversation().finally(() => {
+    creating = null;
+  });
+  const created = await creating;
+  if (created) await go(created.id, opts.replace);
+  return created;
+}
+
+async function insertConversation() {
   const r = await commands.createConversation();
   if (r.status === "error") {
-    fail("Could not create chat", r.error);
+    notifyError("Could not create chat", r.error);
     return null;
   }
   conversations.value.unshift(r.data);
   sortList();
-  await go(r.data.id, opts.replace);
   return r.data;
 }
 
@@ -110,7 +115,7 @@ async function load() {
   const r = await commands.listConversations();
   if (r.status === "error") {
     loadError.value = true;
-    fail("Could not load chats", r.error);
+    notifyError("Could not load chats", r.error);
     return;
   }
   conversations.value = r.data;
@@ -126,7 +131,7 @@ async function rename(id: string, title: string) {
   const t = title.trim();
   if (!t) return;
   const r = await commands.renameConversation(id, t);
-  if (r.status === "error") fail("Could not rename", r.error);
+  if (r.status === "error") notifyError("Could not rename", r.error);
   else patch(id, { title: t });
 }
 
@@ -135,7 +140,7 @@ async function togglePin(id: string) {
   if (!c) return;
   const pinned = !c.pinned;
   const r = await commands.setConversationPinned(id, pinned);
-  if (r.status === "error") fail("Could not update pin", r.error);
+  if (r.status === "error") notifyError("Could not update pin", r.error);
   else {
     patch(id, { pinned });
     sortList();
@@ -145,32 +150,31 @@ async function togglePin(id: string) {
 async function remove(id: string) {
   const r = await commands.deleteConversation(id);
   if (r.status === "error") {
-    fail("Could not delete", r.error);
+    notifyError("Could not delete", r.error);
     return;
   }
-  const idx = conversations.value.findIndex((c) => c.id === id);
+  const wasActive = activeId.value === id;
+  const list = conversations.value;
+  const idx = list.findIndex((c) => c.id === id);
+  const next = wasActive ? (list[idx + 1] ?? list[idx - 1]) : undefined;
+  // Leave the chat before dropping it, so the page's missing-chat redirect
+  // does not race this navigation.
+  if (next) await go(next.id, true);
   conversations.value = conversations.value.filter((c) => c.id !== id);
   if (searchResults.value)
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
-  if (activeId.value !== id) return;
-  const next =
-    conversations.value[Math.min(idx, conversations.value.length - 1)];
-  if (next) await go(next.id, true);
-  else await create({ replace: true });
+  useDrafts().set(id, "");
+  if (wasActive && !next) await create({ replace: true });
 }
 
 async function exportMarkdown(id: string) {
   const r = await commands.exportConversationToFile(id);
   if (r.status === "error") {
-    fail("Export failed", r.error);
+    notifyError("Export failed", r.error);
     return;
   }
   if (r.data) {
-    useToast().add({
-      title: "Chat exported",
-      description: r.data,
-      color: "success",
-    });
+    notify({ title: "Chat exported", description: r.data, color: "success" });
   }
 }
 

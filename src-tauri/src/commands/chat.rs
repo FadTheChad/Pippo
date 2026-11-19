@@ -8,7 +8,7 @@ use toasty::Db;
 
 use crate::ai::cancel::{CancelFlag, CancelRegistry};
 use crate::ai::record::{stored_parts, RunRecord, StoredPart, ToolPart};
-use crate::ai::{AiService, StreamEvent};
+use crate::ai::{service, StreamEvent};
 use crate::db::models::{AiConfig, StoredMessage};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
@@ -19,6 +19,7 @@ const TITLE_MAX_CHARS: usize = 48;
 /// Failures are also delivered as a final `error` event on the channel.
 #[tauri::command]
 #[specta::specta]
+#[allow(clippy::too_many_arguments)] // IPC arguments plus injected state; becomes a request struct with model selection.
 pub async fn send_message(
     request_id: String,
     conversation_id: String,
@@ -27,10 +28,9 @@ pub async fn send_message(
     assistant_message_id: String,
     channel: Channel<StreamEvent>,
     db: State<'_, Db>,
-    ai: State<'_, AiService>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let flag = registry.register(&request_id);
+    let run_guard = registry.register(&request_id);
     let result = run(
         &conversation_id,
         text,
@@ -40,14 +40,14 @@ pub async fn send_message(
         },
         &channel,
         &db,
-        &ai,
-        flag.clone(),
+        &run_guard.flag,
     )
     .await;
-    registry.remove(&request_id);
+    let cancelled = run_guard.flag.is_cancelled();
+    drop(run_guard);
 
     let event = match &result {
-        Ok(()) if flag.is_cancelled() => StreamEvent::Cancelled,
+        Ok(()) if cancelled => StreamEvent::Cancelled,
         Ok(()) => StreamEvent::Done,
         Err(err) => StreamEvent::Error {
             kind: err.kind().to_string(),
@@ -76,9 +76,11 @@ async fn run(
     ids: MessageIds,
     channel: &Channel<StreamEvent>,
     db: &Db,
-    ai: &AiService,
-    flag: CancelFlag,
+    cancel: &CancelFlag,
 ) -> AppResult<()> {
+    if text.trim().is_empty() {
+        return Err(AppError::Invalid("message is empty".into()));
+    }
     let config = load_config(db).await?;
     let conv = repo::get_conversation(db, conversation_id).await?;
 
@@ -99,9 +101,16 @@ async fn run(
     auto_title(db, conv, &text, is_first, channel).await?;
 
     let mut record = RunRecord::default();
-    let result = ai
-        .stream_response(&config, history, text, flag, channel, &mut record)
-        .await;
+    let result =
+        service::stream_response(&config, history, text, cancel, channel, &mut record).await;
+
+    // The chat may have been deleted mid-stream; never leave orphaned rows.
+    if matches!(
+        repo::get_conversation(db, conversation_id).await,
+        Err(AppError::NotFound(_))
+    ) {
+        return result;
+    }
 
     // Keep whatever was produced, even on cancel or mid-stream failure.
     let reasoning = record.reasoning();
@@ -346,6 +355,16 @@ mod tests {
             &answer.content[0],
             AssistantContent::Text(text) if text.text == "answer"
         ));
+    }
+
+    #[test]
+    fn titles_collapse_whitespace_and_cut_on_char_boundaries() {
+        assert_eq!(make_title("  hello \n  world "), "hello world");
+        let long = "é".repeat(60);
+        assert_eq!(
+            make_title(&long),
+            format!("{}…", "é".repeat(TITLE_MAX_CHARS))
+        );
     }
 
     #[test]

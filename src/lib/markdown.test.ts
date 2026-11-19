@@ -10,7 +10,12 @@ describe("code highlighting", () => {
       { plugins: markdownPlugins },
     );
     const output = JSON.stringify(tree.nodes);
-    for (const token of ["comment", "keyword", "string-expression", "function"]) {
+    for (const token of [
+      "comment",
+      "keyword",
+      "string-expression",
+      "function",
+    ]) {
       expect(output).toContain(`var(--shiki-token-${token})`);
     }
     expect(output).not.toContain("--shiki-dark");

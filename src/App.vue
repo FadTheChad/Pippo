@@ -11,7 +11,9 @@ import { useConversations } from "./composables/useConversations";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
 import { useWindowState } from "./composables/useWindowState";
+import { installNotifier } from "./lib/notify";
 
+installNotifier(useToast());
 const { conversations, load, create, select } = useConversations();
 useAppearance();
 const { refresh, openSettings } = useSettings();

@@ -11,7 +11,8 @@ type StoredPart = {
   isError?: boolean;
 };
 
-export function parseJsonOr<T>(raw: string, fallback: T): unknown {
+/** Parsed JSON, or allback when aw is not valid JSON. */
+export function parseJsonOr(raw: string, fallback: unknown): unknown {
   try {
     return JSON.parse(raw);
   } catch {
@@ -42,7 +43,7 @@ function toolPart(call: StoredPart): UIMessage["parts"][number] | null {
 }
 
 function legacyToolParts(raw: string): UIMessage["parts"] {
-  const calls = parseJsonOr<null>(raw, null);
+  const calls = parseJsonOr(raw, null);
   if (!Array.isArray(calls)) return [];
   const parts: UIMessage["parts"] = [];
   for (const call of calls as StoredPart[]) {
@@ -55,7 +56,7 @@ function legacyToolParts(raw: string): UIMessage["parts"] {
 
 /** Returns null for legacy arrays and malformed/unknown envelopes. */
 function orderedParts(raw: string): UIMessage["parts"] | null {
-  const value = parseJsonOr<null>(raw, null);
+  const value = parseJsonOr(raw, null);
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const envelope = value as { version?: unknown; parts?: unknown };
   if (envelope.version !== 1 || !Array.isArray(envelope.parts)) return null;

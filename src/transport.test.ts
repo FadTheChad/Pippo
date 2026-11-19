@@ -1,7 +1,7 @@
 import type { Channel } from "@tauri-apps/api/core";
 import type { UIMessage, UIMessageChunk } from "ai";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { commands, type StreamEvent } from "./bindings";
+import { type AppError, commands, type StreamEvent } from "./bindings";
 import {
   ChatError,
   createChunkMapper,
@@ -185,8 +185,21 @@ describe("errors", () => {
     );
   });
 
+  it("keeps every backend kind", () => {
+    const kinds = [
+      "notConfigured",
+      "database",
+      "provider",
+      "invalid",
+      "notFound",
+      "channelClosed",
+    ] as const satisfies readonly AppError["kind"][];
+    for (const kind of kinds) expect(toChatError({ kind }).kind).toBe(kind);
+  });
+
   it("falls back to unknown for odd values", () => {
     expect(toChatError({ kind: "weird" }).kind).toBe("unknown");
+    expect(toChatError({ kind: "toString" }).kind).toBe("unknown");
     expect(toChatError(new Error("x")).kind).toBe("unknown");
     expect(errorText("plain")).toBe("plain");
   });

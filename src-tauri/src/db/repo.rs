@@ -21,14 +21,55 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Every conversation, pinned first, then most recently updated.
 pub async fn all_conversations(db: &Db) -> AppResult<Vec<Conversation>> {
     let mut db = db.clone();
-    Ok(Conversation::all().exec(&mut db).await?)
+    let fields = Conversation::fields();
+    Ok(Conversation::all()
+        .order_by((fields.pinned().desc(), fields.updated_at().desc()))
+        .exec(&mut db)
+        .await?)
 }
 
-pub async fn all_messages(db: &Db) -> AppResult<Vec<StoredMessage>> {
-    let mut db = db.clone();
-    Ok(StoredMessage::all().exec(&mut db).await?)
+/// Conversations whose title or any message contains `needle`, in list order.
+///
+/// Matching runs in SQLite (`LIKE`, case-insensitive for ASCII) instead of
+/// loading every message into memory.
+pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conversation>> {
+    let pattern = like_contains(needle);
+    let mut conn = db.clone();
+    let message_fields = StoredMessage::fields();
+    let hits: std::collections::HashSet<String> = StoredMessage::filter(
+        message_fields
+            .content()
+            .like_with_escape(pattern.clone(), '\\'),
+    )
+    .select(StoredMessage::fields().conversation_id())
+    .exec(&mut conn)
+    .await?
+    .into_iter()
+    .collect();
+    let fields = Conversation::fields();
+    let titled = Conversation::filter(fields.title().like_with_escape(pattern, '\\'))
+        .exec(&mut conn)
+        .await?;
+    let mut list = all_conversations(db).await?;
+    list.retain(|c| hits.contains(&c.id) || titled.iter().any(|t| t.id == c.id));
+    Ok(list)
+}
+
+/// `%needle%` with `LIKE` wildcards in `needle` matched literally.
+fn like_contains(needle: &str) -> String {
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for c in needle.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
 }
 
 pub async fn get_conversation(db: &Db, id: &str) -> AppResult<Conversation> {
@@ -56,11 +97,10 @@ pub async fn create_conversation(db: &Db) -> AppResult<Conversation> {
 /// Messages of a conversation, oldest first.
 pub async fn messages(db: &Db, conversation_id: &str) -> AppResult<Vec<StoredMessage>> {
     let mut db = db.clone();
-    let mut msgs = StoredMessage::filter_by_conversation_id(conversation_id)
+    Ok(StoredMessage::filter_by_conversation_id(conversation_id)
+        .order_by(StoredMessage::fields().created_at().asc())
         .exec(&mut db)
-        .await?;
-    msgs.sort_by_key(|m| m.created_at);
-    Ok(msgs)
+        .await?)
 }
 
 /// Deletes a conversation and all of its messages atomically.
@@ -88,18 +128,23 @@ pub async fn delete_messages_from(
 ) -> AppResult<()> {
     let mut db = db.clone();
     let mut tx = db.transaction().await?;
-    let mut msgs = StoredMessage::filter_by_conversation_id(conversation_id)
+    let target = StoredMessage::filter_by_id(message_id)
+        .first()
+        .exec(&mut tx)
+        .await?
+        .filter(|m| m.conversation_id == conversation_id);
+
+    if let Some(target) = target {
+        let fields = StoredMessage::fields();
+        StoredMessage::filter(
+            fields
+                .conversation_id()
+                .eq(conversation_id)
+                .and(fields.created_at().ge(target.created_at)),
+        )
+        .delete()
         .exec(&mut tx)
         .await?;
-    msgs.sort_by_key(|m| m.created_at);
-
-    if let Some(pos) = msgs.iter().position(|m| m.id == message_id) {
-        for message in &msgs[pos..] {
-            StoredMessage::filter_by_id(&message.id)
-                .delete()
-                .exec(&mut tx)
-                .await?;
-        }
     }
 
     tx.commit().await?;
@@ -130,9 +175,12 @@ pub async fn add_message(
 
 /// Sets `updated_at` to now.
 pub async fn touch_conversation(db: &Db, id: &str) -> AppResult<()> {
-    let mut conv = get_conversation(db, id).await?;
     let mut db = db.clone();
-    conv.update().updated_at(now_ms()).exec(&mut db).await?;
+    Conversation::filter_by_id(id)
+        .update()
+        .updated_at(now_ms())
+        .exec(&mut db)
+        .await?;
     Ok(())
 }
 
@@ -270,6 +318,70 @@ mod tests {
         assert!(delete_messages_from(&db, "c1", "m2").await.is_err());
 
         assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
+    }
+
+    #[tokio::test]
+    async fn messages_come_back_oldest_first() {
+        let db = test_db().await;
+        insert_conversation(&db, "c1").await;
+        insert_message(&db, "late", "c1", 3).await;
+        insert_message(&db, "early", "c1", 1).await;
+        insert_message(&db, "middle", "c1", 2).await;
+
+        assert_eq!(message_ids(&db, "c1").await, ["early", "middle", "late"]);
+    }
+
+    #[tokio::test]
+    async fn conversations_list_pinned_then_recent() {
+        let db = test_db().await;
+        let mut conn = db.clone();
+        for (id, pinned, updated_at) in [("old", false, 1), ("pin", true, 0), ("new", false, 5)] {
+            Conversation::create()
+                .id(id)
+                .title(id)
+                .pinned(pinned)
+                .created_at(0)
+                .updated_at(updated_at)
+                .exec(&mut conn)
+                .await
+                .unwrap();
+        }
+
+        let ids: Vec<_> = all_conversations(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        assert_eq!(ids, ["pin", "new", "old"]);
+    }
+
+    #[tokio::test]
+    async fn search_matches_titles_and_messages_case_insensitively() {
+        let db = test_db().await;
+        insert_conversation(&db, "c1").await;
+        insert_conversation(&db, "c2").await;
+        insert_conversation(&db, "c3").await;
+        insert_message(&db, "Rust Borrow", "c2", 1).await;
+        insert_message(&db, "100% sure", "c3", 1).await;
+
+        let ids = |list: Vec<Conversation>| list.into_iter().map(|c| c.id).collect::<Vec<_>>();
+        let mut by_title = ids(search_conversations(&db, "TEST").await.unwrap());
+        by_title.sort();
+        assert_eq!(by_title, ["c1", "c2", "c3"]);
+        assert_eq!(
+            ids(search_conversations(&db, "borrow").await.unwrap()),
+            ["c2"]
+        );
+        // `%` is matched literally rather than as a wildcard.
+        assert_eq!(
+            ids(search_conversations(&db, "0% s").await.unwrap()),
+            ["c3"]
+        );
+        assert!(search_conversations(&db, "_orrow")
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]

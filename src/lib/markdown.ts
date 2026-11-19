@@ -86,14 +86,30 @@ export const markdownPlugins = [
   }),
 ];
 
-/** Never navigate the app window; hand http(s) and mailto links to the system. */
+/**
+ * Never navigate the app window; hand http(s) and mailto links to the system.
+ * In-page `#fragment` links scroll instead, since the hash belongs to the router.
+ */
 export function installExternalLinkHandler() {
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented) return;
-    const link = (event.target as HTMLElement | null)?.closest("a");
+    const link = (event.target as Element | null)?.closest("a");
     const href = link?.getAttribute("href");
     if (!href) return;
     event.preventDefault();
-    if (/^(https?:\/\/|mailto:)/i.test(href)) void openUrl(href);
+    if (href.startsWith("#")) {
+      fragmentTarget(href)?.scrollIntoView({ block: "start" });
+    } else if (/^(https?:\/\/|mailto:)/i.test(href)) {
+      void openUrl(href);
+    }
   });
+}
+
+function fragmentTarget(href: string) {
+  try {
+    const id = decodeURIComponent(href.slice(1));
+    return id ? document.getElementById(id) : null;
+  } catch {
+    return null;
+  }
 }

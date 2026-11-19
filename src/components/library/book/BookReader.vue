@@ -1,101 +1,90 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
-import { commands, type SectionDto } from "../../../bindings";
-import { errorText } from "../../../transport";
+import type { Viewer } from "@embedpdf/viewer-vue";
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { useColorMode } from "@vueuse/core";
+import {
+  computed,
+  defineAsyncComponent,
+  onBeforeUnmount,
+  shallowRef,
+  watch,
+} from "vue";
+import type { SectionDto } from "../../../bindings";
 
-const props = defineProps<{ section?: SectionDto | null }>();
+const props = defineProps<{
+  bookId: string;
+  pdfPath: string;
+  section?: SectionDto | null;
+  navigationRequest: number;
+}>();
 
-const text = ref("");
-const loaded = ref(false);
-const loadError = ref("");
-let attempt = 0;
-
-const paragraphs = computed(() =>
-  text.value
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.trim())
-    .filter(Boolean),
-);
-
-const pageRange = computed(() => {
-  const section = props.section;
-  if (!section || section.startPage == null || section.endPage == null)
-    return "";
-  return section.startPage === section.endPage
-    ? `Page ${section.startPage}`
-    : `Pages ${section.startPage}-${section.endPage}`;
+// Keep the PDF engine and its UI out of the initial chat bundle.
+const PDFViewer = defineAsyncComponent(async () => {
+  return (await import("@embedpdf/viewer-vue")).PDFViewer;
 });
 
-async function load() {
-  const sectionId = props.section?.id;
-  const current = ++attempt;
-  loadError.value = "";
-  if (!sectionId) {
-    text.value = "";
-    loaded.value = true;
-    return;
-  }
+const mode = useColorMode();
+const viewerTheme = computed(() =>
+  mode.value === "auto" ? "system" : mode.value,
+);
+const source = computed(() => convertFileSrc(props.pdfPath));
+const features = { "documents.open": false, "documents.tabs": false };
+const viewer = shallowRef<Viewer | null>(null);
+let stopOpened: (() => void) | undefined;
 
-  loaded.value = false;
-  try {
-    const result = await commands.getSectionText(sectionId);
-    if (result.status === "error") throw result.error;
-    if (current !== attempt) return;
-    text.value = result.data;
-    loaded.value = true;
-  } catch (error) {
-    if (current === attempt) loadError.value = errorText(error);
-  }
+function goToSection() {
+  const page = Math.max(1, props.section?.startPage ?? 1);
+  viewer.value?.tryGet("stage")?.goToPage(page - 1);
+}
+
+function onReady(ready: Viewer) {
+  stopOpened?.();
+  viewer.value = ready;
+  // Section clicks can arrive before the engine has opened the document.
+  stopOpened = ready.documents.onOpened(goToSection);
+  goToSection();
 }
 
 watch(
-  () => props.section?.id,
-  () => void load(),
-  { immediate: true },
+  () => [props.navigationRequest, props.section?.id, props.section?.startPage],
+  goToSection,
 );
+
+onBeforeUnmount(() => {
+  stopOpened?.();
+  viewer.value = null;
+});
 </script>
 
 <template>
-  <article class="h-full overflow-y-auto px-6 py-8 sm:px-10">
-    <div class="mx-auto w-full max-w-2xl">
-      <template v-if="section">
-        <header class="mb-8 border-b border-default pb-5">
-          <h2 class="text-2xl font-light tracking-tight text-highlighted">
-            {{ section.title }}
-          </h2>
-          <p class="mt-1.5 text-xs text-dimmed">{{ pageRange }}</p>
-        </header>
-
-        <UAlert
-          v-if="loadError"
-          title="Could not load this section"
-          :description="loadError"
-          color="error"
-          variant="subtle"
-          icon="i-lucide-circle-alert"
-          :actions="[{ label: 'Try again', onClick: load }]"
-        />
-        <div v-else-if="!loaded" class="flex flex-col gap-4" role="status">
-          <span class="sr-only">Loading section…</span>
-          <USkeleton class="h-4 w-full" />
-          <USkeleton class="h-4 w-11/12" />
-          <USkeleton class="h-4 w-4/5" />
-        </div>
-        <div
-          v-else
-          class="flex flex-col gap-5 text-[15px]/7 whitespace-pre-line text-default select-text"
-        >
-          <p v-for="(paragraph, index) in paragraphs" :key="index">
-            {{ paragraph }}
-          </p>
-          <p v-if="!paragraphs.length" class="text-sm text-dimmed">
-            This section has no text.
-          </p>
-        </div>
-      </template>
-      <p v-else class="py-16 text-center text-sm text-dimmed">
-        Choose a section to read.
-      </p>
-    </div>
-  </article>
+  <PDFViewer
+    :key="bookId"
+    :src="source"
+    :theme="viewerTheme"
+    :features="features"
+    :read-only="true"
+    :warn-before-leaving="false"
+    class="book-pdf"
+    @ready="onReady"
+  />
 </template>
+
+<style scoped>
+.book-pdf {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  --epdf-accent: var(--ui-primary);
+  --epdf-background: var(--ui-bg-muted);
+  --epdf-surface: var(--ui-bg);
+  --epdf-surface-raised: var(--ui-bg-elevated);
+  --epdf-text: var(--ui-text);
+  --epdf-text-muted: var(--ui-text-muted);
+  --epdf-border: var(--ui-border);
+  --epdf-hover: var(--ui-bg-elevated);
+  --epdf-canvas: var(--ui-bg-muted);
+  --epdf-radius: var(--ui-radius);
+  --epdf-font: var(--font-sans);
+}
+</style>

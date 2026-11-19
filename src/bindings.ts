@@ -62,11 +62,13 @@ export type BookDetailDto = BookDetailDto_Serialize | BookDetailDto_Deserialize;
 export type BookDetailDto_Deserialize = {
 	book: BookDto_Deserialize,
 	sections: SectionDto_Deserialize[],
+	pdfPath: string,
 };
 
 export type BookDetailDto_Serialize = {
 	book: BookDto_Serialize,
 	sections: SectionDto_Serialize[],
+	pdfPath: string,
 };
 
 export type BookDto = BookDto_Serialize | BookDto_Deserialize;

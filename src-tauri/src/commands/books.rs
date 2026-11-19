@@ -44,6 +44,7 @@ pub struct SectionDto {
 pub struct BookDetailDto {
     pub book: BookDto,
     pub sections: Vec<SectionDto>,
+    pub pdf_path: String,
 }
 
 impl BookDto {
@@ -118,13 +119,21 @@ pub async fn import_book(path: String, app: AppHandle, db: State<'_, Db>) -> App
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_book(id: String, db: State<'_, Db>) -> AppResult<BookDetailDto> {
+pub async fn get_book(id: String, app: AppHandle, db: State<'_, Db>) -> AppResult<BookDetailDto> {
     let book = repo::get_book(&db, &id).await?;
     let sections = repo::book_sections(&db, &id).await?;
     let (section_count, note_count) = repo::book_counts(&db, &id).await?;
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    let pdf_path = books::storage_path(&app_data, &id)
+        .to_string_lossy()
+        .into_owned();
     Ok(BookDetailDto {
         book: BookDto::new(book, section_count, note_count),
         sections: sections.into_iter().map(Into::into).collect(),
+        pdf_path,
     })
 }
 

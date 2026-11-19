@@ -19,6 +19,7 @@ const notes = ref<NoteDto[]>([]);
 const loaded = ref(false);
 const loadError = ref("");
 const activeSectionId = ref<string | null>(null);
+const navigationRequest = ref(0);
 const activeNoteId = ref<string | null>(null);
 const selection = ref<NoteSelection>({
   wholeBook: true,
@@ -143,6 +144,7 @@ watch(
 function readSection(sectionId: string) {
   noteAttempt++;
   activeSectionId.value = sectionId;
+  navigationRequest.value++;
   activeNoteId.value = null;
 }
 
@@ -270,7 +272,13 @@ function onDeleted(id: string) {
               @saved="onSaved"
               @deleted="onDeleted"
             />
-            <BookReader v-else :section="activeSection" />
+            <BookReader
+              v-else
+              :book-id="props.bookId"
+              :pdf-path="detail.pdfPath"
+              :section="activeSection"
+              :navigation-request="navigationRequest"
+            />
           </div>
           <NoteComposer
             v-model:instructions="instructions"

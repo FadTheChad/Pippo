@@ -58,7 +58,7 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
         kbds: ["meta", "t"],
         onSelect: () => create({ newTab: true }),
       },
-      ...(activeTab.value?.kind === "chat"
+      ...(activeTab.value && activeTab.value.kind !== "dashboard"
         ? [
             {
               label: "Close tab",
@@ -85,7 +85,8 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
 ]);
 
 function closeActive() {
-  if (activeTab.value?.kind === "chat") void closeTab(activeTab.value.id);
+  const tab = activeTab.value;
+  if (tab && tab.kind !== "dashboard") void closeTab(tab.id);
 }
 
 const jumps = Object.fromEntries(
@@ -96,7 +97,7 @@ const jumps = Object.fromEntries(
 );
 
 defineShortcuts({
-  // New chat in the current chat tab (a new tab from the dashboard).
+  // A draft in the current tab (a new tab from the dashboard); T: always new.
   meta_n: { usingInput: true, handler: () => create() },
   meta_t: { usingInput: true, handler: () => create({ newTab: true }) },
   meta_w: { usingInput: true, handler: closeActive },

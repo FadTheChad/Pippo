@@ -151,6 +151,15 @@ pub async fn set_conversation_model(
     repo::set_conversation_model(&db, &conversation_id, &model.provider_id, &model.model).await
 }
 
+/// Sets the model new chats start with (drafts and the dashboard have no conversation yet).
+#[tauri::command]
+#[specta::specta]
+pub async fn set_default_model(model: ModelRef, db: State<'_, Db>) -> AppResult<()> {
+    let model = clean_model(model)?;
+    repo::get_provider(&db, &model.provider_id).await?;
+    repo::set_default_model(&db, &model.provider_id, &model.model).await
+}
+
 /// Resolves a provider and its key for connecting.
 pub(super) async fn connection(
     db: &Db,

@@ -188,12 +188,16 @@ function isStreaming(id: string) {
   return entries.get(id)?.session.busy.value ?? false;
 }
 
-/** Resolves once the message is accepted; the reply streams in the background. */
+/**
+ * Resolves once the message is accepted (true) or refused with a notice
+ * (false); the reply streams in the background.
+ */
 async function send(id: string, text: string) {
-  if (!text.trim()) return;
+  if (!text.trim()) return false;
   const s = session(id);
   await s.load();
-  if (!s.submit(text)) {
+  const accepted = s.submit(text);
+  if (!accepted) {
     const reason = s.loadError.value
       ? s.loadError.value
       : s.locked.value
@@ -202,6 +206,7 @@ async function send(id: string, text: string) {
     notifyError("Could not send the message", reason);
   }
   disposeIfIdle(id);
+  return accepted;
 }
 
 export function useChatSessions() {

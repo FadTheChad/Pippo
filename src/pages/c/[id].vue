@@ -8,7 +8,7 @@ import { useTabs } from "../../composables/useTabs";
 
 const { closeChat } = useTabs();
 const { activeId, activeConversation, loaded, rename } = useConversations();
-const { items } = useConversationMenu();
+const { items, renameRequest } = useConversationMenu();
 
 const editing = ref(false);
 
@@ -33,6 +33,18 @@ watch(
 watch(activeId, () => {
   editing.value = false;
 });
+
+// After the reset above, so a request that switched chats still applies.
+watch(
+  [renameRequest, activeConversation],
+  ([request, conversation]) => {
+    if (request && request === conversation?.id) {
+      renameRequest.value = null;
+      editing.value = true;
+    }
+  },
+  { immediate: true },
+);
 
 async function commit(value: string) {
   editing.value = false;

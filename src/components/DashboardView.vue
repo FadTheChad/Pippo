@@ -5,26 +5,26 @@ import {
   useNow,
   useWindowSize,
 } from "@vueuse/core";
-import { computed, ref, useTemplateRef, watch } from "vue";
-import { useDefaultModel } from "../composables/useChatModel";
+import { computed, useTemplateRef } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
 import { useConversations } from "../composables/useConversations";
-import { useDrafts } from "../composables/useDrafts";
-import { useModels } from "../composables/useModels";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import { useTabs } from "../composables/useTabs";
 import { greeting } from "../lib/greeting";
-import { isUsable, modelLabel, resolveModel } from "../lib/models";
-import { notifyError } from "../lib/notify";
+import { useNewTabKinds } from "../lib/tabKinds";
 import DashboardChatList from "./dashboard/DashboardChatList.vue";
+import DashboardReplying from "./dashboard/DashboardReplying.vue";
 import { pickLists, rowBudget } from "./dashboard/dashboard";
+import ModelPicker from "./ModelPicker.vue";
 
-const DRAFT_KEY = "dashboard";
+const MAX_REPLYING = 3;
+// Heading, gap and two-line rows of the replying section, in pixels.
+const REPLYING_HEAD = 60;
+const REPLYING_ROW = 50;
 
-const { conversations, loaded, loadError, load, createConversation } =
-  useConversations();
-const { send } = useChatSessions();
+const { conversations, loaded, loadError, load } = useConversations();
+const { isStreaming } = useChatSessions();
 const { openChat } = useTabs();
 const {
   providers,
@@ -32,73 +32,47 @@ const {
   loadError: providersError,
   load: loadProviders,
 } = useProviders();
-const { defaultModel } = useDefaultModel();
-const { lists } = useModels();
 const { openProviderSettings } = useSettings();
-const drafts = useDrafts();
+const kinds = useNewTabKinds();
 
 // A minute is fine-grained enough for the greeting and relative times.
 const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 const headline = computed(() => greeting(now.value.getHours()));
+const today = computed(() =>
+  now.value.toLocaleDateString(undefined, {
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }),
+);
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
 const { width } = useElementSize(rootEl);
 const { height } = useWindowSize();
 const split = computed(() => width.value >= 640);
 
-const shown = computed(() =>
-  pickLists(conversations.value, {
-    rows: rowBudget(height.value),
+const streaming = computed(() =>
+  conversations.value.filter((c) => isStreaming(c.id)),
+);
+const replying = computed(() => streaming.value.slice(0, MAX_REPLYING));
+
+const shown = computed(() => {
+  const reserved = replying.value.length
+    ? REPLYING_HEAD + replying.value.length * REPLYING_ROW
+    : 0;
+  // Streaming chats are listed under "Replying now" instead.
+  const idle = conversations.value.filter((c) => !isStreaming(c.id));
+  return pickLists(idle, {
+    rows: rowBudget(height.value, reserved),
     split: split.value,
-  }),
-);
-const hasChats = computed(
-  () => shown.value.pinned.length > 0 || shown.value.recent.length > 0,
-);
-
-const model = computed(() =>
-  resolveModel(null, defaultModel.value, providers.value),
-);
-const canSend = computed(() => providersLoaded.value && isUsable(model.value));
-const provider = computed(() =>
-  providers.value.find((p) => p.id === model.value?.providerId),
-);
-
-const placeholder = computed(() => {
-  if (!providersLoaded.value) return "Start a chat…";
-  if (!providers.value.length) return "Connect a provider to start a chat";
-  if (!canSend.value) return "Choose a model in a chat to start here";
-  return "Start a chat…";
+  });
 });
-
-const input = ref(drafts.get(DRAFT_KEY));
-watch(input, (value) => drafts.set(DRAFT_KEY, value));
-
-const starting = ref(false);
-
-async function submit() {
-  const text = input.value.trim();
-  if (!text || !canSend.value || starting.value) return;
-  starting.value = true;
-  try {
-    const created = await createConversation();
-    if (!created) return;
-    input.value = "";
-    // Not awaited: the reply streams in the session while the tab opens.
-    send(created.id, text).catch((e) =>
-      notifyError("Could not send the message", e),
-    );
-    await openChat(created.id, { newTab: true });
-  } finally {
-    starting.value = false;
-  }
-}
-
-/** A model is only chosen inside a chat, so open a blank one for that. */
-async function openBlankChat() {
-  const created = await createConversation();
-  if (created) await openChat(created.id, { newTab: true });
-}
+const hasChats = computed(
+  () =>
+    shown.value.pinned.length > 0 ||
+    shown.value.recent.length > 0 ||
+    replying.value.length > 0,
+);
 
 function open(id: string, newTab: boolean) {
   void openChat(id, { newTab });
@@ -119,82 +93,56 @@ function open(id: string, newTab: boolean) {
         class="flex h-full min-h-0 flex-col overflow-hidden bg-default px-5 sm:px-8"
       >
         <div
-          class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col gap-8 pt-[min(14vh,7rem)]"
+          class="mx-auto flex min-h-0 w-full max-w-3xl flex-1 flex-col gap-10 pt-[min(12vh,6rem)]"
         >
-          <h1
-            class="px-1 text-4xl font-light tracking-tight text-balance text-highlighted sm:text-5xl"
+          <header
+            class="flex flex-wrap items-end justify-between gap-x-10 gap-y-4 px-2"
           >
-            {{ headline }}<span class="text-primary">.</span>
-          </h1>
-
-          <UChatPrompt
-            v-model="input"
-            :status="starting ? 'submitted' : 'ready'"
-            :disabled="!canSend"
-            variant="naked"
-            :rows="1"
-            :maxrows="6"
-            :placeholder="placeholder"
-            class="acrylic rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25"
-            :ui="{
-              body: 'items-center gap-2 px-1',
-              base: 'px-2 py-1.5 text-base/6',
-              footer: 'flex items-center justify-between gap-2 px-1 pt-1',
-            }"
-            @submit="submit"
-          >
-            <template #footer>
-              <USkeleton
-                v-if="!providersLoaded && !providersError"
-                class="h-4 w-28"
-              />
-              <UButton
-                v-else-if="providersError"
-                color="error"
-                variant="ghost"
-                size="xs"
-                icon="i-lucide-refresh-cw"
-                label="Could not load providers. Retry"
-                @click="loadProviders()"
-              />
-              <UButton
-                v-else-if="!providers.length"
-                color="warning"
-                variant="soft"
-                size="xs"
-                icon="i-lucide-plug-zap"
-                label="Connect a provider"
-                @click="openProviderSettings"
-              />
-              <UButton
-                v-else-if="!canSend"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                label="Open a chat to choose a model"
-                @click="openBlankChat"
-              />
-              <span
-                v-else-if="model"
-                class="flex min-w-0 items-baseline gap-1.5 px-2.5 text-xs"
-                title="Default model"
+            <div class="flex min-w-0 flex-col gap-2">
+              <p
+                class="text-xs font-medium tracking-wide text-dimmed uppercase"
               >
-                <span class="truncate text-muted">{{
-                  modelLabel(model, lists)
-                }}</span>
-                <span v-if="provider" class="shrink-0 truncate text-dimmed">
-                  {{ provider.name }}
-                </span>
-              </span>
-              <UChatPromptSubmit
-                :status="starting ? 'submitted' : 'ready'"
-                :disabled="!canSend || !input.trim()"
-                class="ml-auto rounded-xl"
-              />
-            </template>
-          </UChatPrompt>
+                <time :datetime="now.toISOString().slice(0, 10)">{{
+                  today
+                }}</time>
+              </p>
+              <h1
+                class="text-4xl font-light tracking-tight text-balance text-highlighted sm:text-5xl"
+              >
+                {{ headline }}<span class="text-primary">.</span>
+              </h1>
+            </div>
 
-          <div class="min-h-0 flex-1 overflow-hidden pb-4">
+            <nav aria-label="Start" class="-mx-2 flex flex-wrap gap-1 pb-1.5">
+              <button
+                v-for="k in kinds"
+                :key="k.kind"
+                type="button"
+                class="flex items-center gap-3 rounded-md px-2 py-1 text-sm font-medium text-default transition-colors hover:bg-elevated/60 hover:text-highlighted"
+                @click="k.open({ newTab: true })"
+              >
+                {{ k.label }}
+                <span v-if="k.kbds.length" class="flex gap-0.5">
+                  <UKbd
+                    v-for="key in k.kbds"
+                    :key="key"
+                    :value="key"
+                    variant="soft"
+                    size="sm"
+                  />
+                </span>
+              </button>
+            </nav>
+          </header>
+
+          <div class="flex min-h-0 flex-1 flex-col gap-8 overflow-hidden pb-4">
+            <DashboardReplying
+              v-if="replying.length"
+              :items="replying"
+              :more="streaming.length - replying.length"
+              @open="open"
+            />
+
             <div v-if="loadError" class="flex items-center gap-3 px-2">
               <p class="text-sm text-muted">Could not load your chats.</p>
               <UButton
@@ -220,7 +168,7 @@ function open(id: string, newTab: boolean) {
               No chats yet.
             </p>
             <div
-              v-else
+              v-else-if="shown.pinned.length || shown.recent.length"
               class="grid gap-x-8 gap-y-5"
               :class="
                 split && shown.pinned.length && shown.recent.length
@@ -246,19 +194,43 @@ function open(id: string, newTab: boolean) {
           </div>
         </div>
 
-        <div
-          v-if="providersLoaded && providers.length"
-          class="mx-auto flex w-full max-w-3xl justify-end pb-3"
+        <footer
+          class="mx-auto flex w-full max-w-3xl items-center justify-between gap-4 border-t border-muted py-2"
         >
+          <div class="flex min-w-0 items-center gap-1">
+            <USkeleton
+              v-if="!providersLoaded && !providersError"
+              class="mx-2 h-4 w-32"
+            />
+            <UButton
+              v-else-if="providersError"
+              color="error"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-refresh-cw"
+              label="Could not load providers. Retry"
+              @click="loadProviders()"
+            />
+            <template v-else>
+              <span
+                v-if="providers.length"
+                class="shrink-0 pl-2 text-xs text-dimmed"
+              >
+                New chats use
+              </span>
+              <ModelPicker />
+            </template>
+          </div>
           <UButton
+            v-if="providersLoaded && providers.length"
             color="neutral"
             variant="link"
             size="xs"
-            class="text-dimmed hover:text-muted"
+            class="shrink-0 text-dimmed hover:text-muted"
             :label="`${providers.length} ${providers.length === 1 ? 'connection' : 'connections'}`"
             @click="openProviderSettings"
           />
-        </div>
+        </footer>
       </div>
     </template>
   </UDashboardPanel>

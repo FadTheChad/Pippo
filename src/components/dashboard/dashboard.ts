@@ -10,6 +10,10 @@ interface Listable {
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
+/** Height taken by the window chrome, masthead, list heading and footer. */
+const CHROME = 400;
+const ROW = 34;
+
 function stamp(c: Listable) {
   return c.updatedAt ?? c.createdAt ?? 0;
 }
@@ -18,14 +22,15 @@ function byRecency<T extends Listable>(items: T[]) {
   return [...items].sort((a, b) => stamp(b) - stamp(a));
 }
 
-// Same rule as useConversations: an untouched "New chat" is not worth listing.
-function isUnused(c: Listable) {
-  return c.title === "New chat" && c.createdAt === c.updatedAt;
-}
-
-/** Rows that fit below the greeting and prompt without scrolling. */
-export function rowBudget(windowHeight: number): number {
-  return Math.min(10, Math.max(3, Math.floor((windowHeight - 470) / 34)));
+/**
+ * List rows that fit without scrolling; `reserved` is the height in pixels
+ * already taken by other sections (the replying list).
+ */
+export function rowBudget(windowHeight: number, reserved = 0): number {
+  return Math.min(
+    10,
+    Math.max(3, Math.floor((windowHeight - CHROME - reserved) / ROW)),
+  );
 }
 
 /**
@@ -38,7 +43,7 @@ export function pickLists<T extends Listable>(
   opts: { rows: number; split: boolean },
 ): { pinned: T[]; recent: T[] } {
   const pinned = byRecency(items.filter((c) => c.pinned));
-  const recent = byRecency(items.filter((c) => !c.pinned && !isUnused(c)));
+  const recent = byRecency(items.filter((c) => !c.pinned));
   const { rows, split } = opts;
   if (split || !pinned.length || !recent.length) {
     return { pinned: pinned.slice(0, rows), recent: recent.slice(0, rows) };
@@ -52,6 +57,21 @@ export function pickLists<T extends Listable>(
     pinned: pinned.slice(0, pinnedRows),
     recent: recent.slice(0, shared - pinnedRows),
   };
+}
+
+/**
+ * The newest words of a streaming reply on one line: markdown markers and
+ * line breaks flattened, cut to `max` characters at a word boundary.
+ */
+export function replyTail(text: string, max = 90): string {
+  const flat = text
+    .replace(/[`*_#>|~]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(-max);
+  const space = cut.indexOf(" ");
+  return space >= 0 && space < 16 ? cut.slice(space + 1) : cut;
 }
 
 /** Compact relative time: "now", "5m", "3h", "Yesterday", "Mon", "12 Mar". */

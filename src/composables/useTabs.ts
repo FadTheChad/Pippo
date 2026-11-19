@@ -1,22 +1,28 @@
-import { computed, effectScope, shallowRef, watch } from "vue";
+import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import * as T from "../lib/tabs";
 import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
 import { useSettings } from "./useSettings";
 
-export type { ChatTab, Tab } from "../lib/tabs";
+export type { ChatTab, DraftTab, Tab } from "../lib/tabs";
 
 const SAVED_KEY = "pippo:tabs";
 
 const state = shallowRef<T.TabState>(T.initialState());
 const tabs = computed(() => state.value.tabs);
 const activeTabId = computed(() => state.value.activeTabId);
-const activeTab = computed(() =>
-  tabs.value.find((t) => t.id === activeTabId.value),
-);
+const activeTab = computed(() => T.activeOf(state.value));
+// Bumped to ask the visible chat prompt for focus.
+const promptFocus = ref(0);
 
 let count = 0;
-const newId = () => `tab-${++count}`;
+// Draft ids live in the URL, which can outlive this counter (a reload).
+function newId() {
+  let id: string;
+  do id = `tab-${++count}`;
+  while (state.value.tabs.some((t) => t.id === id));
+  return id;
+}
 // Saving waits for the first restore, so startup never overwrites saved tabs.
 let restored = false;
 let started = false;
@@ -75,6 +81,21 @@ async function openChat(
   await navigate(`/c/${conversationId}`, opts.replace);
 }
 
+/** Opens a chat draft (see `T.openDraft`) and focuses its prompt. */
+async function openDraft(opts: { newTab?: boolean } = {}) {
+  state.value = T.openDraft(state.value, newId, opts);
+  if (activeTab.value) await navigate(T.tabPath(activeTab.value));
+  promptFocus.value++;
+}
+
+/** Turns the draft tab into its new chat, without a history entry. */
+async function promoteDraft(tabId: string, conversationId: string) {
+  state.value = T.promoteDraft(state.value, tabId, conversationId);
+  if (activeTabId.value === tabId) {
+    await navigate(`/c/${conversationId}`, true);
+  }
+}
+
 async function openDashboard() {
   await navigate("/");
 }
@@ -84,13 +105,25 @@ async function activate(tabId: string) {
   if (tab) await navigate(T.tabPath(tab));
 }
 
-async function closeTab(tabId: string) {
-  const wasActive = activeTabId.value === tabId;
-  state.value = T.closeTab(state.value, tabId);
-  // Replace, so Back does not land on the closed chat and reopen it.
-  if (wasActive && activeTab.value) {
+// Replace, so Back does not land on a closed tab and reopen it.
+async function apply(next: T.TabState) {
+  const before = activeTabId.value;
+  state.value = next;
+  if (activeTabId.value !== before && activeTab.value) {
     await navigate(T.tabPath(activeTab.value), true);
   }
+}
+
+async function closeTab(tabId: string) {
+  await apply(T.closeTab(state.value, tabId));
+}
+
+async function closeOthers(tabId: string) {
+  await apply(T.closeOthers(state.value, tabId));
+}
+
+async function closeToRight(tabId: string) {
+  await apply(T.closeToRight(state.value, tabId));
 }
 
 async function closeChat(conversationId: string) {
@@ -128,8 +161,13 @@ async function restore(exists: (conversationId: string) => boolean) {
   }
   let next = T.restore(saved, exists, newId);
   const target = routeTarget();
-  if (target.kind === "chat") {
-    next = T.applyTarget(T.addChat(next, target.id, newId), target, newId);
+  if (target.kind === "chat") next = T.addChat(next, target.id, newId);
+  if (target.kind !== "dashboard") {
+    next = T.applyTarget(
+      { ...next, activeTabId: T.DASHBOARD_ID },
+      target,
+      newId,
+    );
   }
   state.value = next;
   const active = activeTab.value;
@@ -142,9 +180,14 @@ export function useTabs() {
     tabs,
     activeTabId,
     activeTab,
+    promptFocus,
     openChat,
+    openDraft,
+    promoteDraft,
     openDashboard,
     closeTab,
+    closeOthers,
+    closeToRight,
     closeChat,
     activate,
     move,

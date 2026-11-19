@@ -17,13 +17,16 @@ async function loadDefault() {
 }
 
 /** Mirrors what the backend stores whenever a model is used or picked. */
-function remember(conversationId: string, model: ModelRef) {
+function remember(conversationId: string | null, model: ModelRef) {
   defaultModel.value = model;
-  useConversations().setModel(conversationId, model);
+  if (conversationId) useConversations().setModel(conversationId, model);
 }
 
-async function pick(conversationId: string, model: ModelRef) {
-  const r = await commands.setConversationModel(conversationId, model);
+/** Sets the chat's model, or the default for new chats without an id. */
+async function pick(conversationId: string | null, model: ModelRef) {
+  const r = conversationId
+    ? await commands.setConversationModel(conversationId, model)
+    : await commands.setDefaultModel(model);
   if (r.status === "error") {
     notifyError("Could not change the model", r.error);
     return false;
@@ -32,13 +35,19 @@ async function pick(conversationId: string, model: ModelRef) {
   return true;
 }
 
-export function useChatModel(conversationId: MaybeRefOrGetter<string>) {
+/** The model of a chat, or the default model when there is no chat yet. */
+export function useChatModel(
+  conversationId: MaybeRefOrGetter<string | null | undefined>,
+) {
   const { conversations } = useConversations();
   const { providers } = useProviders();
+  const id = () => toValue(conversationId) ?? null;
 
   const model = computed(() => {
-    const id = toValue(conversationId);
-    const conversation = conversations.value.find((c) => c.id === id);
+    const current = id();
+    const conversation = current
+      ? conversations.value.find((c) => c.id === current)
+      : undefined;
     return resolveModel(
       conversation?.model,
       defaultModel.value,
@@ -49,8 +58,8 @@ export function useChatModel(conversationId: MaybeRefOrGetter<string>) {
   return {
     model,
     usable: computed(() => isUsable(model.value)),
-    pick: (m: ModelRef) => pick(toValue(conversationId), m),
-    remember: (m: ModelRef) => remember(toValue(conversationId), m),
+    pick: (m: ModelRef) => pick(id(), m),
+    remember: (m: ModelRef) => remember(id(), m),
   };
 }
 

@@ -7,7 +7,8 @@ import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import { buildPickerGroups, modelLabel } from "../lib/models";
 
-const props = defineProps<{ conversationId: string }>();
+// Without a chat, the picker shows and sets the default for new chats.
+const props = defineProps<{ conversationId?: string }>();
 
 const { providers, loaded } = useProviders();
 const { lists, listModels } = useModels();
@@ -78,7 +79,7 @@ const groups = computed(() =>
       variant="ghost"
       size="xs"
       trailing-icon="i-lucide-chevrons-up-down"
-      :aria-label="`Model: ${label}${provider ? ` (${provider.name})` : ''}. Change model`"
+      :aria-label="`${conversationId ? 'Model' : 'Default model'}: ${label}${provider ? ` (${provider.name})` : ''}. Change model`"
       class="max-w-64 min-w-0"
       :ui="{ trailingIcon: 'size-3.5 text-dimmed' }"
     >

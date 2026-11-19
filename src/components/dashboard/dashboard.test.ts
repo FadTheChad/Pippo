@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { pickLists, relativeTime, rowBudget, wantsNewTab } from "./dashboard";
+import {
+  pickLists,
+  relativeTime,
+  replyTail,
+  rowBudget,
+  wantsNewTab,
+} from "./dashboard";
 
 const now = new Date(2025, 2, 10, 15, 30);
 const at = (d: number, h = 12, min = 0) =>
@@ -22,11 +28,10 @@ describe("pickLists", () => {
     chat("r2", false, at(10)),
     chat("r3", false, at(8)),
     chat("r4", false, at(7)),
-    { ...chat("New chat", false, at(10, 14)), createdAt: at(10, 14) },
   ];
   const ids = (l: { id: string }[]) => l.map((c) => c.id);
 
-  it("sorts by recency and drops untouched new chats", () => {
+  it("sorts by recency", () => {
     const { pinned, recent } = pickLists(items, { rows: 10, split: true });
     expect(ids(pinned)).toEqual(["p2", "p3", "p1"]);
     expect(ids(recent)).toEqual(["r2", "r1", "r3", "r4"]);
@@ -65,8 +70,28 @@ describe("pickLists", () => {
 describe("rowBudget", () => {
   it("clamps to a sensible range", () => {
     expect(rowBudget(400)).toBe(3);
-    expect(rowBudget(800)).toBe(9);
+    expect(rowBudget(700)).toBe(8);
     expect(rowBudget(2000)).toBe(10);
+  });
+
+  it("gives up the height other sections reserve", () => {
+    expect(rowBudget(700, 136)).toBe(4);
+    expect(rowBudget(700, 1000)).toBe(3);
+  });
+});
+
+describe("replyTail", () => {
+  it("flattens markdown and line breaks", () => {
+    expect(replyTail("## Plan\n\n- **one**\n- `two`")).toBe("Plan - one - two");
+  });
+
+  it("keeps the newest words, cut at a word boundary", () => {
+    const text = `${"older words ".repeat(20)}and the newest ones`;
+    const tail = replyTail(text, 30);
+    expect(tail.endsWith("and the newest ones")).toBe(true);
+    expect(tail.length).toBeLessThanOrEqual(30);
+    expect(tail.startsWith(" ")).toBe(false);
+    expect(text).toContain(tail);
   });
 });
 

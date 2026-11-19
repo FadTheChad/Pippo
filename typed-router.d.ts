@@ -45,6 +45,13 @@ declare module 'vue-router/auto-routes' {
       { id: ParamValue<false> },
       | never
     >,
+    '/new/[draftId]': RouteRecordInfo<
+      '/new/[draftId]',
+      '/new/:draftId',
+      { draftId: ParamValue<true> },
+      { draftId: ParamValue<false> },
+      | never
+    >,
   }
 
   /**
@@ -73,6 +80,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'id'
+    }
+    'src/pages/new/[draftId].vue': {
+      routes:
+        | '/new/[draftId]'
+      views:
+        | never
+      pathParamNames:
+        | 'draftId'
     }
   }
 

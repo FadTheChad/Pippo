@@ -1,27 +1,88 @@
 <script setup lang="ts">
+import type { ContextMenuItem } from "@nuxt/ui";
 import { useEventListener, useResizeObserver, useScroll } from "@vueuse/core";
 import { computed, nextTick, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
+import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
 import { useTabs } from "../composables/useTabs";
-import type { Tab } from "../lib/tabs";
+import { useNewTabKinds } from "../lib/tabKinds";
+import { DASHBOARD_ID, type Tab } from "../lib/tabs";
 import AppLogo from "./AppLogo.vue";
 
-const { tabs, activeTabId, activate, closeTab, move } = useTabs();
-const { conversations, create } = useConversations();
+const {
+  tabs,
+  activeTabId,
+  activate,
+  closeTab,
+  closeOthers,
+  closeToRight,
+  move,
+} = useTabs();
+const { conversations } = useConversations();
+const { items: chatItems, renameRequest } = useConversationMenu();
 const { isStreaming } = useChatSessions();
+const kinds = useNewTabKinds();
 
-const titles = computed(
-  () => new Map(conversations.value.map((c) => [c.id, c.title || "Untitled"])),
-);
-const chatTabs = computed(() =>
-  tabs.value.flatMap((t) => (t.kind === "chat" ? [t] : [])),
-);
+const byId = computed(() => new Map(conversations.value.map((c) => [c.id, c])));
+const pageTabs = computed(() => tabs.value.slice(1));
 
 function title(tab: Tab) {
-  return tab.kind === "chat"
-    ? (titles.value.get(tab.conversationId) ?? "New chat")
-    : "Dashboard";
+  if (tab.kind === "dashboard") return "Dashboard";
+  if (tab.kind === "draft") return "New chat";
+  return byId.value.get(tab.conversationId)?.title || "Untitled";
+}
+
+// Rename opens the page's inline editor, which must keep the focus the
+// closing menu would hand back to the tab.
+let keepFocus = false;
+function onCloseAutoFocus(e: Event) {
+  if (keepFocus) e.preventDefault();
+  keepFocus = false;
+}
+
+function menu(tab: Tab, i: number): ContextMenuItem[][] {
+  if (tab.kind === "dashboard") {
+    return [
+      [
+        {
+          label: "Close all chat tabs",
+          icon: "i-lucide-x",
+          onSelect: () => closeOthers(DASHBOARD_ID),
+        },
+      ],
+    ];
+  }
+  const close: ContextMenuItem[] = [
+    {
+      label: "Close tab",
+      icon: "i-lucide-x",
+      kbds: ["meta", "w"],
+      onSelect: () => closeTab(tab.id),
+    },
+    {
+      label: "Close other tabs",
+      icon: "i-lucide-copy-x",
+      disabled: tabs.value.length < 3,
+      onSelect: () => closeOthers(tab.id),
+    },
+    {
+      label: "Close tabs to the right",
+      icon: "i-lucide-arrow-right-to-line",
+      disabled: i === tabs.value.length - 1,
+      onSelect: () => closeToRight(tab.id),
+    },
+  ];
+  const c = tab.kind === "chat" && byId.value.get(tab.conversationId);
+  if (!c) return [close];
+  return [
+    close,
+    ...chatItems(c, async () => {
+      keepFocus = true;
+      await activate(tab.id);
+      renameRequest.value = c.id;
+    }),
+  ];
 }
 
 const els = new Map<string, HTMLElement>();
@@ -79,7 +140,7 @@ function onKeydown(e: KeyboardEvent, i: number) {
   else if (e.key === "Home") focusAt(0);
   else if (e.key === "End") focusAt(tabs.value.length - 1);
   else if (e.key === "Enter" || e.key === " ") void activate(tab.id);
-  else if (e.key === "Delete" && tab.kind === "chat") {
+  else if (e.key === "Delete" && tab.kind !== "dashboard") {
     void closeTab(tab.id);
     // closeTab updates the list synchronously; focus what took its place.
     focusAt(Math.min(i, tabs.value.length - 1));
@@ -100,7 +161,7 @@ let drag: { id: string; x: number } | null = null;
 function onPointerDown(e: PointerEvent, tab: Tab) {
   if (e.button !== 0) return;
   void activate(tab.id);
-  if (tab.kind === "chat") drag = { id: tab.id, x: e.clientX };
+  if (tab.kind !== "dashboard") drag = { id: tab.id, x: e.clientX };
 }
 
 // Window listeners rather than pointer capture: reordering moves the
@@ -131,7 +192,7 @@ useEventListener(window, "pointercancel", endDrag);
 useEventListener(window, "blur", endDrag);
 
 function onAuxClick(e: MouseEvent, tab: Tab) {
-  if (e.button === 1 && tab.kind === "chat") void closeTab(tab.id);
+  if (e.button === 1 && tab.kind !== "dashboard") void closeTab(tab.id);
 }
 </script>
 
@@ -144,22 +205,28 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
       class="flex h-full min-w-0 items-center"
       @focusout="onFocusOut"
     >
-      <UTooltip text="Dashboard" :content="{ side: 'bottom' }">
-        <div
-          :ref="(el) => setEl(tabs[0].id, el)"
-          role="tab"
-          aria-label="Dashboard"
-          :aria-selected="activeTabId === tabs[0].id"
-          :tabindex="tabIndex(tabs[0])"
-          class="tab flex size-7 shrink-0 items-center justify-center"
-          @pointerdown="onPointerDown($event, tabs[0])"
-          @click="activate(tabs[0].id)"
-          @focus="focusId = tabs[0].id"
-          @keydown="onKeydown($event, 0)"
-        >
-          <AppLogo size="sm" />
-        </div>
-      </UTooltip>
+      <UContextMenu
+        :items="menu(tabs[0], 0)"
+        :disabled="tabs.length < 2"
+        :content="{ onCloseAutoFocus }"
+      >
+        <UTooltip text="Dashboard" :content="{ side: 'bottom' }">
+          <div
+            :ref="(el) => setEl(tabs[0].id, el)"
+            role="tab"
+            aria-label="Dashboard"
+            :aria-selected="activeTabId === tabs[0].id"
+            :tabindex="tabIndex(tabs[0])"
+            class="tab flex size-7 shrink-0 items-center justify-center"
+            @pointerdown="onPointerDown($event, tabs[0])"
+            @click="activate(tabs[0].id)"
+            @focus="focusId = tabs[0].id"
+            @keydown="onKeydown($event, 0)"
+          >
+            <AppLogo size="sm" />
+          </div>
+        </UTooltip>
+      </UContextMenu>
 
       <div
         ref="scroller"
@@ -168,45 +235,50 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
         :style="fade"
         @wheel.passive="onWheel"
       >
-        <div
-          v-for="(tab, i) in chatTabs"
+        <UContextMenu
+          v-for="(tab, i) in pageTabs"
           :key="tab.id"
-          :ref="(el) => setEl(tab.id, el)"
-          role="tab"
-          :aria-selected="activeTabId === tab.id"
-          :tabindex="tabIndex(tab)"
-          :title="title(tab)"
-          class="tab group flex h-7 w-44 min-w-20 shrink items-center gap-1.5 pr-1 pl-2.5 text-xs"
-          :class="{ dragging: dragging === tab.id }"
-          @pointerdown="onPointerDown($event, tab)"
-          @click="activate(tab.id)"
-          @auxclick="onAuxClick($event, tab)"
-          @mousedown.middle.prevent
-          @focus="focusId = tab.id"
-          @keydown="onKeydown($event, i + 1)"
+          :items="menu(tab, i + 1)"
+          :content="{ onCloseAutoFocus }"
         >
-          <span
-            v-if="isStreaming(tab.conversationId)"
-            class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
-            role="status"
-            aria-label="Replying"
-          />
-          <span class="min-w-0 flex-1 truncate">{{ title(tab) }}</span>
-          <button
-            type="button"
-            tabindex="-1"
-            aria-label="Close tab"
-            class="close flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-accented hover:text-highlighted"
-            @pointerdown.stop
-            @click.stop="closeTab(tab.id)"
+          <div
+            :ref="(el) => setEl(tab.id, el)"
+            role="tab"
+            :aria-selected="activeTabId === tab.id"
+            :tabindex="tabIndex(tab)"
+            :title="title(tab)"
+            class="tab group flex h-7 w-44 min-w-20 shrink items-center gap-1.5 pr-1 pl-2.5 text-xs"
+            :class="{ dragging: dragging === tab.id }"
+            @pointerdown="onPointerDown($event, tab)"
+            @click="activate(tab.id)"
+            @auxclick="onAuxClick($event, tab)"
+            @mousedown.middle.prevent
+            @focus="focusId = tab.id"
+            @keydown="onKeydown($event, i + 1)"
           >
-            <UIcon name="i-lucide-x" class="size-3.5" />
-          </button>
-        </div>
+            <span
+              v-if="tab.kind === 'chat' && isStreaming(tab.conversationId)"
+              class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
+              role="status"
+              aria-label="Replying"
+            />
+            <span class="min-w-0 flex-1 truncate">{{ title(tab) }}</span>
+            <button
+              type="button"
+              tabindex="-1"
+              aria-label="Close tab"
+              class="close flex size-5 shrink-0 items-center justify-center rounded-sm text-muted hover:bg-accented hover:text-highlighted"
+              @pointerdown.stop
+              @click.stop="closeTab(tab.id)"
+            >
+              <UIcon name="i-lucide-x" class="size-3.5" />
+            </button>
+          </div>
+        </UContextMenu>
       </div>
     </div>
 
-    <UTooltip text="New tab" :kbds="['meta', 'T']">
+    <UTooltip v-if="kinds[0]" text="New tab" :kbds="kinds[0].kbds">
       <UButton
         color="neutral"
         variant="ghost"
@@ -215,7 +287,7 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
         aria-label="New tab"
         square
         class="shrink-0 text-muted"
-        @click="create({ newTab: true })"
+        @click="kinds[0].open()"
       />
     </UTooltip>
   </div>

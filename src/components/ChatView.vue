@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { useElementSize, useFocusWithin } from "@vueuse/core";
+import {
+  useElementSize,
+  useFocusWithin,
+  usePreferredReducedMotion,
+} from "@vueuse/core";
 import type { UIMessage } from "ai";
 import {
   computed,
@@ -8,13 +12,19 @@ import {
   onMounted,
   onScopeDispose,
   ref,
+  shallowRef,
   useTemplateRef,
   watch,
 } from "vue";
 import { useChatModel } from "../composables/useChatModel";
-import { useChatSessions } from "../composables/useChatSessions";
+import {
+  type ChatSession,
+  useChatSessions,
+} from "../composables/useChatSessions";
+import { useConversations } from "../composables/useConversations";
 import { useDrafts } from "../composables/useDrafts";
 import { useSettings } from "../composables/useSettings";
+import { useTabs } from "../composables/useTabs";
 import { lastWithRole, textOf } from "../lib/messages";
 import { notifyError } from "../lib/notify";
 import { ChatError, errorText } from "../transport";
@@ -22,37 +32,50 @@ import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
 import ModelPicker from "./ModelPicker.vue";
 
-const props = defineProps<{ conversationId: string }>();
+// A draft (`draftId`, no `conversationId`) has no chat until its first send.
+const props = defineProps<{ conversationId?: string; draftId?: string }>();
 
-const id = props.conversationId;
+const id = ref(props.conversationId ?? null);
+const draftKey = props.conversationId ?? `new:${props.draftId}`;
 const { openProviderSettings: openSettings } = useSettings();
 const { usable: hasModel } = useChatModel(id);
+const { createConversation, remove } = useConversations();
+const { promptFocus, promoteDraft } = useTabs();
 const drafts = useDrafts();
+const reducedMotion = usePreferredReducedMotion();
 
 // Retained, never stopped here: replies keep streaming after the view goes.
 const sessions = useChatSessions();
-sessions.retain(id);
-const chat = sessions.session(id);
-const {
-  messages,
-  status,
-  error,
-  stop,
-  clearError,
-  loaded,
-  loadError,
-  busy,
-  locked,
-  rewinding,
-  regenerate,
-} = chat;
+const chat = shallowRef<ChatSession | null>(null);
+function attach(conversationId: string) {
+  sessions.retain(conversationId);
+  chat.value = sessions.session(conversationId);
+}
+if (id.value) attach(id.value);
 
-const input = ref(drafts.get(id));
-watch(input, (value) => drafts.set(id, value));
+const starting = ref(false);
+const messages = computed(() => chat.value?.messages.value ?? []);
+const status = computed(
+  () => chat.value?.status.value ?? (starting.value ? "submitted" : "ready"),
+);
+const error = computed(() => chat.value?.error.value);
+const loaded = computed(() => chat.value?.loaded.value ?? true);
+const loadError = computed(() => chat.value?.loadError.value ?? "");
+const busy = computed(() => chat.value?.busy.value ?? false);
+const locked = computed(() => chat.value?.locked.value ?? starting.value);
+const rewinding = computed(() => chat.value?.rewinding.value ?? false);
+const stop = () => chat.value?.stop();
+const clearError = () => chat.value?.clearError();
+const regenerate = () => chat.value?.regenerate();
+const load = () => chat.value?.load();
+
+const input = ref(drafts.get(draftKey));
+watch(input, (value) => drafts.set(draftKey, value));
 
 const hasStarted = ref(false);
-const ready = ref(false);
-const animate = ref(false);
+// An open chat with messages has no centred layout to settle first.
+const ready = ref(loaded.value && messages.value.length > 0);
+const animate = ref(ready.value);
 const copiedId = ref<string | null>(null);
 const editingId = ref<string | null>(null);
 const editText = ref("");
@@ -107,7 +130,7 @@ const errorMessage = computed(() =>
 );
 
 onMounted(async () => {
-  await chat.load();
+  await load();
   await nextTick();
   requestAnimationFrame(() => {
     ready.value = true;
@@ -129,10 +152,54 @@ function prefill(text: string) {
   nextTick(() => focusPrompt(true));
 }
 
+watch(promptFocus, () => focusPrompt(true));
+
 function onSubmit() {
-  if (!chat.submit(input.value)) return;
+  if (!chat.value) {
+    void startChat();
+    return;
+  }
+  if (!chat.value.submit(input.value)) return;
   input.value = "";
   hasStarted.value = true;
+}
+
+/**
+ * A draft's first send creates the chat. This view shows it right away;
+ * the tab becomes the chat once the layout has settled, so the page swap
+ * that follows changes nothing on screen.
+ */
+async function startChat() {
+  const text = input.value.trim();
+  const tabId = props.draftId;
+  if (!text || !tabId || starting.value || !hasModel.value) return;
+  starting.value = true;
+  try {
+    const created = await createConversation();
+    if (!created) return;
+    // Held from here on, as `attach` would; released on unmount.
+    sessions.retain(created.id);
+    if (!(await sessions.send(created.id, text))) {
+      sessions.release(created.id);
+      await remove(created.id);
+      return;
+    }
+    input.value = "";
+    drafts.set(draftKey, "");
+    if (disposed) sessions.release(created.id);
+    else {
+      id.value = created.id;
+      chat.value = sessions.session(created.id);
+      hasStarted.value = true;
+    }
+    // Not cleared on unmount: the tab must become the chat regardless.
+    setTimeout(
+      () => void promoteDraft(tabId, created.id),
+      reducedMotion.value === "reduce" ? 0 : 450,
+    );
+  } finally {
+    starting.value = false;
+  }
 }
 
 function startEdit(message: UIMessage) {
@@ -152,7 +219,7 @@ async function saveEdit(message: UIMessage) {
   const text = editText.value.trim();
   if (!text) return;
   cancelEdit();
-  await chat.resend(message, text);
+  await chat.value?.resend(message, text);
 }
 
 function onEditKeydown(event: KeyboardEvent, message: UIMessage) {
@@ -181,12 +248,14 @@ async function copy(message: UIMessage) {
   }, 1500);
 }
 
+let disposed = false;
 onScopeDispose(() => {
+  disposed = true;
   clearTimeout(copyTimer);
-  sessions.release(id);
+  if (id.value) sessions.release(id.value);
 });
 
-onBeforeUnmount(() => drafts.set(id, input.value));
+onBeforeUnmount(() => drafts.set(draftKey, input.value));
 </script>
 
 <template>
@@ -206,7 +275,7 @@ onBeforeUnmount(() => drafts.set(id, input.value));
           color="error"
           variant="subtle"
           icon="i-lucide-circle-alert"
-          :actions="[{ label: 'Try again', onClick: chat.load }]"
+          :actions="[{ label: 'Try again', onClick: load }]"
         />
         <div v-else-if="!loaded" class="flex flex-col gap-4" role="status">
           <span class="sr-only">Loading conversation…</span>
@@ -388,7 +457,7 @@ onBeforeUnmount(() => drafts.set(id, input.value));
           @submit="onSubmit"
         >
           <template #footer>
-            <ModelPicker :conversation-id="id" />
+            <ModelPicker :conversation-id="id ?? undefined" />
             <UChatPromptSubmit
               :status="status"
               :disabled="!loaded || rewinding || !input.trim() || !hasModel"

@@ -33,6 +33,8 @@ export const commands = {
 	listModels: (providerId: string, refresh: boolean) => typedError<ModelInfo_Serialize[], AppError>(__TAURI_INVOKE("list_models", { providerId, refresh })),
 	getDefaultModel: () => typedError<ModelRef | null, AppError>(__TAURI_INVOKE("get_default_model")),
 	setConversationModel: (conversationId: string, model: ModelRef) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_model", { conversationId, model })),
+	/**  Sets the model new chats start with (drafts and the dashboard have no conversation yet). */
+	setDefaultModel: (model: ModelRef) => typedError<null, AppError>(__TAURI_INVOKE("set_default_model", { model })),
 };
 
 /* Types */

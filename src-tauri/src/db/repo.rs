@@ -234,22 +234,60 @@ pub async fn set_conversation_model(
         .model(Some(model.to_owned()))
         .exec(&mut tx)
         .await?;
+    put_default_model(&mut tx, provider_id, model).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Sets the model new chats start with, without touching any conversation.
+pub async fn set_default_model(db: &Db, provider_id: &str, model: &str) -> AppResult<()> {
+    let mut db = db.clone();
+    let mut tx = db.transaction().await?;
+    put_default_model(&mut tx, provider_id, model).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn put_default_model(
+    exec: &mut dyn toasty::Executor,
+    provider_id: &str,
+    model: &str,
+) -> AppResult<()> {
     for (key, value) in [
         (DEFAULT_PROVIDER_KEY, provider_id),
         (DEFAULT_MODEL_KEY, model),
     ] {
-        AppSetting::filter_by_key(key)
-            .delete()
-            .exec(&mut tx)
-            .await?;
+        AppSetting::filter_by_key(key).delete().exec(exec).await?;
         AppSetting::create()
             .key(key)
             .value(value)
-            .exec(&mut tx)
+            .exec(exec)
             .await?;
     }
-    tx.commit().await?;
     Ok(())
+}
+
+/// Deletes untouched chats that never got a message. New chats are now drafts
+/// until their first message, so these are leftovers from older versions.
+pub async fn prune_empty_conversations(db: &Db) -> AppResult<usize> {
+    let mut conn = db.clone();
+    let fields = Conversation::fields();
+    let candidates = Conversation::filter(fields.title().eq(DEFAULT_TITLE))
+        .exec(&mut conn)
+        .await?;
+    let mut pruned = 0;
+    for conv in candidates.iter().filter(|c| c.created_at == c.updated_at) {
+        let has_messages = StoredMessage::filter_by_conversation_id(&conv.id)
+            .first()
+            .exec(&mut conn)
+            .await?
+            .is_some();
+        if !has_messages {
+            delete_conversation(db, &conv.id).await?;
+            pruned += 1;
+        }
+    }
+    Ok(pruned)
 }
 
 async fn setting(exec: &mut dyn toasty::Executor, key: &str) -> AppResult<Option<String>> {
@@ -399,6 +437,28 @@ mod tests {
         assert!(delete_messages_from(&db, "c1", "m2").await.is_err());
 
         assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
+    }
+
+    #[tokio::test]
+    async fn prunes_only_untouched_empty_chats() {
+        let db = test_db().await;
+        let empty = create_conversation(&db).await.unwrap();
+        let used = create_conversation(&db).await.unwrap();
+        insert_message(&db, "m1", &used.id, 1).await;
+        insert_conversation(&db, "titled").await;
+
+        assert_eq!(prune_empty_conversations(&db).await.unwrap(), 1);
+        let mut ids: Vec<_> = all_conversations(&db)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        ids.sort();
+        let mut expected = vec![used.id, "titled".to_string()];
+        expected.sort();
+        assert_eq!(ids, expected);
+        assert!(get_conversation(&db, &empty.id).await.is_err());
     }
 
     #[tokio::test]

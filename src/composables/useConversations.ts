@@ -33,10 +33,6 @@ const activeConversation = computed(
   () => conversations.value.find((c) => c.id === activeId.value) ?? null,
 );
 
-function isUnused(c: ConversationDto) {
-  return c.title === "New chat" && c.createdAt === c.updatedAt;
-}
-
 function sortList() {
   conversations.value = [...conversations.value].sort(
     (a, b) =>
@@ -87,32 +83,17 @@ function patch(id: string, p: Partial<ConversationDto>) {
   if (searchResults.value) searchResults.value = searchResults.value.map(apply);
 }
 
-let creating: Promise<ConversationDto | null> | null = null;
-
-/** Opens an unused chat (reused when one exists), browser-style via tabs. */
-async function create(opts: OpenOptions = {}) {
-  const active = activeConversation.value;
-  const reusable =
-    active && isUnused(active) ? active : conversations.value.find(isUnused);
-  if (reusable) {
-    await go(reusable.id, opts);
-    return reusable;
-  }
-  // Concurrent callers (shortcuts, buttons) share one chat.
-  creating ??= insertConversation().finally(() => {
-    creating = null;
-  });
-  const created = await creating;
-  if (created) await go(created.id, opts);
-  return created;
+/**
+ * Opens a draft chat; no row exists until its first message.
+ * `newTab: false` replaces the current chat tab (see `openDraft` in tabs).
+ */
+function create(opts: { newTab?: boolean } = {}) {
+  useShell().sidebarOpen.value = false;
+  return useTabs().openDraft(opts);
 }
 
-/** Inserts a fresh chat without navigating (the dashboard prompt). */
-function createConversation() {
-  return insertConversation();
-}
-
-async function insertConversation() {
+/** Inserts a fresh chat without navigating (a draft's first message). */
+async function createConversation() {
   const r = await commands.createConversation();
   if (r.status === "error") {
     notifyError("Could not create chat", r.error);

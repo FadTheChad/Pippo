@@ -28,6 +28,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::providers::list_models,
         commands::providers::get_default_model,
         commands::providers::set_conversation_model,
+        commands::providers::set_default_model,
     ])
 }
 
@@ -74,6 +75,10 @@ pub fn run() {
                 // keys stay in the database and move on a later launch.
                 if let Err(e) = db::move_legacy_keys(&db, &secrets).await {
                     eprintln!("legacy API keys stay in the database for now: {e}");
+                }
+                // Cleanup only; a failure must not block startup.
+                if let Err(e) = db::repo::prune_empty_conversations(&db).await {
+                    eprintln!("could not prune empty chats: {e}");
                 }
                 Ok::<_, error::AppError>(db)
             })?;

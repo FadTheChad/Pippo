@@ -6,6 +6,8 @@ import { useTabs } from "./useTabs";
 
 const deleteTarget = ref<ConversationDto | null>(null);
 const deleteOpen = ref(false);
+// A chat whose page should open its inline rename (asked from a tab).
+const renameRequest = ref<string | null>(null);
 
 export function useConversationMenu() {
   const { togglePin, exportMarkdown, remove, select } = useConversations();
@@ -62,5 +64,12 @@ export function useConversationMenu() {
     ] satisfies DropdownMenuItem[][];
   }
 
-  return { items, askDelete, confirmDelete, deleteTarget, deleteOpen };
+  return {
+    items,
+    askDelete,
+    confirmDelete,
+    deleteTarget,
+    deleteOpen,
+    renameRequest,
+  };
 }

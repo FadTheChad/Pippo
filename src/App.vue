@@ -13,11 +13,13 @@ import { useConversations } from "./composables/useConversations";
 import { useProviders } from "./composables/useProviders";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
+import { useTabs } from "./composables/useTabs";
 import { useWindowState } from "./composables/useWindowState";
 import { installNotifier } from "./lib/notify";
 
 installNotifier(useToast());
 const { conversations, load, create, select } = useConversations();
+const { activeTab, closeTab, cycle, jump } = useTabs();
 useAppearance();
 const { openSettings } = useSettings();
 const { load: loadProviders } = useProviders();
@@ -51,6 +53,22 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
         onSelect: () => create(),
       },
       {
+        label: "New tab",
+        icon: "i-lucide-square-plus",
+        kbds: ["meta", "t"],
+        onSelect: () => create({ newTab: true }),
+      },
+      ...(activeTab.value?.kind === "chat"
+        ? [
+            {
+              label: "Close tab",
+              icon: "i-lucide-x",
+              kbds: ["meta", "w"],
+              onSelect: () => closeActive(),
+            },
+          ]
+        : []),
+      {
         label: "Settings",
         icon: "i-lucide-settings",
         kbds: ["meta", ","],
@@ -66,8 +84,25 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
   },
 ]);
 
+function closeActive() {
+  if (activeTab.value?.kind === "chat") void closeTab(activeTab.value.id);
+}
+
+const jumps = Object.fromEntries(
+  [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [
+    `meta_${n}`,
+    { usingInput: true, handler: () => jump(n) },
+  ]),
+);
+
 defineShortcuts({
+  // New chat in the current chat tab (a new tab from the dashboard).
   meta_n: { usingInput: true, handler: () => create() },
+  meta_t: { usingInput: true, handler: () => create({ newTab: true }) },
+  meta_w: { usingInput: true, handler: closeActive },
+  ctrl_tab: { usingInput: true, handler: () => cycle(1) },
+  ctrl_shift_tab: { usingInput: true, handler: () => cycle(-1) },
+  ...jumps,
   "meta_,": { usingInput: true, handler: () => openSettings() },
   meta_b: { usingInput: true, handler: () => toggleSidebar() },
 });

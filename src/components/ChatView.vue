@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { useChat } from "@ai-sdk/vue";
 import { useElementSize, useFocusWithin } from "@vueuse/core";
 import type { UIMessage } from "ai";
 import {
@@ -12,14 +11,13 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { commands } from "../bindings";
 import { useChatModel } from "../composables/useChatModel";
-import { useConversations } from "../composables/useConversations";
+import { useChatSessions } from "../composables/useChatSessions";
 import { useDrafts } from "../composables/useDrafts";
 import { useSettings } from "../composables/useSettings";
-import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
+import { lastWithRole, textOf } from "../lib/messages";
 import { notifyError } from "../lib/notify";
-import { ChatError, errorText, TauriChatTransport } from "../transport";
+import { ChatError, errorText } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
 import ModelPicker from "./ModelPicker.vue";
@@ -27,33 +25,37 @@ import ModelPicker from "./ModelPicker.vue";
 const props = defineProps<{ conversationId: string }>();
 
 const id = props.conversationId;
-const { applyTitle, touch } = useConversations();
 const { openProviderSettings: openSettings } = useSettings();
-const { model, usable: hasModel, remember: rememberModel } = useChatModel(id);
+const { usable: hasModel } = useChatModel(id);
 const drafts = useDrafts();
+
+// Retained, never stopped here: replies keep streaming after the view goes.
+const sessions = useChatSessions();
+sessions.retain(id);
+const chat = sessions.session(id);
+const {
+  messages,
+  status,
+  error,
+  stop,
+  clearError,
+  loaded,
+  loadError,
+  busy,
+  locked,
+  rewinding,
+  regenerate,
+} = chat;
 
 const input = ref(drafts.get(id));
 watch(input, (value) => drafts.set(id, value));
 
-const loaded = ref(false);
-const loadError = ref("");
 const hasStarted = ref(false);
 const ready = ref(false);
 const animate = ref(false);
 const copiedId = ref<string | null>(null);
 const editingId = ref<string | null>(null);
 const editText = ref("");
-
-const { messages, sendMessage, status, error, stop, clearError } = useChat({
-  generateId: () => crypto.randomUUID(),
-  throttle: 50,
-  transport: new TauriChatTransport(
-    () => id,
-    () => model.value,
-    (title) => applyTitle(id, title),
-  ),
-  onFinish: () => touch(id),
-});
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
 const dockEl = useTemplateRef<HTMLElement>("dockEl");
@@ -87,12 +89,6 @@ const dockStyle = computed(() => ({
 
 const hintVisible = computed(() => dockFocused.value || !!input.value);
 
-const busy = computed(
-  () => status.value === "submitted" || status.value === "streaming",
-);
-const rewinding = ref(false);
-const locked = computed(() => busy.value || rewinding.value);
-
 const streamingId = computed(() =>
   busy.value ? messages.value.at(-1)?.id : undefined,
 );
@@ -110,20 +106,8 @@ const errorMessage = computed(() =>
   error.value ? errorText(error.value) : "",
 );
 
-async function loadMessages() {
-  loadError.value = "";
-  try {
-    const result = await commands.getMessages(id);
-    if (result.status === "error") throw result.error;
-    messages.value = result.data.map(toUiMessage);
-    loaded.value = true;
-  } catch (error) {
-    loadError.value = errorText(error);
-  }
-}
-
 onMounted(async () => {
-  await loadMessages();
+  await chat.load();
   await nextTick();
   requestAnimationFrame(() => {
     ready.value = true;
@@ -145,40 +129,10 @@ function prefill(text: string) {
   nextTick(() => focusPrompt(true));
 }
 
-async function onSubmit() {
-  const text = input.value.trim();
-  if (!loaded.value || !text || locked.value || !model.value?.model) return;
+function onSubmit() {
+  if (!chat.submit(input.value)) return;
   input.value = "";
   hasStarted.value = true;
-  if (error.value) clearError();
-  // The backend stores the model it is sent with; mirror that locally.
-  rememberModel(model.value);
-  await sendMessage({ text });
-}
-
-async function resend(user: UIMessage, text: string) {
-  if (locked.value || !model.value?.model) return;
-  rememberModel(model.value);
-  // Status stays "ready" while the backend rewinds, so lock sends meanwhile.
-  rewinding.value = true;
-  try {
-    const removed = await commands.deleteMessagesFrom(id, user.id);
-    if (removed.status === "error" && removed.error.kind !== "notFound") {
-      notifyError("Could not rewind the conversation", removed.error);
-      return;
-    }
-    if (error.value) clearError();
-    await sendMessage({ text, messageId: user.id });
-  } catch (e) {
-    notifyError("Could not resend the message", e);
-  } finally {
-    rewinding.value = false;
-  }
-}
-
-async function regenerate() {
-  const user = lastWithRole(messages.value, "user");
-  if (user) await resend(user, textOf(user));
 }
 
 function startEdit(message: UIMessage) {
@@ -198,7 +152,7 @@ async function saveEdit(message: UIMessage) {
   const text = editText.value.trim();
   if (!text) return;
   cancelEdit();
-  await resend(message, text);
+  await chat.resend(message, text);
 }
 
 function onEditKeydown(event: KeyboardEvent, message: UIMessage) {
@@ -227,12 +181,12 @@ async function copy(message: UIMessage) {
   }, 1500);
 }
 
-onScopeDispose(() => clearTimeout(copyTimer));
-
-onBeforeUnmount(() => {
-  if (busy.value) void stop();
-  drafts.set(id, input.value);
+onScopeDispose(() => {
+  clearTimeout(copyTimer);
+  sessions.release(id);
 });
+
+onBeforeUnmount(() => drafts.set(id, input.value));
 </script>
 
 <template>
@@ -252,7 +206,7 @@ onBeforeUnmount(() => {
           color="error"
           variant="subtle"
           icon="i-lucide-circle-alert"
-          :actions="[{ label: 'Try again', onClick: loadMessages }]"
+          :actions="[{ label: 'Try again', onClick: chat.load }]"
         />
         <div v-else-if="!loaded" class="flex flex-col gap-4" role="status">
           <span class="sr-only">Loading conversation…</span>

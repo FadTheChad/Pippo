@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { useRouter } from "vue-router";
 import ChatView from "../../components/ChatView.vue";
 import InlineRename from "../../components/InlineRename.vue";
 import { useConversationMenu } from "../../composables/useConversationMenu";
 import { useConversations } from "../../composables/useConversations";
+import { useTabs } from "../../composables/useTabs";
 
-const router = useRouter();
+const { closeChat } = useTabs();
 const { activeId, activeConversation, loaded, rename } = useConversations();
 const { items } = useConversationMenu();
 
@@ -23,7 +23,9 @@ const menu = computed(() =>
 watch(
   [loaded, activeConversation],
   ([isLoaded, conversation]) => {
-    if (isLoaded && !conversation) router.replace("/");
+    if (isLoaded && !conversation && activeId.value) {
+      void closeChat(activeId.value);
+    }
   },
   { immediate: true },
 );

@@ -1,12 +1,15 @@
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { ref } from "vue";
+import { findChat } from "../lib/tabs";
 import { type ConversationDto, useConversations } from "./useConversations";
+import { useTabs } from "./useTabs";
 
 const deleteTarget = ref<ConversationDto | null>(null);
 const deleteOpen = ref(false);
 
 export function useConversationMenu() {
-  const { togglePin, exportMarkdown, remove } = useConversations();
+  const { togglePin, exportMarkdown, remove, select } = useConversations();
+  const { tabs } = useTabs();
 
   function askDelete(c: ConversationDto) {
     deleteTarget.value = c;
@@ -20,8 +23,18 @@ export function useConversationMenu() {
   }
 
   function items(c: ConversationDto, onRename: () => void) {
+    const open = !!findChat(tabs.value, c.id);
     return [
       [
+        ...(open
+          ? []
+          : [
+              {
+                label: "Open in new tab",
+                icon: "i-lucide-square-plus",
+                onSelect: () => select(c.id, { newTab: true }),
+              },
+            ]),
         {
           label: "Rename",
           icon: "i-lucide-pencil",

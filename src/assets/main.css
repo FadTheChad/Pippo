@@ -313,10 +313,20 @@ body {
 .fade-in {
   animation: pippo-rise 0.18s ease-out both;
 }
+/* Streaming indicator on tabs and sidebar rows. */
+.pippo-pulse {
+  animation: pippo-pulse 1.4s ease-in-out infinite;
+}
 @media (prefers-reduced-motion: reduce) {
   .pippo-rise,
-  .fade-in {
+  .fade-in,
+  .pippo-pulse {
     animation: none;
+  }
+}
+@keyframes pippo-pulse {
+  50% {
+    opacity: 0.35;
   }
 }
 @keyframes pippo-rise {

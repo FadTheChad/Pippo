@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
+import { useChatSessions } from "../composables/useChatSessions";
 import { useConversationMenu } from "../composables/useConversationMenu";
 import {
   type ConversationDto,
@@ -11,8 +12,15 @@ const props = defineProps<{ conversation: ConversationDto; active: boolean }>();
 
 const { select, rename } = useConversations();
 const { items } = useConversationMenu();
+const { isStreaming } = useChatSessions();
 
 const editing = ref(false);
+const streaming = computed(() => isStreaming(props.conversation.id));
+
+function open(event: MouseEvent) {
+  const newTab = event.button === 1 || event.ctrlKey || event.metaKey;
+  void select(props.conversation.id, { newTab });
+}
 const menu = computed(() =>
   items(props.conversation, () => {
     editing.value = true;
@@ -44,7 +52,9 @@ async function commit(value: string) {
             : 'text-default hover:bg-elevated/60'
         "
         :aria-current="active ? 'page' : undefined"
-        @click="select(conversation.id)"
+        @click="open"
+        @auxclick.prevent="$event.button === 1 && open($event)"
+        @mousedown.middle.prevent
         @dblclick="editing = true"
       >
         <UIcon
@@ -55,6 +65,12 @@ async function commit(value: string) {
         <span class="min-w-0 flex-1 truncate">{{
           conversation.title || "Untitled"
         }}</span>
+        <span
+          v-if="streaming"
+          class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
+          role="status"
+          aria-label="Replying"
+        />
       </button>
       <UDropdownMenu :items="menu" :content="{ align: 'start' }">
         <UButton

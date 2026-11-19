@@ -7,8 +7,10 @@ import {
 import { notify, notifyError } from "../lib/notify";
 import { router } from "../router";
 import { errorText } from "../transport";
+import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
 import { useShell } from "./useShell";
+import { useTabs } from "./useTabs";
 
 export type { ConversationDto };
 
@@ -47,10 +49,11 @@ const visibleConversations = computed(() =>
   search.value.trim() ? (searchResults.value ?? []) : conversations.value,
 );
 
-function go(id: string, replace = false) {
+type OpenOptions = { newTab?: boolean; replace?: boolean };
+
+function go(id: string, opts: OpenOptions = {}) {
   useShell().sidebarOpen.value = false;
-  const path = `/c/${id}`;
-  return replace ? router.replace(path) : router.push(path);
+  return useTabs().openChat(id, opts);
 }
 
 watch([search, searchAttempt], ([q], _, onCleanup) => {
@@ -86,21 +89,27 @@ function patch(id: string, p: Partial<ConversationDto>) {
 
 let creating: Promise<ConversationDto | null> | null = null;
 
-async function create(opts: { replace?: boolean } = {}) {
+/** Opens an unused chat (reused when one exists), browser-style via tabs. */
+async function create(opts: OpenOptions = {}) {
   const active = activeConversation.value;
   const reusable =
     active && isUnused(active) ? active : conversations.value.find(isUnused);
   if (reusable) {
-    await go(reusable.id, opts.replace);
+    await go(reusable.id, opts);
     return reusable;
   }
-  // Concurrent callers (shortcut, index page, delete fallback) share one chat.
+  // Concurrent callers (shortcuts, buttons) share one chat.
   creating ??= insertConversation().finally(() => {
     creating = null;
   });
   const created = await creating;
-  if (created) await go(created.id, opts.replace);
+  if (created) await go(created.id, opts);
   return created;
+}
+
+/** Inserts a fresh chat without navigating (the dashboard prompt). */
+function createConversation() {
+  return insertConversation();
 }
 
 async function insertConversation() {
@@ -124,11 +133,13 @@ async function load() {
   }
   conversations.value = r.data;
   loaded.value = true;
+  const ids = new Set(r.data.map((c) => c.id));
+  await useTabs().restore((id) => ids.has(id));
 }
 
-async function select(id: string) {
+async function select(id: string, opts: OpenOptions = {}) {
   useShell().sidebarOpen.value = false;
-  if (id !== activeId.value) await go(id);
+  if (opts.newTab || id !== activeId.value) await go(id, opts);
 }
 
 async function rename(id: string, title: string) {
@@ -157,18 +168,14 @@ async function remove(id: string) {
     notifyError("Could not delete", r.error);
     return;
   }
-  const wasActive = activeId.value === id;
-  const list = conversations.value;
-  const idx = list.findIndex((c) => c.id === id);
-  const next = wasActive ? (list[idx + 1] ?? list[idx - 1]) : undefined;
-  // Leave the chat before dropping it, so the page's missing-chat redirect
-  // does not race this navigation.
-  if (next) await go(next.id, true);
+  // Close the tab before dropping the chat, so the page's missing-chat
+  // handling does not race this navigation.
+  await useTabs().closeChat(id);
+  useChatSessions().discard(id);
   conversations.value = conversations.value.filter((c) => c.id !== id);
   if (searchResults.value)
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
   useDrafts().set(id, "");
-  if (wasActive && !next) await create({ replace: true });
 }
 
 async function exportMarkdown(id: string) {
@@ -209,6 +216,7 @@ export function useConversations() {
     loadError,
     load,
     create,
+    createConversation,
     select,
     rename,
     togglePin,

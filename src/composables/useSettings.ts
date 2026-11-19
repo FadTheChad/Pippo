@@ -1,13 +1,15 @@
+import { useLocalStorage } from "@vueuse/core";
 import { ref } from "vue";
 import { useShell } from "./useShell";
 
 const settingsOpen = ref(false);
-const settingsSection = ref("themes");
+const settingsSection = ref("general");
+const restoreTabs = useLocalStorage("pippo:restore-tabs", false);
 
 function openSettings() {
   const { paletteOpen } = useShell();
   paletteOpen.value = false;
-  settingsSection.value = "themes";
+  settingsSection.value = "general";
   settingsOpen.value = true;
 }
 
@@ -20,6 +22,7 @@ export function useSettings() {
   return {
     settingsOpen,
     settingsSection,
+    restoreTabs,
     openSettings,
     openProviderSettings,
   };

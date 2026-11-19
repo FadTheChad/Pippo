@@ -66,7 +66,7 @@ function clearSearch(event: KeyboardEvent) {
         :aria-label="collapsed ? 'New chat' : undefined"
         :square="collapsed"
         block
-        @click="create()"
+        @click="create({ newTab: $event.ctrlKey || $event.metaKey })"
       >
         <template v-if="!collapsed" #trailing>
           <span class="ml-auto flex items-center gap-0.5">

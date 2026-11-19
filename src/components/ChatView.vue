@@ -26,7 +26,7 @@ const props = defineProps<{ conversationId: string }>();
 
 const id = props.conversationId;
 const { applyTitle, touch } = useConversations();
-const { openSettings } = useSettings();
+const { openProviderSettings: openSettings } = useSettings();
 const drafts = useDrafts();
 const toast = useToast();
 
@@ -228,7 +228,7 @@ onBeforeUnmount(() => {
 <template>
   <div
     ref="rootEl"
-    class="relative h-full min-h-0 overflow-hidden"
+    class="relative h-full min-h-0 overflow-hidden bg-default"
     :style="{ '--prompt-h': `${dockHeight}px` }"
   >
     <div

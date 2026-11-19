@@ -6,12 +6,14 @@ import ConversationSidebar from "./components/ConversationSidebar.vue";
 import DeleteConfirmModal from "./components/DeleteConfirmModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
 import WindowResizeHandles from "./components/WindowResizeHandles.vue";
+import { useAppearance } from "./composables/useAppearance";
 import { useConversations } from "./composables/useConversations";
 import { useSettings } from "./composables/useSettings";
 import { useShell } from "./composables/useShell";
 import { useWindowState } from "./composables/useWindowState";
 
 const { conversations, load, create, select } = useConversations();
+useAppearance();
 const { refresh, openSettings } = useSettings();
 const { paletteOpen, toggleSidebar } = useShell();
 const { isTauri, isMac, maximized, fullscreen } = useWindowState();

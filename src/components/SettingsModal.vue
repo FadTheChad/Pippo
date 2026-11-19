@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { FormError, FormSubmitEvent } from "@nuxt/ui";
+import { useMediaQuery } from "@vueuse/core";
 import { computed, reactive, ref, watch } from "vue";
 import { commands } from "../bindings";
 import { useSettings } from "../composables/useSettings";
@@ -12,9 +13,32 @@ import {
   providers,
 } from "../lib/providers";
 import { errorText } from "../transport";
+import SettingsAbout from "./SettingsAbout.vue";
+import SettingsThemes from "./SettingsThemes.vue";
 
-const { settingsOpen, refresh } = useSettings();
+const { settingsOpen, settingsSection: section, refresh } = useSettings();
 const toast = useToast();
+const wide = useMediaQuery("(min-width: 640px)");
+const sections = [
+  {
+    label: "Themes",
+    icon: "i-lucide-palette",
+    value: "themes",
+    slot: "themes" as const,
+  },
+  {
+    label: "Providers",
+    icon: "i-lucide-plug",
+    value: "providers",
+    slot: "providers" as const,
+  },
+  {
+    label: "About",
+    icon: "i-lucide-info",
+    value: "about",
+    slot: "about" as const,
+  },
+];
 
 const state = reactive({
   providerId: defaultProvider.id,
@@ -148,135 +172,143 @@ async function save(event: FormSubmitEvent<typeof state>) {
   <UModal
     v-model:open="settingsOpen"
     title="Settings"
-    description="Appearance and AI provider."
+    :ui="{ content: 'max-w-4xl h-[min(46rem,calc(100dvh-4rem))]', body: 'min-h-0 p-0 sm:p-0 flex overflow-hidden', header: 'shrink-0' }"
   >
     <template #body>
-      <UAlert
-        v-if="loadError"
-        title="Could not load settings"
-        :description="loadError"
-        color="error"
-        class="mb-4"
-        :actions="[{ label: 'Try again', onClick: () => loadAttempt++ }]"
-      />
-      <UForm
-        id="settings-form"
-        :state="state"
-        :validate="validate"
-        :disabled="loading || saving || !!loadError"
-        class="flex flex-col gap-5"
-        @submit="save"
+      <UTabs
+        v-model="section"
+        :items="sections"
+        :orientation="wide ? 'vertical' : 'horizontal'"
+        :unmount-on-hide="false"
+        variant="pill"
+        class="min-h-0 w-full items-stretch gap-0"
+        :ui="{ list: 'shrink-0 rounded-none bg-muted p-3 sm:w-44 sm:justify-start border-b sm:border-b-0 sm:border-r border-default', trigger: 'sm:justify-start grow-0 py-2.5', content: 'min-h-0 min-w-0 flex-1 overflow-y-auto p-5 sm:p-8' }"
       >
-        <UFormField label="Appearance" name="colorMode">
-          <UColorModeSelect class="w-full" />
-        </UFormField>
-
-        <USeparator />
-
-        <UFormField label="AI provider" name="providerId">
-          <URadioGroup
-            :model-value="state.providerId"
-            @update:model-value="selectProvider"
-            :items="providerItems"
-            variant="card"
-            orientation="horizontal"
-            size="xs"
-            :ui="{ fieldset: 'gap-1.5' }"
+        <template #themes><SettingsThemes /></template>
+        <template #about><SettingsAbout /></template>
+        <template #providers>
+          <UAlert
+            v-if="loadError"
+            title="Could not load settings"
+            :description="loadError"
+            color="error"
+            class="mb-4"
+            :actions="[{ label: 'Try again', onClick: () => loadAttempt++ }]"
           />
-        </UFormField>
+          <UForm
+            id="settings-form"
+            :state="state"
+            :validate="validate"
+            :disabled="loading || saving || !!loadError"
+            class="flex flex-col gap-5"
+            @submit="save"
+          >
+            <UFormField label="AI provider" name="providerId">
+              <URadioGroup
+                :model-value="state.providerId"
+                @update:model-value="selectProvider"
+                :items="providerItems"
+                variant="card"
+                orientation="horizontal"
+                size="xs"
+                :ui="{ fieldset: 'gap-1.5' }"
+              />
+            </UFormField>
 
-        <UFormField
-          label="Model"
-          name="name"
-          :help="
+            <UFormField
+              label="Model"
+              name="name"
+              :help="
             fullModel ? `Sent as ${fullModel}` : `e.g. ${provider.hint}`
           "
-        >
-          <UInputMenu
-            v-model="state.name"
-            mode="autocomplete"
-            :items="provider.models"
-            :content="{ hideWhenEmpty: true }"
-            :trailing-icon="provider.models.length ? undefined : false"
-            :placeholder="provider.hint"
-            :loading="loading"
-            class="w-full"
-          />
-        </UFormField>
+            >
+              <UInputMenu
+                v-model="state.name"
+                mode="autocomplete"
+                :items="provider.models"
+                :content="{ hideWhenEmpty: true }"
+                :trailing-icon="provider.models.length ? undefined : false"
+                :placeholder="provider.hint"
+                :loading="loading"
+                class="w-full"
+              />
+            </UFormField>
 
-        <UFormField
-          label="API key"
-          name="apiKey"
-          :help="
+            <UFormField
+              label="API key"
+              name="apiKey"
+              :help="
             canReuseSavedKey
               ? 'A key is saved. Leave empty to keep it.'
               : 'Stored in the app database on this device, not in the OS keychain.'
           "
-        >
-          <UInput
-            v-model="state.apiKey"
-            :type="showKey ? 'text' : 'password'"
-            class="w-full"
-            autocomplete="off"
-            :placeholder="canReuseSavedKey ? '••••••••••••' : provider.needsKey ? '' : 'Optional'"
-            :ui="{ trailing: 'pe-1' }"
-          >
-            <template #trailing>
+            >
+              <UInput
+                v-model="state.apiKey"
+                :type="showKey ? 'text' : 'password'"
+                class="w-full"
+                autocomplete="off"
+                :placeholder="canReuseSavedKey ? '••••••••••••' : provider.needsKey ? '' : 'Optional'"
+                :ui="{ trailing: 'pe-1' }"
+              >
+                <template #trailing>
+                  <UButton
+                    color="neutral"
+                    variant="link"
+                    size="sm"
+                    :icon="showKey ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                    :aria-label="showKey ? 'Hide key' : 'Show key'"
+                    :aria-pressed="showKey"
+                    @click="showKey = !showKey"
+                  />
+                </template>
+              </UInput>
+            </UFormField>
+
+            <UCollapsible v-model:open="showAdvanced">
               <UButton
                 color="neutral"
                 variant="link"
-                size="sm"
-                :icon="showKey ? 'i-lucide-eye-off' : 'i-lucide-eye'"
-                :aria-label="showKey ? 'Hide key' : 'Show key'"
-                :aria-pressed="showKey"
-                @click="showKey = !showKey"
+                size="xs"
+                class="px-0"
+                label="Advanced"
+                trailing-icon="i-lucide-chevron-down"
               />
-            </template>
-          </UInput>
-        </UFormField>
-
-        <UCollapsible v-model:open="showAdvanced">
-          <UButton
-            color="neutral"
-            variant="link"
-            size="xs"
-            class="px-0"
-            label="Advanced"
-            trailing-icon="i-lucide-chevron-down"
-          />
-          <template #content>
-            <UFormField
-              label="Base URL"
-              name="baseUrl"
-              :help="baseUrlHelp"
-              class="pt-2"
+              <template #content>
+                <UFormField
+                  label="Base URL"
+                  name="baseUrl"
+                  :help="baseUrlHelp"
+                  class="pt-2"
+                >
+                  <UInput
+                    v-model="state.baseUrl"
+                    class="w-full"
+                    :placeholder="provider.defaultBaseUrl ?? 'http://localhost:1234/v1'"
+                  />
+                </UFormField>
+              </template>
+            </UCollapsible>
+            <div
+              class="flex w-full justify-end gap-2 border-t border-default pt-5"
             >
-              <UInput
-                v-model="state.baseUrl"
-                class="w-full"
-                :placeholder="provider.defaultBaseUrl ?? 'http://localhost:1234/v1'"
+              <UButton
+                color="neutral"
+                variant="ghost"
+                label="Cancel"
+                @click="settingsOpen = false"
               />
-            </UFormField>
-          </template>
-        </UCollapsible>
-      </UForm>
-    </template>
-    <template #footer>
-      <div class="flex w-full justify-end gap-2">
-        <UButton
-          color="neutral"
-          variant="ghost"
-          label="Cancel"
-          @click="settingsOpen = false"
-        />
-        <UButton
-          type="submit"
-          form="settings-form"
-          label="Save"
-          :disabled="loading || !!loadError"
-          :loading="saving"
-        />
-      </div>
+              <UButton
+                type="submit"
+                form="settings-form"
+                label="Save provider"
+                :disabled="loading || !!loadError"
+                :loading="saving"
+              />
+            </div>
+          </UForm>
+        </template>
+      </UTabs>
     </template>
   </UModal>
 </template>

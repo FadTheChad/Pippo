@@ -4,7 +4,11 @@ import ModelChip from "./ModelChip.vue";
 
 defineEmits<{ pick: [text: string] }>();
 
-const { configured, loaded, openSettings } = useSettings();
+const {
+  configured,
+  loaded,
+  openProviderSettings: openSettings,
+} = useSettings();
 
 const suggestions = [
   {

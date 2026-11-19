@@ -29,9 +29,10 @@ import typescript from "@shikijs/langs/typescript";
 import vue from "@shikijs/langs/vue";
 import xml from "@shikijs/langs/xml";
 import yaml from "@shikijs/langs/yaml";
-import gruvboxDark from "@shikijs/themes/gruvbox-dark-medium";
-import gruvboxLight from "@shikijs/themes/gruvbox-light-medium";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { createCssVariablesTheme } from "shiki/core";
+
+const codeTheme = createCssVariablesTheme({ name: "pippo" });
 
 export const markdownPlugins = [
   security({
@@ -50,7 +51,7 @@ export const markdownPlugins = [
   shiki({
     registerDefaultThemes: false,
     registerDefaultLanguages: false,
-    themes: { light: gruvboxLight, dark: gruvboxDark },
+    themes: { light: codeTheme, dark: codeTheme },
     languages: [
       bash,
       c,

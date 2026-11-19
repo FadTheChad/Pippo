@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import { useSettings } from "../composables/useSettings";
 
-const { configured, modelLabel, openSettings } = useSettings();
+const {
+  configured,
+  modelLabel,
+  openProviderSettings: openSettings,
+} = useSettings();
 </script>
 
 <template>

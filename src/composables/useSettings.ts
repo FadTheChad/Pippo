@@ -6,6 +6,7 @@ import { useShell } from "./useShell";
 const settings = ref<AiSettings_Serialize | null>(null);
 const loaded = ref(false);
 const settingsOpen = ref(false);
+const settingsSection = ref("themes");
 
 async function refresh() {
   try {
@@ -27,7 +28,13 @@ async function refresh() {
 function openSettings() {
   const { paletteOpen } = useShell();
   paletteOpen.value = false;
+  settingsSection.value = "themes";
   settingsOpen.value = true;
+}
+
+function openProviderSettings() {
+  openSettings();
+  settingsSection.value = "providers";
 }
 
 export function useSettings() {
@@ -35,9 +42,11 @@ export function useSettings() {
     settings,
     loaded,
     settingsOpen,
+    settingsSection,
     configured: computed(() => !!settings.value),
     modelLabel: computed(() => settings.value?.model ?? ""),
     refresh,
     openSettings,
+    openProviderSettings,
   };
 }

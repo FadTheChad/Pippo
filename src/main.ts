@@ -2,7 +2,6 @@ import ui from "@nuxt/ui/vue-plugin";
 import { createApp } from "vue";
 
 import App from "./App.vue";
-import "./assets/main.css";
 import { installExternalLinkHandler } from "./lib/markdown";
 import { router } from "./router";
 

@@ -84,16 +84,12 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
         icon: "i-lucide-upload",
         onSelect: importPdf,
       },
-      ...(activeTab.value && activeTab.value.kind !== "dashboard"
-        ? [
-            {
-              label: "Close tab",
-              icon: "i-lucide-x",
-              kbds: ["meta", "w"],
-              onSelect: () => closeActive(),
-            },
-          ]
-        : []),
+      {
+        label: "Close tab",
+        icon: "i-lucide-x",
+        kbds: ["meta", "w"],
+        onSelect: () => closeActive(),
+      },
       {
         label: "Settings",
         icon: "i-lucide-settings",
@@ -111,8 +107,7 @@ const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
 ]);
 
 function closeActive() {
-  const tab = activeTab.value;
-  if (tab && tab.kind !== "dashboard") void closeTab(tab.id);
+  if (activeTab.value) void closeTab(activeTab.value.id);
 }
 
 async function importPdf() {
@@ -128,7 +123,7 @@ const jumps = Object.fromEntries(
 );
 
 defineShortcuts({
-  // A draft in the current tab (a new tab from the dashboard); T: always new.
+  // A draft in the current tab; T always opens a new tab.
   meta_n: { usingInput: true, handler: () => create() },
   meta_t: { usingInput: true, handler: () => create({ newTab: true }) },
   meta_shift_n: {
@@ -179,7 +174,14 @@ onMounted(async () => {
       class="top-(--titlebar-height)"
     >
       <ConversationSidebar />
-      <RouterView />
+      <!-- Keyed by tab, so a draft becoming its chat does not fade. -->
+      <RouterView v-slot="{ Component }">
+        <Transition name="pippo-page">
+          <div :key="activeTab?.id" class="flex min-h-0 min-w-0 flex-1">
+            <component :is="Component" />
+          </div>
+        </Transition>
+      </RouterView>
       <UDashboardSearch
         v-model:open="paletteOpen"
         :groups="groups"

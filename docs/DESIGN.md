@@ -1,0 +1,153 @@
+# Pippo design system
+
+Pippo is a quiet place to think with an AI. The interface should feel like a clean page, not a control panel.
+
+Code owners: tokens, themes and motion utilities live in `src/assets/main.css`; the theme list in `src/composables/useAppearance.ts`; tab rules in `src/lib/tabs.ts` and `src/composables/useTabs.ts`; the mark in `public/pippo.svg`.
+
+## Principles
+
+- Less is more, and comforting. Every label must help a decision.
+- No explanatory subtitles, no suggestion chips, no promo copy, no cards inside cards.
+- Character comes from composition, typography and colour, not from extra copy or decorative icons.
+- Flat surfaces and hairline borders. The prompt is the only floating surface.
+- Motion is calm and short. It confirms what happened; it never entertains.
+- Prefer Nuxt UI components and tokens over custom equivalents. Check props and slots in the Nuxt UI docs before changing UI.
+
+## Layout
+
+Three regions, nothing else:
+
+1. **Title bar** (`--titlebar-height`, 2.5rem). Window drag region, tabs, the "+" button. macOS keeps native traffic lights; Windows and Linux are undecorated and draw their own controls.
+2. **Sidebar**, collapsible. Background `--surface-sidebar`. Holds the wordmark, chat list and the library entry. Streaming chats show the pulsing dot.
+3. **Content panel**. Background `--surface-canvas` (`bg-default`). Shows the active tab's page: chat, library or book reader. Switching tabs cross-fades the page.
+
+There is no dashboard. Nothing sits between launching the app and typing.
+
+## Home: the empty chat
+
+`/` resolves to an empty chat draft (`/new/:draftId`). The draft has no database row until the first message.
+
+The empty chat shows only:
+
+- the Pippo mark, breathing slowly (`pippo-breathe`);
+- a time-of-day greeting in the display serif;
+- the prompt, centred.
+
+If no AI provider is configured, one quiet "Connect a provider" link appears under the greeting. Nothing else: no subtitle, no suggestions, no feature tour.
+
+On first send the prompt glides to the bottom of the panel (~450ms) and the draft tab becomes the chat in place. The tab does not close and reopen.
+
+## Tabs
+
+There is no pinned home tab. Tab kinds: `draft`, `chat`, `library`, `book`.
+
+Behaviour:
+
+- "+" opens a new chat tab (Ctrl/Cmd+T). The library opens from the sidebar or Ctrl/Cmd+Shift+N.
+- Closing the last tab leaves a fresh empty chat. Closing a lone empty draft does nothing.
+- Tabs reorder by drag. Closing a chat tab never stops its stream; deleting the chat does.
+
+Look:
+
+- Soft pills in the title bar. No dividers, no rings.
+- Resting tab: transparent, muted text.
+- Hover: a gentle tint.
+- Active tab: canvas colour with a soft shadow, so it reads as the page you are on and joins the content below.
+- Close button: visible on hover and on the active tab.
+- Library and book tabs show a small book icon. A streaming chat shows a pulsing accent dot (`pippo-pulse`).
+- Tabs grow in when opened, shrink out when closed and slide when reordered.
+
+## Brand mark
+
+A rounded lowercase "p" drawn as a single stroke. Its bowl is a speech bubble. It sits on an accent-coloured rounded tile.
+
+- `public/pippo.svg` is the single source: the favicon, in the Paper palette, with the "p" cut out of the tile.
+- `src/components/AppLogo.vue` uses that file as a CSS mask filled with `bg-primary`, so in-app the tile follows the theme accent and the "p" shows the surface behind it. Change the shape only in the SVG.
+- Use the mark alone. Do not add a wordmark next to it, except the sidebar wordmark set in the display serif.
+
+## Typography
+
+| Role | Family | Use |
+| --- | --- | --- |
+| UI | Inter Variable | Everything by default |
+| Display | Fraunces Variable, light weight | The empty-chat greeting and the sidebar wordmark only |
+| Code | JetBrains Mono | Code blocks, inline code, tool output |
+
+- Fonts come from `@fontsource-variable/*` and are declared in `@theme` as `--font-sans`, `--font-mono` and the display serif.
+- The serif is rare on purpose. Do not use it for headings, buttons or labels.
+- Sentence case everywhere. No all-caps labels.
+
+## Shape
+
+- Nuxt UI radius base is 5px (`--ui-radius`): sm 5px, md 7.5px, lg 10px, xl 15px.
+- Hairline borders (`--ui-border`, `--ui-border-muted`). Surfaces are flat.
+- Shadows are soft and reserved for the active tab, the prompt and overlays.
+- The prompt is the one floating acrylic surface: `acrylic ring ring-default shadow-lg`.
+- One focus style, defined in `main.css`: a 2px inset ring in the primary colour. Text fields draw their own ring.
+
+## Colour and theming
+
+Themes are Paper (default), Ocean, Forest, Retro and Carbon. Each is a complete light and dark palette.
+
+Palettes are defined only in `src/assets/main.css` through five surface tokens:
+
+| Token | Role | Maps to |
+| --- | --- | --- |
+| `--surface-canvas` | Chat and content background | `--ui-bg`, `--ui-text-inverted`, borders |
+| `--surface-sidebar` | Sidebar, code block background | `--ui-bg-muted`, `--shiki-background` |
+| `--surface-raised` | Raised and hovered fills | `--ui-bg-elevated`, `--ui-bg-accented` |
+| `--surface-ink` | Text | `--ui-text*`, `--ui-bg-inverted`, muted and dimmed mixes |
+| `--surface-accent` | The one accent | `--ui-primary`, selection, code keywords |
+
+Borders and muted text are `color-mix` blends of canvas and ink, so a theme never defines them by hand.
+
+Rules:
+
+- Components consume semantic tokens only: `bg-default`, `bg-muted`, `bg-elevated`, `text-default`, `text-muted`, `text-dimmed`, `text-primary`, `border-default`, `ring-default`. Never literal colours, never palette values copied into TypeScript or startup code.
+- Startup restores only the `data-theme` and light/dark selectors. CSS owns every colour.
+- Large backgrounds are low in saturation. Surface contrast is gentle. One restrained accent.
+
+### Adding a theme
+
+1. In `src/assets/main.css`, add `:root[data-theme="name"], [data-theme="name"]` (light) and `:root.dark[data-theme="name"], .dark [data-theme="name"]` (dark) blocks that set all five `--surface-*` tokens. Both modes are required.
+2. If the theme should shift the Tailwind `warm` and `ochre` scales, remap them in a `:root[data-theme="name"]` block like Ocean and Forest do.
+3. Add `{ value, label, description }` to `themes` in `src/composables/useAppearance.ts`. The description is a short phrase naming the two colours, for example "Sea mist & weathered blue".
+4. Edit no other file for colour.
+5. Check, in light and dark: the chat canvas, sidebar, prompt (acrylic over the canvas and its fade), overlays (menus, modals, toasts), code blocks (syntax colours stay legible on `--surface-sidebar`), active and hovered tabs, text selection and the focus ring.
+
+## Motion
+
+Calm and short. Shared easing: `--ease-soft: cubic-bezier(0.22, 1, 0.36, 1)`.
+
+| What | Duration | Notes |
+| --- | --- | --- |
+| Hover tints, colour changes, fades | 120-200ms | `--ease-soft` |
+| Tab grow in / shrink out | ~250ms | Width and opacity |
+| Tab reorder | ~250ms | Slide by drag |
+| Page cross-fade between tabs | ~180ms | Opacity only, keyed by tab |
+| Prompt dock glide (empty chat to chat) | ~450ms | Centre to bottom |
+| `pippo-rise` | short | Fade in with a 3px rise; for content that appears |
+| `pippo-pulse` | looping | Streaming dot on tabs and sidebar rows |
+| `pippo-breathe` | slow loop | Subtle scale and opacity on the empty-state mark |
+
+All animation and transitions are disabled under `prefers-reduced-motion: reduce`. New motion must be added to that block.
+
+## Copy and voice
+
+- Plain, warm, brief. Say what the control does or what happened.
+- Buttons are verbs: "Connect a provider", "New chat". No exclamation marks.
+- The greeting follows the time of day and is the only friendly sentence on the screen.
+- Empty states say nothing they do not need to. If the prompt is obvious, add no instruction.
+- Errors state what failed and what to do next, without apology or jargon.
+- Visual choices (themes, modes) get a real preview and a short phrase, not a paragraph.
+
+## Don't
+
+- Don't add a dashboard, stat tiles or a pinned home tab.
+- Don't add suggestion chips, example prompts, "Welcome to Pippo" headings or feature promotion.
+- Don't add subtitles under controls whose purpose is obvious.
+- Don't nest cards, or add rings and dividers between tabs.
+- Don't write literal colours in components, previews, syntax highlighting or startup code.
+- Don't use the display serif outside the greeting and the sidebar wordmark.
+- Don't add a second accent, heavy shadows or radii outside the Nuxt UI scale.
+- Don't animate longer than the table allows, or without a reduced-motion fallback.

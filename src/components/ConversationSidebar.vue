@@ -59,7 +59,9 @@ function clearSearch(event: KeyboardEvent) {
     <template #header="{ collapsed }">
       <template v-if="!collapsed">
         <AppLogo />
-        <span class="text-base font-semibold tracking-tight">Pippo</span>
+        <span class="font-display text-lg font-normal tracking-tight">
+          Pippo
+        </span>
         <UDashboardSidebarCollapse class="ml-auto" />
       </template>
       <UDashboardSidebarCollapse v-else class="mx-auto" />
@@ -67,7 +69,8 @@ function clearSearch(event: KeyboardEvent) {
 
     <template #default="{ collapsed }">
       <UButton
-        color="primary"
+        color="neutral"
+        variant="soft"
         icon="i-lucide-square-pen"
         :label="collapsed ? undefined : 'New chat'"
         :aria-label="collapsed ? 'New chat' : undefined"

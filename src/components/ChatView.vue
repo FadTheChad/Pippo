@@ -147,11 +147,6 @@ function focusPrompt(cursorAtEnd = false) {
   if (cursorAtEnd) el.setSelectionRange(el.value.length, el.value.length);
 }
 
-function prefill(text: string) {
-  input.value = text;
-  nextTick(() => focusPrompt(true));
-}
-
 watch(promptFocus, () => focusPrompt(true));
 
 function onSubmit() {
@@ -435,7 +430,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
             ref="heroEl"
             class="pointer-events-auto absolute inset-x-0 bottom-full"
           >
-            <ChatEmptyState @pick="prefill" />
+            <ChatEmptyState />
           </div>
         </Transition>
 

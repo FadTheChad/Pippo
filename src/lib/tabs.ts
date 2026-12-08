@@ -1,7 +1,6 @@
 /** Pure tab-strip rules. `useTabs` owns the state and the route sync. */
 
 export type Tab =
-  | { id: string; kind: "dashboard" }
   | { id: string; kind: "chat"; conversationId: string }
   // A chat with no conversation row yet; its route is keyed by the tab id.
   | { id: string; kind: "draft" }
@@ -13,21 +12,19 @@ export type ChatTab = Extract<Tab, { kind: "chat" }>;
 export type DraftTab = Extract<Tab, { kind: "draft" }>;
 export type BookTab = Extract<Tab, { kind: "book" }>;
 
+/** Empty only before the first route applies; `activeTabId` is "" then. */
 export type TabState = { tabs: readonly Tab[]; activeTabId: string };
 
-/** What a route asks to show. */
+/** What a route asks to show. `home` is an empty chat. */
 export type TabTarget =
-  | { kind: "dashboard" }
+  | { kind: "home" }
   | { kind: "chat"; id: string }
   | { kind: "draft"; id: string }
   | { kind: "library" }
   | { kind: "book"; id: string };
 
-export const DASHBOARD_ID = "dashboard";
-export const DASHBOARD: Tab = { id: DASHBOARD_ID, kind: "dashboard" };
-
 export function initialState(): TabState {
-  return { tabs: [DASHBOARD], activeTabId: DASHBOARD_ID };
+  return { tabs: [], activeTabId: "" };
 }
 
 export function isChat(tab: Tab | undefined): tab is ChatTab {
@@ -81,7 +78,7 @@ export function targetOf(
   if (path.startsWith("/books/") && typeof id === "string") {
     return { kind: "book", id };
   }
-  return { kind: "dashboard" };
+  return { kind: "home" };
 }
 
 function insertAfterActive(state: TabState, tab: Tab): readonly Tab[] {
@@ -100,8 +97,8 @@ function replaceTab(state: TabState, tabId: string, tab: Tab): TabState {
 
 /**
  * Browser-style open: focus an existing tab for the chat; otherwise replace
- * the active chat or draft tab, or open a new tab next to it when the
- * dashboard is active or `newTab` is set.
+ * the active chat or draft tab, or open a new tab next to it when another
+ * kind is active or `newTab` is set.
  */
 export function openChat(
   state: TabState,
@@ -139,7 +136,7 @@ export function addChat(
 
 /**
  * Browser-style open for library and book tabs: focus `existing`; otherwise
- * replace the active tab unless it is the dashboard or `newTab` is set.
+ * replace the active tab unless `newTab` is set.
  */
 function openPage(
   state: TabState,
@@ -150,7 +147,7 @@ function openPage(
 ): TabState {
   if (existing) return { tabs: state.tabs, activeTabId: existing.id };
   const active = activeOf(state);
-  if (!newTab && active && active.kind !== "dashboard") {
+  if (!newTab && active) {
     return replaceTab(state, active.id, make(active.id));
   }
   const tab = make(newId());
@@ -227,8 +224,8 @@ function draftAt(state: TabState, id: string, newTab: boolean): TabState {
 
 /**
  * Opens a new chat draft. Without `newTab` it replaces the active chat tab
- * (keeping its id), keeps an active draft as is, and opens a new tab from the
- * dashboard. With `newTab` it always opens a new tab.
+ * (keeping its id), keeps an active draft as is, and opens a new tab from a
+ * library or book. With `newTab` it always opens a new tab.
  */
 export function openDraft(
   state: TabState,
@@ -259,7 +256,7 @@ export function promoteDraft(
   };
 }
 
-/** Applies a route: focus or open what it names, or focus the dashboard. */
+/** Applies a route: focus or open what it names; home is an empty chat. */
 export function applyTarget(
   state: TabState,
   target: TabTarget,
@@ -268,42 +265,56 @@ export function applyTarget(
   if (target.kind === "chat") return openChat(state, target.id, newId);
   if (target.kind === "library") return openLibrary(state, newId);
   if (target.kind === "book") return openBook(state, target.id, newId);
-  if (target.kind === "dashboard") {
-    return { tabs: state.tabs, activeTabId: DASHBOARD_ID };
+  if (target.kind === "home") {
+    return openDraft(state, newId, { newTab: !isDraft(activeOf(state)) });
   }
   const tab = state.tabs.find((t) => t.id === target.id);
-  if (tab?.kind === "dashboard") return { ...state, activeTabId: tab.id };
   if (isDraft(tab)) return { tabs: state.tabs, activeTabId: tab.id };
   // History back to a tab that was a draft, or to a closed draft.
   if (tab) return replaceTab(state, tab.id, { id: tab.id, kind: "draft" });
   return draftAt(state, target.id, false);
 }
 
-/** Right neighbour, else left; the dashboard as the last resort. */
-export function neighbour(tabs: readonly Tab[], tabId: string): Tab {
+/** Right neighbour, else left; none for the last tab. */
+export function neighbour(
+  tabs: readonly Tab[],
+  tabId: string,
+): Tab | undefined {
   const i = tabs.findIndex((t) => t.id === tabId);
-  return tabs[i + 1] ?? tabs[i - 1] ?? DASHBOARD;
+  return tabs[i + 1] ?? tabs[i - 1];
 }
 
-export function closeTab(state: TabState, tabId: string): TabState {
-  if (tabId === DASHBOARD_ID || !state.tabs.some((t) => t.id === tabId)) {
-    return state;
+/**
+ * Closes a tab. The strip is never empty: closing the last tab leaves a new
+ * draft, and closing a lone draft changes nothing.
+ */
+export function closeTab(
+  state: TabState,
+  tabId: string,
+  newId: () => string,
+): TabState {
+  const tab = state.tabs.find((t) => t.id === tabId);
+  if (!tab) return state;
+  if (state.tabs.length === 1) {
+    if (isDraft(tab)) return state;
+    const draft: Tab = { id: newId(), kind: "draft" };
+    return { tabs: [draft], activeTabId: draft.id };
   }
   const activeTabId =
     state.activeTabId === tabId
-      ? neighbour(state.tabs, tabId).id
+      ? (neighbour(state.tabs, tabId)?.id ?? "")
       : state.activeTabId;
   return { tabs: state.tabs.filter((t) => t.id !== tabId), activeTabId };
 }
 
-/** Keeps only `keep(tab, index)` (and the dashboard); focus moves to `tabId` if lost. */
+/** Keeps only `keep(tab, index)`; focus moves to `tabId` if lost. */
 function closeWhere(
   state: TabState,
   tabId: string,
   keep: (tab: Tab, i: number) => boolean,
 ): TabState {
   if (!state.tabs.some((t) => t.id === tabId)) return state;
-  const tabs = state.tabs.filter((t, i) => t.id === DASHBOARD_ID || keep(t, i));
+  const tabs = state.tabs.filter(keep);
   if (tabs.length === state.tabs.length) return state;
   const activeTabId = tabs.some((t) => t.id === state.activeTabId)
     ? state.activeTabId
@@ -311,7 +322,7 @@ function closeWhere(
   return { tabs, activeTabId };
 }
 
-/** Closes every tab but this one (the dashboard always stays). */
+/** Closes every tab but this one. */
 export function closeOthers(state: TabState, tabId: string): TabState {
   return closeWhere(state, tabId, (t) => t.id === tabId);
 }
@@ -321,15 +332,14 @@ export function closeToRight(state: TabState, tabId: string): TabState {
   return closeWhere(state, tabId, (_, i) => i <= at);
 }
 
-/** Reorders chat tabs; the dashboard stays first. */
 export function moveTab(
   tabs: readonly Tab[],
   from: number,
   to: number,
 ): readonly Tab[] {
   const last = tabs.length - 1;
-  const target = Math.min(Math.max(to, 1), last);
-  if (from < 1 || from > last || from === target) return tabs;
+  const target = Math.min(Math.max(to, 0), last);
+  if (from < 0 || from > last || from === target) return tabs;
   const next = [...tabs];
   const [tab] = next.splice(from, 1);
   next.splice(target, 0, tab);
@@ -352,7 +362,7 @@ export type SavedTab =
   | { kind: "book"; id: string }
   | { kind: "library" };
 
-/** Saved tabs; `active` is 0 for the dashboard, else the tab's index + 1. */
+/** Saved tabs; `active` is 0 when a draft was active, else the tab's index + 1. */
 export type SavedTabs = { tabs: SavedTab[]; active: number };
 
 function saved(tab: Tab): SavedTab | null {
@@ -362,7 +372,7 @@ function saved(tab: Tab): SavedTab | null {
   return null;
 }
 
-/** Drafts are not saved; an active draft saves the dashboard as active. */
+/** Drafts are not saved; an active draft saves `active: 0`. */
 export function serialize(state: TabState): SavedTabs {
   const tabs: SavedTab[] = [];
   let active = 0;
@@ -395,7 +405,7 @@ function savedEntries(value: unknown): { tabs: unknown[]; active: unknown } {
 
 /**
  * Rebuilds saved tabs, dropping chats and books that no longer exist (and
- * duplicates). A dropped active tab falls back to the dashboard.
+ * duplicates). No active tab ("") when the saved one was dropped or a draft.
  */
 export function restore(
   value: unknown,
@@ -403,8 +413,8 @@ export function restore(
   newId: () => string,
 ): TabState {
   const { tabs: entries, active } = savedEntries(value);
-  const tabs: Tab[] = [DASHBOARD];
-  let activeTabId = DASHBOARD_ID;
+  const tabs: Tab[] = [];
+  let activeTabId = "";
   const seen = new Set<string>();
   entries.forEach((entry, i) => {
     if (!entry || typeof entry !== "object") return;

@@ -1,16 +1,25 @@
 <script setup lang="ts">
-withDefaults(defineProps<{ size?: "sm" | "md" }>(), { size: "md" });
+withDefaults(defineProps<{ size?: "sm" | "md" | "lg" }>(), { size: "md" });
+
+const sizes = { sm: "size-5", md: "size-7", lg: "size-12" };
 </script>
 
+<!--
+  The mark lives once, in public/pippo.svg (also the favicon). Used as a mask,
+  its shape takes the theme accent here and the "p" shows the surface behind.
+-->
 <template>
-  <div
-    class="flex shrink-0 items-center justify-center rounded-md bg-primary text-inverted"
-    :class="size === 'sm' ? 'size-5' : 'size-7'"
+  <span
+    class="logo shrink-0 bg-primary"
+    :class="sizes[size]"
     aria-hidden="true"
-  >
-    <UIcon
-      name="i-lucide-sparkles"
-      :class="size === 'sm' ? 'size-3' : 'size-4'"
-    />
-  </div>
+  />
 </template>
+
+<style scoped>
+.logo {
+  display: block;
+  mask: url("/pippo.svg") center / contain no-repeat;
+  -webkit-mask: url("/pippo.svg") center / contain no-repeat;
+}
+</style>

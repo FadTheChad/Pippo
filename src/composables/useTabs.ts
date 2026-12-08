@@ -41,11 +41,16 @@ function start() {
   if (started) return;
   started = true;
   effectScope(true).run(() => {
-    // The route decides what is shown; the tab list follows it.
+    // The route decides what is shown; the tab list follows it. Home has
+    // no tab of its own: it becomes an empty chat at its own URL.
     watch(
       () => router.currentRoute.value,
       () => {
-        state.value = T.applyTarget(state.value, routeTarget(), newId);
+        const target = routeTarget();
+        state.value = T.applyTarget(state.value, target, newId);
+        if (target.kind === "home" && activeTab.value) {
+          void navigate(T.tabPath(activeTab.value), true);
+        }
       },
       { immediate: true },
     );
@@ -109,10 +114,6 @@ async function promoteDraft(tabId: string, conversationId: string) {
   }
 }
 
-async function openDashboard() {
-  await navigate("/");
-}
-
 async function activate(tabId: string) {
   const tab = tabs.value.find((t) => t.id === tabId);
   if (tab) await navigate(T.tabPath(tab));
@@ -128,7 +129,7 @@ async function apply(next: T.TabState) {
 }
 
 async function closeTab(tabId: string) {
-  await apply(T.closeTab(state.value, tabId));
+  await apply(T.closeTab(state.value, tabId, newId));
 }
 
 async function closeOthers(tabId: string) {
@@ -165,7 +166,8 @@ async function jump(n: number) {
 
 /**
  * Restores saved tabs once chats and books have loaded, when the setting is on.
- * The tab for the current route is kept.
+ * A page route opens alongside them; the startup empty chat gives way to the
+ * saved active tab, if there is one.
  */
 async function restore(
   chatExists: (conversationId: string) => boolean,
@@ -182,13 +184,9 @@ async function restore(
   }
   let next = T.restore(saved, { chat: chatExists, book: bookExists }, newId);
   const target = routeTarget();
-  if (target.kind === "chat") next = T.addChat(next, target.id, newId);
-  if (target.kind !== "dashboard") {
-    next = T.applyTarget(
-      { ...next, activeTabId: T.DASHBOARD_ID },
-      target,
-      newId,
-    );
+  const emptyChat = target.kind === "draft" || target.kind === "home";
+  if (!emptyChat || !next.activeTabId) {
+    next = T.applyTarget({ ...next, activeTabId: "" }, target, newId);
   }
   state.value = next;
   const active = T.activeOf(next);
@@ -207,7 +205,6 @@ export function useTabs() {
     openBook,
     openDraft,
     promoteDraft,
-    openDashboard,
     closeTab,
     closeOthers,
     closeToRight,

@@ -1,7 +1,4 @@
-<script setup lang="ts">
-import DashboardView from "../components/DashboardView.vue";
-</script>
-
+<!-- Home has no page: `useTabs` swaps it for an empty chat right away. -->
 <template>
-  <DashboardView />
+  <div class="h-full flex-1 bg-default" />
 </template>

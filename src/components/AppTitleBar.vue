@@ -12,7 +12,7 @@ const showControls = computed(() => isTauri && !isMac && !fullscreen.value);
 <template>
   <header
     data-tauri-drag-region
-    class="fixed inset-x-0 top-0 z-40 flex h-(--titlebar-height) items-center border-b border-default bg-muted select-none"
+    class="fixed inset-x-0 top-0 z-40 flex h-(--titlebar-height) items-center border-b border-muted bg-muted select-none"
     :class="isMac && !fullscreen ? 'pl-19' : 'pl-1.5'"
   >
     <TabBar class="shrink" />

@@ -65,7 +65,8 @@ pub async fn stream_response(
 fn preamble(now_ms: i64, has_books: bool) -> String {
     let mut prompt = format!(
         "You are Pippo, a helpful assistant in a desktop app. Answer in Markdown. \
-         Today's date is {} (UTC).",
+         Today's date is {} (UTC). Write math as LaTeX: $...$ inline and $$...$$ on \
+         their own lines for display; escape a literal dollar sign as \\$.",
         utc_date(now_ms)
     );
     if has_books {

@@ -1,3 +1,4 @@
+import "@comark/plugin-katex/katex.css";
 import ui from "@nuxt/ui/vue-plugin";
 import { createApp } from "vue";
 

@@ -375,6 +375,10 @@ body {
 
 /* Markdown prose */
 @layer components {
+  .katex-display {
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
   .prose pre {
     border: 1px solid var(--ui-border);
     border-radius: var(--radius-md);

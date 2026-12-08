@@ -126,7 +126,8 @@ fn system_prompt(instructions: Option<&str>) -> String {
          definitions and the examples the text gives. Only use facts from the \
          text; never invent or add outside facts. Write in the same language as \
          the source text. Do not start with the section title as a heading; it is \
-         shown separately. Output only the notes.",
+         shown separately. Output only the notes. Write math as LaTeX: $...$ inline and \
+         $$...$$ on their own lines for display; escape a literal dollar sign as \\$.",
     );
     if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         prompt.push_str("\n\nAdditional instructions from the user:\n");

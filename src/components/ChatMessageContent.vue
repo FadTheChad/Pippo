@@ -1,3 +1,11 @@
+<script lang="ts">
+import { Math as ComarkMath } from "@comark/plugin-katex/vue";
+import { caret } from "comark/effects";
+
+const markdownComponents = { math: ComarkMath };
+const assistantEffects = [caret()];
+</script>
+
 <script setup lang="ts">
 import { Markdown } from "@comark/vue";
 import { isPartStreaming, isToolStreaming } from "@nuxt/ui/utils/ai";
@@ -34,6 +42,7 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
             :value="part.text"
             :streaming="streaming && isPartStreaming(part)"
             :plugins="markdownPlugins"
+            :components="markdownComponents"
             class="prose max-w-none *:first:mt-0 *:last:mb-0"
           />
           <template #fallback>
@@ -72,8 +81,9 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
             :value="part.text"
             :streaming="streaming && isPartStreaming(part)"
             :plugins="markdownPlugins"
+            :components="markdownComponents"
             class="prose max-w-none *:first:mt-0 *:last:mb-0"
-            :caret="streaming && isPartStreaming(part)"
+            :effects="assistantEffects"
           />
           <template #fallback>
             <div class="flex w-full flex-col gap-2">

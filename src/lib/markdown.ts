@@ -1,5 +1,6 @@
+import math from "@comark/plugin-katex";
+import shiki from "@comark/plugin-shiki";
 import security from "@comark/vue/plugins/security";
-import shiki from "@comark/vue/plugins/shiki";
 import bash from "@shikijs/langs/bash";
 import c from "@shikijs/langs/c";
 import cpp from "@shikijs/langs/cpp";
@@ -35,19 +36,6 @@ import { createCssVariablesTheme } from "shiki/core";
 const codeTheme = createCssVariablesTheme({ name: "pippo" });
 
 export const markdownPlugins = [
-  security({
-    blockedTags: [
-      "script",
-      "style",
-      "iframe",
-      "object",
-      "embed",
-      "form",
-      "link",
-      "base",
-      "meta",
-    ],
-  }),
   shiki({
     registerDefaultThemes: false,
     registerDefaultLanguages: false,
@@ -82,6 +70,20 @@ export const markdownPlugins = [
       vue,
       xml,
       yaml,
+    ],
+  }),
+  math({ brackets: true }),
+  security({
+    blockedTags: [
+      "script",
+      "style",
+      "iframe",
+      "object",
+      "embed",
+      "form",
+      "link",
+      "base",
+      "meta",
     ],
   }),
 ];

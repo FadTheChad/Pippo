@@ -2,6 +2,7 @@
 import type { CommandPaletteGroup, CommandPaletteItem } from "@nuxt/ui";
 import { computed, onMounted } from "vue";
 import AppTitleBar from "./components/AppTitleBar.vue";
+import ConnectWizard from "./components/ConnectWizard.vue";
 import ConversationSidebar from "./components/ConversationSidebar.vue";
 import DeleteConfirmModal from "./components/DeleteConfirmModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
@@ -231,5 +232,6 @@ onMounted(async () => {
       </template>
     </UModal>
     <SettingsModal />
+    <ConnectWizard />
   </UApp>
 </template>

@@ -13,6 +13,7 @@ import {
   onScopeDispose,
   ref,
   shallowRef,
+  useId,
   useTemplateRef,
   watch,
 } from "vue";
@@ -21,26 +22,48 @@ import {
   type ChatSession,
   useChatSessions,
 } from "../composables/useChatSessions";
+import { useConnectWizard } from "../composables/useConnectWizard";
+import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
 import { useDrafts } from "../composables/useDrafts";
+import { useLibrary } from "../composables/useLibrary";
+import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import { useTabs } from "../composables/useTabs";
+import {
+  COMMANDS,
+  type CommandId,
+  matchCommands,
+  parseSlash,
+} from "../lib/commands";
 import { lastWithRole, textOf } from "../lib/messages";
 import { notifyError } from "../lib/notify";
 import { ChatError, errorText } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
 import ModelPicker from "./ModelPicker.vue";
+import SlashCommandMenu from "./SlashCommandMenu.vue";
 
 // A draft (`draftId`, no `conversationId`) has no chat until its first send.
 const props = defineProps<{ conversationId?: string; draftId?: string }>();
 
 const id = ref(props.conversationId ?? null);
 const draftKey = props.conversationId ?? `new:${props.draftId}`;
-const { openProviderSettings: openSettings } = useSettings();
+const { openProviderSettings, openSettings, settingsSection } = useSettings();
 const { usable: hasModel } = useChatModel(id);
-const { createConversation, remove } = useConversations();
-const { promptFocus, promoteDraft } = useTabs();
+const {
+  conversations,
+  create,
+  createConversation,
+  remove,
+  togglePin,
+  exportMarkdown,
+} = useConversations();
+const { renameRequest } = useConversationMenu();
+const { start: connect } = useConnectWizard();
+const { providers } = useProviders();
+const { pickAndImport } = useLibrary();
+const { promptFocus, promoteDraft, openLibrary } = useTabs();
 const drafts = useDrafts();
 const reducedMotion = usePreferredReducedMotion();
 
@@ -120,6 +143,110 @@ const lastAssistantId = computed(
 );
 const lastUserId = computed(() => lastWithRole(messages.value, "user")?.id);
 
+const listId = `chat-commands-${useId()}`;
+const promptFocused = ref(false);
+const activeCommand = ref(0);
+const modelPickerOpen = ref(false);
+const query = computed(() => parseSlash(input.value));
+const commandContext = computed(() => ({
+  isDraft: !props.conversationId,
+  pinned: conversations.value.find((c) => c.id === id.value)?.pinned ?? false,
+  canRegenerate: !!chat.value && !locked.value && !!lastAssistantId.value,
+}));
+const matches = computed(() =>
+  query.value === null ? [] : matchCommands(query.value, commandContext.value),
+);
+// Escape keeps both the draft and textarea focus. A new edit or focus reopens it.
+const dismissed = ref(false);
+const menuOpen = computed({
+  get: () =>
+    promptFocused.value && !dismissed.value && matches.value.length > 0,
+  set: (open: boolean) => {
+    dismissed.value = !open;
+  },
+});
+watch([input, promptFocused], () => {
+  dismissed.value = false;
+});
+watch(matches, () => {
+  activeCommand.value = 0;
+});
+
+async function selectCommand(command: CommandId) {
+  if (!menuOpen.value || !matches.value.some((item) => item.id === command))
+    return;
+  input.value = "";
+  switch (command) {
+    case "connect":
+      return connect(id.value ?? undefined);
+    case "model":
+      if (providers.value.length) modelPickerOpen.value = true;
+      else connect(id.value ?? undefined);
+      return;
+    case "new":
+      await create();
+      break;
+    case "rename":
+      renameRequest.value = id.value;
+      return;
+    case "pin":
+      if (id.value) await togglePin(id.value);
+      break;
+    case "export":
+      if (id.value) await exportMarkdown(id.value);
+      break;
+    case "regenerate":
+      regenerate();
+      break;
+    case "import":
+      await openLibrary();
+      await pickAndImport();
+      return;
+    case "theme":
+      openSettings();
+      settingsSection.value = "themes";
+      return;
+    case "settings":
+      return openSettings();
+  }
+  await nextTick();
+  focusPrompt();
+}
+
+function onCommandKey(event: KeyboardEvent) {
+  if (
+    !menuOpen.value ||
+    event.isComposing ||
+    event.keyCode === 229 ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  )
+    return;
+  const count = matches.value.length;
+  switch (event.key) {
+    case "ArrowDown":
+      activeCommand.value = (activeCommand.value + 1) % count;
+      break;
+    case "ArrowUp":
+      activeCommand.value = (activeCommand.value + count - 1) % count;
+      break;
+    case "Enter": {
+      const item = matches.value[activeCommand.value];
+      if (item) void selectCommand(item.id);
+      break;
+    }
+    case "Escape":
+      menuOpen.value = false;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 const notConfigured = computed(
   () =>
     error.value instanceof ChatError && error.value.kind === "notConfigured",
@@ -150,6 +277,7 @@ function focusPrompt(cursorAtEnd = false) {
 watch(promptFocus, () => focusPrompt(true));
 
 function onSubmit() {
+  if (menuOpen.value && COMMANDS.some((cmd) => cmd.id === query.value)) return;
   if (!chat.value) {
     void startChat();
     return;
@@ -403,7 +531,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
           :description="errorMessage"
           :actions="[
             notConfigured
-              ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: openSettings }
+              ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: openProviderSettings }
               : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', onClick: regenerate },
           ]"
           @update:open="clearError()"
@@ -434,34 +562,64 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
           </div>
         </Transition>
 
-        <UChatPrompt
-          ref="promptRef"
-          v-model="input"
-          :status="status"
-          :disabled="!loaded"
-          variant="naked"
-          :rows="1"
-          :maxrows="8"
-          placeholder="Message Pippo…"
-          class="prompt-surface"
-          :ui="{
+        <UPopover
+          v-model:open="menuOpen"
+          :modal="false"
+          :dismissible="false"
+          :content="{ side: 'top', align: 'start', sideOffset: 6, onOpenAutoFocus: e => e.preventDefault(), onCloseAutoFocus: e => e.preventDefault() }"
+          :ui="{ content: 'w-96 max-w-[calc(100vw-2rem)]' }"
+        >
+          <template #anchor>
+            <!-- biome-ignore lint/a11y/noStaticElementInteractions: Captures the focused textarea's keys before ChatPrompt handles them; this wrapper is not a control. -->
+            <div @keydown.capture="onCommandKey">
+              <UChatPrompt
+                ref="promptRef"
+                v-model="input"
+                :status="status"
+                :disabled="!loaded"
+                variant="naked"
+                :rows="1"
+                :maxrows="8"
+                placeholder="Message Pippo…"
+                aria-autocomplete="list"
+                :aria-controls="menuOpen ? listId : undefined"
+                :aria-activedescendant="menuOpen ? `${listId}-${activeCommand}` : undefined"
+                @focus="promptFocused = true"
+                @blur="promptFocused = false"
+                class="prompt-surface"
+                :ui="{
             body: 'items-center gap-2 px-1',
             base: 'px-2 py-1.5 text-base/6',
             footer: 'flex items-center justify-between gap-2 px-1 pt-1',
           }"
-          @submit="onSubmit"
-        >
-          <template #footer>
-            <ModelPicker :conversation-id="id ?? undefined" />
-            <UChatPromptSubmit
-              :status="status"
-              :disabled="!loaded || rewinding || !input.trim() || !hasModel"
-              class="rounded-xl"
-              @stop="stop"
-              @reload="regenerate"
+                @submit="onSubmit"
+              >
+                <template #footer>
+                  <ModelPicker
+                    v-model:open="modelPickerOpen"
+                    :conversation-id="id ?? undefined"
+                  />
+                  <UChatPromptSubmit
+                    :status="status"
+                    :disabled="!loaded || rewinding || !input.trim() || !hasModel"
+                    class="rounded-xl"
+                    @stop="stop"
+                    @reload="regenerate"
+                  />
+                </template>
+              </UChatPrompt>
+            </div>
+          </template>
+          <template #content>
+            <SlashCommandMenu
+              :items="matches"
+              :active="activeCommand"
+              :list-id="listId"
+              @hover="activeCommand = $event"
+              @select="selectCommand"
             />
           </template>
-        </UChatPrompt>
+        </UPopover>
 
         <p
           class="chat-hint mt-2 flex h-4 items-center justify-center gap-1.5 text-[11px] text-dimmed"

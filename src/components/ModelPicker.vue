@@ -2,6 +2,7 @@
 import { computed, ref, watch } from "vue";
 import type { ModelRef } from "../bindings";
 import { useChatModel } from "../composables/useChatModel";
+import { useConnectWizard } from "../composables/useConnectWizard";
 import { useModels } from "../composables/useModels";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
@@ -12,10 +13,11 @@ const props = defineProps<{ conversationId?: string }>();
 
 const { providers, loaded } = useProviders();
 const { lists, listModels } = useModels();
+const { start: connect } = useConnectWizard();
 const { openProviderSettings } = useSettings();
 const { model, pick } = useChatModel(() => props.conversationId);
 
-const open = ref(false);
+const open = defineModel<boolean>("open", { default: false });
 const search = ref("");
 
 const provider = computed(() =>
@@ -76,7 +78,7 @@ const groups = computed(() =>
     size="xs"
     icon="i-lucide-plug-zap"
     label="Connect a provider"
-    @click="openProviderSettings"
+    @click="connect(conversationId)"
   />
   <UPopover
     v-else-if="loaded"

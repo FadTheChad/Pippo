@@ -1,11 +1,11 @@
 <script setup lang="ts">
+import { useConnectWizard } from "../composables/useConnectWizard";
 import { useProviders } from "../composables/useProviders";
-import { useSettings } from "../composables/useSettings";
 import { greeting } from "../lib/greeting";
 import AppLogo from "./AppLogo.vue";
 
 const { providers, loaded } = useProviders();
-const { openProviderSettings } = useSettings();
+const { start } = useConnectWizard();
 
 const headline = greeting(new Date().getHours());
 </script>
@@ -26,7 +26,7 @@ const headline = greeting(new Date().getHours());
       trailing-icon="i-lucide-arrow-right"
       label="Connect a provider"
       class="pippo-rise text-muted"
-      @click="openProviderSettings"
+      @click="start()"
     />
   </div>
 </template>

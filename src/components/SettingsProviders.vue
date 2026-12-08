@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import type { FormError } from "@nuxt/ui";
 import { computed, reactive, ref, watch } from "vue";
 import type {
   ProviderDto_Serialize as ProviderDto,
@@ -8,7 +7,7 @@ import type {
 import { useModels } from "../composables/useModels";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
-import { isValidBaseUrl, kindInfo, providerKinds } from "../lib/providers";
+import { kindInfo, providerKinds, validateProvider } from "../lib/providers";
 import DeleteConfirmModal from "./DeleteConfirmModal.vue";
 
 const { providers, loaded, loadError, load, save, remove } = useProviders();
@@ -80,23 +79,10 @@ watch(settingsOpen, (open) => {
   if (!open) close();
 });
 
-function validate(s: typeof state): FormError[] {
-  const errors: FormError[] = [];
-  const name = s.name.trim();
-  if (!name) errors.push({ name: "name", message: "Enter a name" });
-  else if (name.length > 60) {
-    errors.push({ name: "name", message: "Use at most 60 characters" });
-  }
-  const url = s.baseUrl.trim();
-  if (url && !isValidBaseUrl(url)) {
-    errors.push({ name: "baseUrl", message: "Use a full http(s) URL" });
-  } else if (!url && info.value.needsBaseUrl) {
+function validate(s: typeof state) {
+  const errors = validateProvider(s, { keepingKey: keptKey.value });
+  if (errors.some((error) => error.name === "baseUrl"))
     showAdvanced.value = true;
-    errors.push({ name: "baseUrl", message: "Enter the server URL" });
-  }
-  if (info.value.needsKey && !keptKey.value && !s.apiKey.trim()) {
-    errors.push({ name: "apiKey", message: "Enter an API key" });
-  }
   return errors;
 }
 

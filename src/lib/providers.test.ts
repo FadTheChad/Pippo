@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ProviderKind } from "../bindings";
-import { isValidBaseUrl, kindInfo, providerKinds } from "./providers";
+import {
+  isValidBaseUrl,
+  kindInfo,
+  providerKinds,
+  validateProvider,
+} from "./providers";
 
 describe("provider kinds", () => {
   it("lists every backend kind once, keyed consistently", () => {
@@ -38,5 +43,50 @@ describe("isValidBaseUrl", () => {
     expect(isValidBaseUrl("localhost:1234")).toBe(false);
     expect(isValidBaseUrl("ftp://x")).toBe(false);
     expect(isValidBaseUrl("")).toBe(false);
+  });
+});
+
+describe("validateProvider", () => {
+  const state = {
+    kind: "openai" as ProviderKind,
+    name: "OpenAI",
+    baseUrl: "",
+    apiKey: "key",
+  };
+  const validate = (changes: Partial<typeof state>, keepingKey = false) =>
+    validateProvider({ ...state, ...changes }, { keepingKey });
+
+  it("requires a nonblank name of at most 60 trimmed characters", () => {
+    expect(validate({ name: "   " })).toEqual([
+      { name: "name", message: "Enter a name" },
+    ]);
+    expect(validate({ name: "x".repeat(61) })).toEqual([
+      { name: "name", message: "Use at most 60 characters" },
+    ]);
+    expect(validate({ name: ` ${"x".repeat(60)} ` })).toEqual([]);
+  });
+
+  it("checks supplied URLs and requires one for compatible servers", () => {
+    expect(validate({ baseUrl: "localhost:1234" })).toEqual([
+      { name: "baseUrl", message: "Use a full http(s) URL" },
+    ]);
+    expect(validate({ kind: "openaiCompatible", baseUrl: " " })).toEqual([
+      { name: "baseUrl", message: "Enter the server URL" },
+    ]);
+    expect(
+      validate({
+        kind: "openaiCompatible",
+        baseUrl: " http://localhost:1234/v1 ",
+        apiKey: "",
+      }),
+    ).toEqual([]);
+    expect(validate({ kind: "ollama", apiKey: "" })).toEqual([]);
+  });
+
+  it("requires a key unless keeping an existing one for a keyed provider", () => {
+    expect(validate({ apiKey: " " })).toEqual([
+      { name: "apiKey", message: "Enter an API key" },
+    ]);
+    expect(validate({ apiKey: "" }, true)).toEqual([]);
   });
 });

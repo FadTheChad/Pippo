@@ -76,3 +76,26 @@ export function kindInfo(kind: ProviderKind): ProviderKindInfo {
 export function isValidBaseUrl(url: string): boolean {
   return /^https?:\/\/\S+$/i.test(url.trim());
 }
+
+export function validateProvider(
+  state: { kind: ProviderKind; name: string; baseUrl: string; apiKey: string },
+  opts: { keepingKey: boolean },
+): { name: string; message: string }[] {
+  const errors: { name: string; message: string }[] = [];
+  const info = kindInfo(state.kind);
+  const name = state.name.trim();
+  if (!name) errors.push({ name: "name", message: "Enter a name" });
+  else if (name.length > 60) {
+    errors.push({ name: "name", message: "Use at most 60 characters" });
+  }
+  const url = state.baseUrl.trim();
+  if (url && !isValidBaseUrl(url)) {
+    errors.push({ name: "baseUrl", message: "Use a full http(s) URL" });
+  } else if (!url && info.needsBaseUrl) {
+    errors.push({ name: "baseUrl", message: "Enter the server URL" });
+  }
+  if (info.needsKey && !opts.keepingKey && !state.apiKey.trim()) {
+    errors.push({ name: "apiKey", message: "Enter an API key" });
+  }
+  return errors;
+}

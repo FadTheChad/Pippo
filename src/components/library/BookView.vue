@@ -280,14 +280,20 @@ function onDeleted(id: string) {
               :navigation-request="navigationRequest"
             />
           </div>
-          <NoteComposer
-            v-model:instructions="instructions"
-            :disabled="!canMake"
-            :generating="generating"
-            :progress="activeJob?.progress"
-            @make="makeNotes"
-            @stop="stopNotes"
-          />
+          <!-- Matches the surface above so the prompt rests on it, not on a bar. -->
+          <div
+            class="shrink-0 px-4 pt-2 pb-5 sm:px-6"
+            :class="activeNote ? 'bg-default' : 'bg-muted'"
+          >
+            <NoteComposer
+              v-model:instructions="instructions"
+              :disabled="!canMake"
+              :generating="generating"
+              :progress="activeJob?.progress"
+              @make="makeNotes"
+              @stop="stopNotes"
+            />
+          </div>
         </section>
       </div>
     </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { TreeItem } from "@nuxt/ui";
-import type { TreeItemSelectEvent } from "reka-ui";
+import type { TreeItemSelectEvent, TreeItemToggleEvent } from "reka-ui";
 import { computed } from "vue";
 import type { SectionDto } from "../../../bindings";
 import {
@@ -23,23 +23,26 @@ const props = defineProps<{
 const emit = defineEmits<{ read: [sectionId: string] }>();
 const selection = defineModel<NoteSelection>("selection", { required: true });
 
-const items = computed<BookTreeItem[]>(() =>
-  props.sections
+const items = computed<BookTreeItem[]>(() => {
+  const toItem = (section: SectionDto): BookTreeItem => ({
+    id: section.id,
+    label: section.title,
+    section,
+    class:
+      section.id === props.activeSectionId
+        ? "text-primary before:bg-primary/10 hover:text-primary hover:before:bg-primary/15"
+        : undefined,
+  });
+  return props.sections
     .filter((section) => section.depth === 0)
     .map((section) => ({
-      id: section.id,
-      label: section.title,
-      section,
+      ...toItem(section),
       defaultExpanded: true,
       children: props.sections
         .filter((child) => child.parentId === section.id)
-        .map((child) => ({
-          id: child.id,
-          label: child.title,
-          section: child,
-        })),
-    })),
-);
+        .map(toItem),
+    }));
+});
 
 const flatItems = computed(() =>
   items.value.flatMap((item) => [item, ...(item.children ?? [])]),
@@ -74,8 +77,15 @@ const wholeBook = computed({
 
 const count = computed(() => selectionCount(props.sections, selection.value));
 
+// A row click opens its section; the checkbox selects and the chevron expands.
 function onSelect(event: TreeItemSelectEvent<BookTreeItem>) {
-  // The checkbox handles selection; the title and expander have other jobs.
+  const { originalEvent, value } = event.detail;
+  if (originalEvent.type !== "click") return;
+  event.preventDefault();
+  if (value) emit("read", value.id);
+}
+
+function onToggle(event: TreeItemToggleEvent<BookTreeItem>) {
   if (event.detail.originalEvent.type === "click") event.preventDefault();
 }
 
@@ -112,10 +122,11 @@ function pages(section: SectionDto) {
       :ui="{
         listWithChildren: 'ms-3.5',
         itemWithChildren: 'ps-1',
-        link: 'min-w-0 gap-1 px-1.5',
-        linkLabel: 'min-w-0 flex-1',
+        link: 'min-w-0 gap-2 px-1.5 text-default before:bg-transparent hover:text-highlighted hover:before:bg-elevated/70',
+        linkLabel: 'flex min-w-0 flex-1 items-baseline gap-2',
       }"
       @select="onSelect"
+      @toggle="onToggle"
     >
       <template #item-leading="{ item, selected, indeterminate, handleSelect }">
         <UCheckbox
@@ -136,21 +147,35 @@ function pages(section: SectionDto) {
       </template>
 
       <template #item-label="{ item }">
-        <button
-          type="button"
-          class="flex min-w-0 flex-1 items-baseline gap-2 rounded-sm px-1 py-0.5 text-left"
-          :class="
-            activeSectionId === item.id
-              ? 'text-primary'
-              : 'text-default hover:text-highlighted'
-          "
-          @click.stop="emit('read', item.id)"
+        <span
+          class="min-w-0 flex-1 truncate"
+          :aria-current="activeSectionId === item.id ? 'true' : undefined"
         >
-          <span class="min-w-0 flex-1 truncate">{{ item.section.title }}</span>
-          <span class="shrink-0 text-[10px] font-normal text-dimmed">
-            {{ pages(item.section) }}
-          </span>
-        </button>
+          {{ item.section.title }}
+        </span>
+        <span class="shrink-0 text-[10px] font-normal text-dimmed">
+          {{ pages(item.section) }}
+        </span>
+      </template>
+
+      <template #item-trailing="{ item, expanded, handleToggle }">
+        <UButton
+          v-if="item.children?.length"
+          icon="i-lucide-chevron-down"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          tabindex="-1"
+          :aria-label="`${expanded ? 'Collapse' : 'Expand'} ${item.section.title}`"
+          :ui="{
+            leadingIcon: [
+              'size-3.5 transition-transform duration-200 motion-reduce:transition-none',
+              expanded && 'rotate-180',
+            ],
+          }"
+          class="-me-1 p-0.5"
+          @click.stop="handleToggle"
+        />
       </template>
     </UTree>
   </section>

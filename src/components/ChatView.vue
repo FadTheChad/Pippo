@@ -443,7 +443,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
           :rows="1"
           :maxrows="8"
           placeholder="Message Pippo…"
-          class="acrylic pointer-events-auto rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25"
+          class="prompt-surface"
           :ui="{
             body: 'items-center gap-2 px-1',
             base: 'px-2 py-1.5 text-base/6',

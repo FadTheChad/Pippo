@@ -313,6 +313,10 @@ body {
   backdrop-filter: blur(20px) saturate(1.5);
   -webkit-backdrop-filter: blur(20px) saturate(1.5);
 }
+/* The floating prompt shell shared by chat and note composer. */
+@utility prompt-surface {
+  @apply acrylic pointer-events-auto rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25;
+}
 .pippo-rise,
 .fade-in {
   animation: pippo-rise 0.22s var(--ease-soft) both;

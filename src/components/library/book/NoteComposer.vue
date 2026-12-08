@@ -19,46 +19,50 @@ function submit() {
 </script>
 
 <template>
-  <form class="shrink-0 border-t border-default p-3" @submit.prevent="submit">
-    <div
-      class="rounded-lg ring ring-default transition-shadow focus-within:ring-primary/60"
+  <div class="mx-auto w-full max-w-3xl">
+    <!-- Instructions are optional, so the button submits even when empty. -->
+    <UChatPrompt
+      v-model="instructions"
+      :status="generating ? 'streaming' : 'ready'"
+      :disabled="generating"
+      variant="naked"
+      :rows="1"
+      :maxrows="4"
+      aria-label="Optional note instructions"
+      placeholder="Instructions for these notes (optional)"
+      class="prompt-surface"
+      :ui="{
+        body: 'items-center gap-2 px-1',
+        base: 'px-2 py-1.5 text-sm/6',
+        footer: 'flex items-center justify-between gap-2 px-1 pt-1',
+      }"
+      @submit="submit"
     >
-      <UTextarea
-        v-model="instructions"
-        aria-label="Optional note instructions"
-        placeholder="Instructions for these notes (optional)"
-        variant="none"
-        autoresize
-        :rows="1"
-        :maxrows="3"
-        :disabled="generating"
-        class="w-full px-1 pt-1"
-        :ui="{ base: 'px-2 py-1.5 text-sm/5' }"
-      />
-      <div class="flex items-center justify-between gap-3 px-1.5 pb-1.5">
+      <template #footer>
         <ModelPicker />
         <UButton
           v-if="generating"
-          type="button"
           label="Stop"
           icon="i-lucide-square"
           color="neutral"
           variant="outline"
           size="sm"
+          class="rounded-xl"
           @click="emit('stop')"
         />
         <UButton
           v-else
-          type="submit"
           label="Make notes"
           icon="i-lucide-sparkles"
           size="sm"
+          class="rounded-xl"
           :disabled="disabled"
+          @click="submit"
         />
-      </div>
-    </div>
+      </template>
+    </UChatPrompt>
 
-    <div v-if="generating" class="mt-2 flex items-center gap-3 px-1">
+    <div v-if="generating" class="mt-2 flex items-center gap-3 px-3">
       <UProgress
         :model-value="progress ? progress.index + 1 : null"
         :max="progress?.total || 100"
@@ -76,5 +80,5 @@ function submit() {
         {{ progress.title }}
       </span>
     </div>
-  </form>
+  </div>
 </template>

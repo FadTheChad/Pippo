@@ -69,6 +69,9 @@ pub enum NoteEvent {
     TextDelta {
         text: String,
     },
+    ReasoningDelta {
+        text: String,
+    },
     #[serde(untagged)]
     Finished(FinalEvent),
 }

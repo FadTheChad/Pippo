@@ -3,6 +3,7 @@ import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import type { UIMessage } from "ai";
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { commands, type NoteDto } from "../../../bindings";
+import type { NoteJob } from "../../../composables/useNoteJobs";
 import { type NoteProgress, noteProgressText } from "../../../lib/notes";
 import { notify, notifyError } from "../../../lib/notify";
 import ChatMessageContent from "../../ChatMessageContent.vue";
@@ -11,7 +12,8 @@ import DeleteConfirmModal from "../../DeleteConfirmModal.vue";
 const props = defineProps<{
   note: NoteDto;
   progress?: NoteProgress | null;
-  streamError?: string;
+  phase?: NoteJob["phase"];
+  reasoning?: string;
 }>();
 const emit = defineEmits<{
   saved: [id: string, title: string, content: string];
@@ -129,9 +131,9 @@ onScopeDispose(() => clearTimeout(copyTimer));
 </script>
 
 <template>
-  <article class="h-full overflow-y-auto px-6 py-8 sm:px-10">
-    <div class="mx-auto w-full max-w-3xl">
-      <header class="mb-7 border-b border-default pb-4">
+  <article class="flex h-full flex-col">
+    <div class="shrink-0 px-6 pt-8 sm:px-10">
+      <header class="mx-auto w-full max-w-3xl border-b border-default pb-4">
         <UInput
           v-if="editing"
           v-model="editTitle"
@@ -153,7 +155,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
             >
               {{
                 generating
-                  ? `Writing notes · ${progressText}`
+                  ? `${phase === 'thinking' ? 'Thinking' : 'Writing notes'} · ${progressText}`
                   : note.status === "failed"
                     ? "Generation failed"
                     : "Generation stopped"
@@ -211,57 +213,76 @@ onScopeDispose(() => clearTimeout(copyTimer));
           :get-value-text="() => progressText"
         />
       </header>
-
-      <UAlert
-        v-if="streamError"
-        class="mb-5"
-        title="Could not finish these notes"
-        :description="streamError"
-        color="error"
-        variant="subtle"
-        icon="i-lucide-circle-alert"
-      />
-
-      <div v-if="editing" class="flex flex-col gap-3">
-        <UTextarea
-          v-model="editContent"
-          aria-label="Note Markdown"
-          autoresize
-          :rows="16"
-          :maxrows="36"
-          class="w-full"
-          :ui="{ base: 'font-mono text-sm/6' }"
+    </div>
+    <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-8 sm:px-10">
+      <div class="mx-auto w-full max-w-3xl pt-6">
+        <UAlert
+          v-if="note.status === 'failed' && note.error"
+          class="mb-5"
+          title="Could not finish these notes"
+          :description="note.error"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
         />
-        <div class="flex justify-end gap-2">
-          <UButton
-            label="Cancel"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            :disabled="saving"
-            @click="editing = false"
-          />
-          <UButton
-            label="Save"
-            size="sm"
-            :loading="saving"
-            :disabled="!editTitle.trim()"
-            @click="saveEdit"
-          />
-        </div>
-      </div>
 
-      <UChatShimmer
-        v-else-if="generating && !note.content"
-        text="Writing notes…"
-        class="text-sm"
-      />
-      <ChatMessageContent
-        v-else-if="note.content"
-        :message="message"
-        :streaming="generating"
-      />
-      <p v-else class="text-sm text-dimmed">These notes are empty.</p>
+        <UChatReasoning
+          v-if="generating && phase === 'thinking' && reasoning"
+          :text="reasoning"
+          streaming
+          :auto-open="false"
+          icon="i-lucide-brain"
+          :ui="{
+          root: 'mb-3',
+          body: 'ml-1 max-h-72 border-l border-default pl-4 text-muted',
+        }"
+        >
+          <p class="whitespace-pre-wrap">{{ reasoning }}</p>
+        </UChatReasoning>
+
+        <div v-if="editing" class="flex flex-col gap-3">
+          <UTextarea
+            v-model="editContent"
+            aria-label="Note Markdown"
+            autoresize
+            :rows="16"
+            :maxrows="36"
+            class="w-full"
+            :ui="{ base: 'font-mono text-sm/6' }"
+          />
+          <div class="flex justify-end gap-2">
+            <UButton
+              label="Cancel"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              :disabled="saving"
+              @click="editing = false"
+            />
+            <UButton
+              label="Save"
+              size="sm"
+              :loading="saving"
+              :disabled="!editTitle.trim()"
+              @click="saveEdit"
+            />
+          </div>
+        </div>
+
+        <UChatShimmer
+          v-else-if="generating && !note.content && phase !== 'thinking'"
+          text="Writing notes…"
+          class="text-sm"
+        />
+        <ChatMessageContent
+          v-else-if="note.content"
+          :message="message"
+          :streaming="generating"
+        />
+        <p v-else-if="!generating" class="text-sm text-dimmed">
+          These notes are empty.
+        </p>
+      </div>
     </div>
 
     <DeleteConfirmModal

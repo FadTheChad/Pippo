@@ -213,6 +213,7 @@ export type NoteDto_Deserialize = {
 	content: string,
 	sectionIds: string[],
 	status: NoteStatus,
+	error?: string | null,
 	model?: ModelRef | null,
 	/**  Unix milliseconds. */
 	createdAt: number | null,
@@ -227,6 +228,7 @@ export type NoteDto_Serialize = {
 	content: string,
 	sectionIds: string[],
 	status: NoteStatus,
+	error: string | null,
 	model: ModelRef | null,
 	/**  Unix milliseconds. */
 	createdAt: number | null,
@@ -236,7 +238,7 @@ export type NoteDto_Serialize = {
 
 export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & { index?: never; sectionId?: never; text?: never; total?: never } | 
 /**  `index` is zero-based. */
-({ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number }) & { noteId?: never; text?: never } | ({ event: "textDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | FinalEvent;
+({ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number }) & { noteId?: never; text?: never } | ({ event: "textDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | ({ event: "reasoningDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | FinalEvent;
 
 export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
 

@@ -24,11 +24,13 @@ pub async fn update_note_content(
     id: &str,
     content: String,
     status: NoteStatus,
+    error: Option<String>,
 ) -> AppResult<()> {
     let mut note = get_note(db, id).await?;
     note.update()
         .content(content)
         .status(status)
+        .error(error)
         .updated_at(now_ms())
         .exec(&mut db.clone())
         .await?;
@@ -56,7 +58,8 @@ pub async fn delete_note(db: &Db, id: &str) -> AppResult<()> {
 /// Atomically mark and count the work interrupted by the previous shutdown.
 pub async fn fail_interrupted_notes(db: &Db) -> AppResult<u64> {
     Ok(toasty::sql::statement(
-        "UPDATE notes SET status = 'failed', updated_at = ?1 WHERE status = 'generating'",
+        "UPDATE notes SET status = 'failed', error = 'Interrupted when Pippo closed.', \
+         updated_at = ?1 WHERE status = 'generating'",
     )
     .bind(now_ms())
     .exec(&mut db.clone())

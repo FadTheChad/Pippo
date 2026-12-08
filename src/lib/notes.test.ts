@@ -82,6 +82,15 @@ describe("noteProgressText", () => {
     ).toBe("2 of 7");
   });
 
+  it("shows thinking alongside the current section count", () => {
+    expect(
+      noteProgressText(
+        { sectionId: "c1", title: "Alpha", index: 0, total: 3 },
+        "thinking",
+      ),
+    ).toBe("Thinking · 1 of 3");
+  });
+
   it("handles the period before the first section", () => {
     expect(noteProgressText(null)).toBe("Preparing");
     expect(

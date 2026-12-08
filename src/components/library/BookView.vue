@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onScopeDispose, ref, watch } from "vue";
 import { type BookDetailDto, commands, type NoteDto } from "../../bindings";
 import { useLibrary } from "../../composables/useLibrary";
 import { type NoteJob, useNoteJobs } from "../../composables/useNoteJobs";
@@ -30,6 +30,9 @@ const { touch } = useLibrary();
 const noteJobs = useNoteJobs();
 let loadAttempt = 0;
 
+watch(activeNoteId, (id) => noteJobs.setViewed(id), { immediate: true });
+onScopeDispose(() => noteJobs.setViewed(null));
+
 const sections = computed(() => detail.value?.sections ?? []);
 const activeSection = computed(
   () =>
@@ -48,6 +51,7 @@ function fromJob(job: NoteJob): NoteDto {
     content: job.content,
     sectionIds: [...job.sectionIds],
     status: job.status,
+    error: job.error || null,
     model: job.model,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
@@ -254,7 +258,8 @@ function onDeleted(id: string) {
               v-if="activeNote"
               :note="activeNote"
               :progress="activeJob?.progress"
-              :stream-error="activeJob?.error"
+              :phase="activeJob?.phase"
+              :reasoning="activeJob?.reasoning"
               @saved="onSaved"
               @deleted="onDeleted"
             />
@@ -276,6 +281,7 @@ function onDeleted(id: string) {
               :disabled="!canMake"
               :generating="generating"
               :progress="activeJob?.progress"
+              :phase="activeJob?.phase"
               @make="makeNotes"
               @stop="stopNotes"
             />

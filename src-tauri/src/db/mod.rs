@@ -55,9 +55,29 @@ mod tests {
         }
     }
 
-    async fn schema(db: &mut Db) -> Vec<Value> {
-        toasty::sql::query("SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE tbl_name != '__toasty_migrations' ORDER BY type, name")
-            .exec(db).await.unwrap()
+    async fn schema(db: &mut Db) -> (Vec<Value>, Vec<Value>) {
+        // SQLite rewrites CREATE TABLE formatting on ALTER. Compare the actual
+        // columns and indexes rather than the stored spelling of the DDL.
+        let columns = toasty::sql::query(
+            r#"SELECT t.name, c.name, c.type, c."notnull", c.dflt_value, c.pk
+               FROM sqlite_schema AS t CROSS JOIN pragma_table_info(t.name) AS c
+               WHERE t.type = 'table' AND t.name NOT IN ('__toasty_migrations', 'sqlite_sequence')
+               ORDER BY t.name, c.cid"#,
+        )
+        .exec(db)
+        .await
+        .unwrap();
+        let indexes = toasty::sql::query(
+            r#"SELECT t.name, i.name, i."unique", c.name
+               FROM sqlite_schema AS t CROSS JOIN pragma_index_list(t.name) AS i
+               CROSS JOIN pragma_index_info(i.name) AS c
+               WHERE t.type = 'table' AND t.name NOT IN ('__toasty_migrations', 'sqlite_sequence')
+               ORDER BY t.name, i.name, c.seqno"#,
+        )
+        .exec(db)
+        .await
+        .unwrap();
+        (columns, indexes)
     }
 
     #[tokio::test]

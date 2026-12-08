@@ -125,8 +125,8 @@ fn system_prompt(instructions: Option<&str>) -> String {
          subheadings (### or deeper), bullet points, **bold** key terms, clear \
          definitions and the examples the text gives. Only use facts from the \
          text; never invent or add outside facts. Write in the same language as \
-         the source text. Do not repeat the section title as a heading; it is \
-         already added. Output only the notes.",
+         the source text. Do not start with the section title as a heading; it is \
+         shown separately. Output only the notes.",
     );
     if let Some(extra) = instructions.map(str::trim).filter(|s| !s.is_empty()) {
         prompt.push_str("\n\nAdditional instructions from the user:\n");
@@ -158,6 +158,38 @@ pub struct NoteGeneration<'a> {
     pub book_title: &'a str,
     pub units: &'a [Unit],
     pub instructions: Option<&'a str>,
+}
+
+/// Markdown to prepend to the next non-empty text delta. Starting another
+/// part must not discard a heading that hasn't been written yet.
+enum NotePrefix<'a> {
+    Unit(Option<&'a str>),
+    Part,
+    None,
+}
+
+impl NotePrefix<'_> {
+    fn start_part(&mut self) {
+        if matches!(self, Self::None) {
+            *self = Self::Part;
+        }
+    }
+
+    fn text(&mut self, content: &mut String, text: String) -> Option<String> {
+        if text.is_empty() {
+            return None;
+        }
+        let delta = match std::mem::replace(self, Self::None) {
+            Self::Unit(Some(title)) => {
+                let separator = if content.is_empty() { "" } else { "\n\n" };
+                format!("{separator}## {title}\n\n{text}")
+            }
+            Self::Part => format!("\n\n{text}"),
+            Self::Unit(None) | Self::None => text,
+        };
+        content.push_str(&delta);
+        Some(delta)
+    }
 }
 
 /// Checkpoint after each section; the caller retains partial output on every exit.
@@ -193,30 +225,27 @@ pub async fn generate(
                 total,
             },
         )?;
-        let heading = if content.is_empty() {
-            format!("## {}\n\n", unit.title)
-        } else {
-            format!("\n\n## {}\n\n", unit.title)
-        };
-        emit(channel, content, heading)?;
+        let mut prefix = NotePrefix::Unit((units.len() > 1).then_some(unit.title.as_str()));
 
         let parts = split_parts(&unit.text, PART_MAX_CHARS);
         for (i, part) in parts.iter().enumerate() {
             if cancel.is_cancelled() {
                 return Ok(Completion::Cancelled);
             }
-            if i > 0 {
-                emit(channel, content, "\n\n".into())?;
-            }
+            prefix.start_part();
             let prompt = part_prompt(book_title, unit, part, i, parts.len());
             let outcome = runs::consume(cancel, agent.prompt(prompt).stream(), |item| {
-                if let MultiTurnStreamItem::StreamAssistantItem(Item::Event(Rig::Text {
-                    text,
-                    ..
-                })) = item
-                {
-                    if !text.is_empty() {
-                        emit(channel, content, text)?;
+                if let MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)) = item {
+                    match event {
+                        Rig::Text { text, .. } => {
+                            if let Some(text) = prefix.text(content, text) {
+                                send(channel, NoteEvent::TextDelta { text })?;
+                            }
+                        }
+                        Rig::Reasoning { text, .. } if !text.is_empty() => {
+                            send(channel, NoteEvent::ReasoningDelta { text })?;
+                        }
+                        _ => {}
                     }
                 }
                 Ok(())
@@ -226,14 +255,10 @@ pub async fn generate(
                 return Ok(outcome);
             }
         }
-        repo::update_note_content(db, note_id, content.clone(), NoteStatus::Generating).await?;
+        repo::update_note_content(db, note_id, content.clone(), NoteStatus::Generating, None)
+            .await?;
     }
     Ok(Completion::Done)
-}
-
-fn emit(channel: &Channel<NoteEvent>, content: &mut String, text: String) -> AppResult<()> {
-    content.push_str(&text);
-    send(channel, NoteEvent::TextDelta { text })
 }
 
 fn send(channel: &Channel<NoteEvent>, event: NoteEvent) -> AppResult<()> {
@@ -243,6 +268,44 @@ fn send(channel: &Channel<NoteEvent>, event: NoteEvent) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_unit_emits_only_text_and_lazy_part_breaks() {
+        let mut content = String::new();
+        let mut prefix = NotePrefix::Unit(None);
+        prefix.start_part();
+        assert_eq!(prefix.text(&mut content, String::new()), None);
+        assert!(content.is_empty());
+        prefix.start_part();
+        assert_eq!(prefix.text(&mut content, "a".into()).as_deref(), Some("a"));
+        assert_eq!(prefix.text(&mut content, "b".into()).as_deref(), Some("b"));
+        prefix.start_part();
+        assert_eq!(prefix.text(&mut content, String::new()), None);
+        assert_eq!(content, "ab");
+        prefix.start_part();
+        assert_eq!(
+            prefix.text(&mut content, "c".into()).as_deref(),
+            Some("\n\nc")
+        );
+        assert_eq!(content, "ab\n\nc");
+    }
+
+    #[test]
+    fn multi_unit_headings_arrive_with_their_first_text() {
+        let mut content = String::new();
+        for (title, text, expected) in [
+            ("A", "one", Some("## A\n\none")),
+            ("Empty", "", None),
+            ("B", "two", Some("\n\n## B\n\ntwo")),
+        ] {
+            let mut prefix = NotePrefix::Unit(Some(title));
+            prefix.start_part();
+            assert_eq!(prefix.text(&mut content, String::new()), None);
+            prefix.start_part();
+            assert_eq!(prefix.text(&mut content, text.into()).as_deref(), expected);
+        }
+        assert_eq!(content, "## A\n\none\n\n## B\n\ntwo");
+    }
 
     fn section(id: &str, parent: Option<&str>, position: i64, text: &str) -> BookSection {
         BookSection {

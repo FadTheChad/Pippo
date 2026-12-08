@@ -161,4 +161,5 @@ pub struct Note {
     pub model: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub error: Option<String>,
 }

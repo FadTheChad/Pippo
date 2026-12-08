@@ -9,6 +9,8 @@ export type NoteSelection = {
   sectionIds: string[];
 };
 
+export type NotePhase = "waiting" | "thinking" | "writing";
+
 export type NoteProgress = {
   sectionId: string;
   title: string;
@@ -128,8 +130,12 @@ export function selectionCount(
   return effectiveSectionIds(sections, selection).length;
 }
 
-export function noteProgressText(progress: NoteProgress | null | undefined) {
+export function noteProgressText(
+  progress: NoteProgress | null | undefined,
+  phase?: NotePhase,
+) {
   if (!progress || progress.total < 1) return "Preparing";
   const current = Math.min(progress.total, Math.max(1, progress.index + 1));
-  return `${current} of ${progress.total}`;
+  const count = `${current} of ${progress.total}`;
+  return phase === "thinking" ? `Thinking · ${count}` : count;
 }

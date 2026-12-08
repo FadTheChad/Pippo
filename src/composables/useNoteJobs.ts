@@ -1,7 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { computed, reactive, shallowReactive } from "vue";
 import { commands, type ModelRef, type NoteEvent } from "../bindings";
-import type { NoteProgress } from "../lib/notes";
+import type { NotePhase, NoteProgress } from "../lib/notes";
 import { notifyError } from "../lib/notify";
 import { errorText } from "../transport";
 import { useDefaultModel } from "./useChatModel";
@@ -16,6 +16,8 @@ export type NoteJob = {
   content: string;
   sectionIds: string[];
   status: NoteJobStatus;
+  phase: NotePhase;
+  reasoning: string;
   progress: NoteProgress | null;
   model: ModelRef;
   error: string;
@@ -32,6 +34,11 @@ type Entry = {
 
 // Detached from components: closing a book never stops or loses its stream.
 const entries = shallowReactive(new Map<string, Entry>());
+let viewedNoteId: string | null = null;
+
+function setViewed(id: string | null) {
+  viewedNoteId = id;
+}
 
 function current(noteId: string) {
   return entries.get(noteId);
@@ -44,7 +51,7 @@ function fail(entry: Entry, error: unknown) {
   entry.job.error = errorText(error);
   entry.job.updatedAt = Date.now();
   entry.resolveTerminal();
-  notifyError("Could not make notes", error);
+  if (entry.job.id !== viewedNoteId) notifyError("Could not make notes", error);
 }
 
 function onEvent(entry: Entry, event: NoteEvent) {
@@ -56,6 +63,8 @@ function onEvent(entry: Entry, event: NoteEvent) {
       job.updatedAt = Date.now();
       break;
     case "sectionStarted":
+      job.phase = "waiting";
+      job.reasoning = "";
       job.progress = {
         sectionId: event.sectionId,
         title: event.title,
@@ -64,8 +73,16 @@ function onEvent(entry: Entry, event: NoteEvent) {
       };
       job.updatedAt = Date.now();
       break;
+    case "reasoningDelta":
+      if (job.status !== "generating") return;
+      job.reasoning += event.text;
+      job.phase = "thinking";
+      job.updatedAt = Date.now();
+      break;
     case "textDelta":
       if (job.status !== "generating") return;
+      job.phase = "writing";
+      job.reasoning = "";
       job.content += event.text;
       job.updatedAt = Date.now();
       break;
@@ -133,6 +150,8 @@ function start(
     content: "",
     sectionIds: [...sectionIds],
     status: "generating",
+    phase: "waiting",
+    reasoning: "",
     progress: null,
     model,
     error: "",
@@ -181,5 +200,5 @@ const active = computed(() =>
 );
 
 export function useNoteJobs() {
-  return { start, job, stop, forget, active, all };
+  return { start, job, stop, forget, setViewed, active, all };
 }

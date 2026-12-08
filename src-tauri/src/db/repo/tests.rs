@@ -332,12 +332,13 @@ async fn updates_note_content_without_changing_selection() {
     )
     .await
     .unwrap();
-    update_note_content(&db, "n", "draft".into(), NoteStatus::Cancelled)
+    update_note_content(&db, "n", "draft".into(), NoteStatus::Cancelled, None)
         .await
         .unwrap();
     let stored = get_note(&db, "n").await.unwrap();
     assert_eq!(stored.content, "draft");
     assert_eq!(stored.status, NoteStatus::Cancelled);
+    assert_eq!(stored.error, None);
     assert_eq!(stored.section_ids.0, ids);
 }
 
@@ -357,14 +358,15 @@ async fn fails_only_interrupted_notes() {
     assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 1);
     assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 0);
 
+    let running = get_note(&db, "running").await.unwrap();
+    assert_eq!(running.status, NoteStatus::Failed);
     assert_eq!(
-        get_note(&db, "running").await.unwrap().status,
-        NoteStatus::Failed
+        running.error.as_deref(),
+        Some("Interrupted when Pippo closed.")
     );
-    assert_eq!(
-        get_note(&db, "finished").await.unwrap().status,
-        NoteStatus::Done
-    );
+    let finished = get_note(&db, "finished").await.unwrap();
+    assert_eq!(finished.status, NoteStatus::Done);
+    assert_eq!(finished.error, None);
     assert_eq!(
         get_note(&db, "stopped").await.unwrap().status,
         NoteStatus::Cancelled

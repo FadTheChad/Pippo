@@ -1,17 +1,24 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import { type NoteProgress, noteProgressText } from "../../../lib/notes";
+import {
+  type NotePhase,
+  type NoteProgress,
+  noteProgressText,
+} from "../../../lib/notes";
 import ModelPicker from "../../ModelPicker.vue";
 
 const props = defineProps<{
   disabled?: boolean;
   generating?: boolean;
   progress?: NoteProgress | null;
+  phase?: NotePhase;
 }>();
 const emit = defineEmits<{ make: []; stop: [] }>();
 const instructions = defineModel<string>("instructions", { required: true });
 
-const progressText = computed(() => noteProgressText(props.progress));
+const progressText = computed(() =>
+  noteProgressText(props.progress, props.phase),
+);
 
 function submit() {
   if (!props.disabled && !props.generating) emit("make");

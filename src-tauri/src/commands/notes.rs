@@ -22,6 +22,7 @@ pub struct NoteDto {
     pub content: String,
     pub section_ids: Vec<String>,
     pub status: NoteStatus,
+    pub error: Option<String>,
     pub model: Option<ModelRef>,
     /// Unix milliseconds.
     pub created_at: f64,
@@ -38,6 +39,7 @@ impl From<Note> for NoteDto {
             content: note.content,
             section_ids: note.section_ids.0,
             status: note.status,
+            error: note.error,
             model: ModelRef::from_columns(note.model_provider_id, note.model),
             created_at: note.created_at as f64,
             updated_at: note.updated_at as f64,
@@ -186,12 +188,12 @@ async fn run(
     }
     .await;
 
-    let status = match &result {
-        Err(_) => NoteStatus::Failed,
-        Ok(Completion::Cancelled) => NoteStatus::Cancelled,
-        Ok(Completion::Done) => NoteStatus::Done,
+    let (status, error) = match &result {
+        Err(error) => (NoteStatus::Failed, Some(error.to_string())),
+        Ok(Completion::Cancelled) => (NoteStatus::Cancelled, None),
+        Ok(Completion::Done) => (NoteStatus::Done, None),
     };
-    let persisted = repo::update_note_content(db, &note_id, content, status).await;
+    let persisted = repo::update_note_content(db, &note_id, content, status, error).await;
     let completion = result?;
     persisted?;
     Ok(completion)

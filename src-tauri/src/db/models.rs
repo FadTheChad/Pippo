@@ -1,4 +1,60 @@
-//! Database models. The schema itself lives in `migrations/*.sql`.
+//! SQLite models. Timestamps are explicit Unix milliseconds.
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type, toasty::Embed)]
+#[serde(rename_all = "camelCase")]
+#[column(rename_all = "camelCase", type = text)]
+pub enum ProviderKind {
+    Openai,
+    Anthropic,
+    Gemini,
+    Openrouter,
+    Ollama,
+    Deepseek,
+    OpenaiCompatible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, toasty::Embed)]
+#[serde(rename_all = "camelCase")]
+#[column(type = text)]
+pub enum NoteStatus {
+    Generating,
+    Done,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, toasty::Embed)]
+#[serde(rename_all = "camelCase")]
+#[column(type = text)]
+pub enum MessageRole {
+    User,
+    Assistant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum MessagePart {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Tool {
+        id: String,
+        name: String,
+        arguments: String,
+        // A pending call has a null result; the field itself is always present.
+        #[serde(deserialize_with = "Deserialize::deserialize")]
+        #[specta(type = Option<String>)]
+        result: Option<String>,
+        is_error: bool,
+    },
+}
 
 /// A named connection to an AI provider. The API key lives in the OS keychain.
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
@@ -6,13 +62,10 @@ pub struct Provider {
     /// UUID v4 string; also the keychain account.
     #[key]
     pub id: String,
-    /// Serialized [`crate::ai::provider::ProviderKind`].
-    pub kind: String,
+    pub kind: ProviderKind,
     pub name: String,
     pub base_url: Option<String>,
     pub created_at: i64,
-    /// Key carried over from the pre-keychain schema; moved to the keychain at startup.
-    pub legacy_api_key: Option<String>,
 }
 
 /// Key/value app settings.
@@ -40,19 +93,15 @@ pub struct Conversation {
 
 /// A persisted chat message belonging to a [`Conversation`].
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
-pub struct StoredMessage {
+pub struct Message {
     /// UUID v4 string.
     #[key]
     pub id: String,
     #[index]
     pub conversation_id: String,
-    /// `"user"` or `"assistant"`.
-    pub role: String,
-    pub content: String,
-    pub reasoning: Option<String>,
-    /// Legacy: JSON array of `{id,name,arguments,result,isError}` tool parts.
-    /// Current: `{"version":1,"parts":[...]}` with ordered text/reasoning/tool parts.
-    pub tool_calls: Option<String>,
+    pub role: MessageRole,
+    #[column(type = text)]
+    pub parts: toasty::Json<Vec<MessagePart>>,
     pub created_at: i64,
 }
 
@@ -104,10 +153,10 @@ pub struct Note {
     pub title: String,
     /// Markdown.
     pub content: String,
-    /// JSON array of section ids; `[]` means the whole book.
-    pub section_ids: String,
-    /// `generating`, `done`, `cancelled` or `failed`.
-    pub status: String,
+    /// An empty selection denotes the whole book.
+    #[column(type = text)]
+    pub section_ids: toasty::Json<Vec<String>>,
+    pub status: NoteStatus,
     pub model_provider_id: Option<String>,
     pub model: Option<String>,
     pub created_at: i64,

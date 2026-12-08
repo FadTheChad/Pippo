@@ -1,0 +1,5 @@
+[migration]
+path = "toasty"
+flavor = "sqlite"
+prefix_style = "Sequential"
+schema_comments = false

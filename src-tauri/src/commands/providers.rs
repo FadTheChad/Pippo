@@ -9,15 +9,31 @@ use specta::Type;
 use tauri::State;
 use toasty::Db;
 
-use super::dto::ModelRef;
-use crate::ai::provider::{self, Connection, ProviderKind};
-use crate::db::models::Provider;
+use crate::ai::provider::{self, Connection};
+use crate::db::models::{Provider, ProviderKind};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 use crate::secrets::Secrets;
 
 const NAME_MAX_CHARS: usize = 60;
 const MODEL_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
+
+/// Provider-native model id, paired with the profile used to access it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub provider_id: String,
+    pub model: String,
+}
+
+impl ModelRef {
+    pub fn from_columns(provider_id: Option<String>, model: Option<String>) -> Option<Self> {
+        Some(Self {
+            provider_id: provider_id?,
+            model: model?,
+        })
+    }
+}
 
 /// A provider profile as shown in the UI. The API key never leaves the backend.
 #[derive(Debug, Serialize, Type)]
@@ -83,7 +99,7 @@ pub async fn list_providers(
     db: State<'_, Db>,
     secrets: State<'_, Secrets>,
 ) -> AppResult<Vec<ProviderDto>> {
-    repo::all_providers(&db)
+    repo::list_providers(&db)
         .await?
         .into_iter()
         .map(|p| to_dto(p, &secrets))
@@ -168,7 +184,7 @@ pub(super) async fn connection(
 ) -> AppResult<Connection> {
     let provider = repo::get_provider(db, provider_id).await?;
     Ok(Connection {
-        kind: ProviderKind::parse(&provider.kind)?,
+        kind: provider.kind,
         api_key: secrets.get(&provider.id)?,
         base_url: provider.base_url,
     })
@@ -207,10 +223,7 @@ async fn save(
         Some(id) => Some(repo::get_provider(db, id).await?),
         None => None,
     };
-    if existing
-        .as_ref()
-        .is_some_and(|p| p.kind != input.kind.as_str())
-    {
+    if existing.as_ref().is_some_and(|p| p.kind != input.kind) {
         return Err(AppError::Invalid("a provider's kind cannot change".into()));
     }
     let id = input.id.unwrap_or_else(repo::new_id);
@@ -237,11 +250,10 @@ async fn save(
         None => {
             Provider::create()
                 .id(&id)
-                .kind(input.kind.as_str())
+                .kind(input.kind)
                 .name(name)
                 .base_url(base_url)
                 .created_at(repo::now_ms())
-                .legacy_api_key(None)
                 .exec(&mut conn)
                 .await?
         }
@@ -272,7 +284,7 @@ async fn default_model(db: &Db) -> AppResult<Option<ModelRef>> {
 fn to_dto(provider: Provider, secrets: &Secrets) -> AppResult<ProviderDto> {
     Ok(ProviderDto {
         has_api_key: secrets.get(&provider.id)?.is_some(),
-        kind: ProviderKind::parse(&provider.kind)?,
+        kind: provider.kind,
         id: provider.id,
         name: provider.name,
         base_url: provider.base_url,
@@ -330,6 +342,22 @@ mod tests {
             base_url: None,
             api_key: api_key.map(Into::into),
         }
+    }
+
+    #[test]
+    fn model_ref_requires_both_columns() {
+        let provider = || Some("p".to_owned());
+        let model = || Some("m".to_owned());
+        assert_eq!(ModelRef::from_columns(None, None), None);
+        assert_eq!(ModelRef::from_columns(provider(), None), None);
+        assert_eq!(ModelRef::from_columns(None, model()), None);
+        assert_eq!(
+            ModelRef::from_columns(provider(), model()),
+            Some(ModelRef {
+                provider_id: "p".into(),
+                model: "m".into()
+            })
+        );
     }
 
     #[test]
@@ -422,7 +450,7 @@ mod tests {
         );
 
         delete(&db, &secrets, &cache, &created.id).await.unwrap();
-        assert!(repo::all_providers(&db).await.unwrap().is_empty());
+        assert!(repo::list_providers(&db).await.unwrap().is_empty());
         assert_eq!(secrets.get(&created.id).unwrap(), None);
         assert_eq!(default_model(&db).await.unwrap(), None);
         // Conversations keep their stale reference.
@@ -463,7 +491,7 @@ mod tests {
             .await,
             Err(AppError::NotFound(_))
         ));
-        assert!(repo::all_providers(&db).await.unwrap().is_empty());
+        assert!(repo::list_providers(&db).await.unwrap().is_empty());
     }
 
     #[test]

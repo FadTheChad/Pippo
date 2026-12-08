@@ -13,12 +13,10 @@ export const commands = {
 	listBooks: () => typedError<BookDto_Serialize[], AppError>(__TAURI_INVOKE("list_books")),
 	importBook: (path: string) => typedError<BookDto_Serialize, AppError>(__TAURI_INVOKE("import_book", { path })),
 	getBook: (id: string) => typedError<BookDetailDto_Serialize, AppError>(__TAURI_INVOKE("get_book", { id })),
-	getSectionText: (sectionId: string) => typedError<string, AppError>(__TAURI_INVOKE("get_section_text", { sectionId })),
 	renameBook: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_book", { id, title })),
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
 	listNotes: (bookId: string) => typedError<NoteDto_Serialize[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
-	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
 	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
 	exportNoteToFile: (id: string, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_to_file", { id, path })),
@@ -35,8 +33,6 @@ export const commands = {
 	deleteMessagesFrom: (conversationId: string, messageId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_messages_from", { conversationId, messageId })),
 	/**  Case-insensitive match on title or any message content. */
 	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
-	/**  Markdown transcript of a conversation. */
-	exportConversation: (id: string) => typedError<string, AppError>(__TAURI_INVOKE("export_conversation", { id })),
 	/**
 	 *  Asks the user where to save, then writes the Markdown transcript there.
 	 *  Returns the chosen path, or `None` when the dialog was dismissed.
@@ -55,7 +51,7 @@ export const commands = {
 /* Types */
 export type AppError = 
 /**  No AI provider has been configured yet. */
-{ kind: "notConfigured" } | { kind: "database"; message: string } | { kind: "provider"; message: string } | { kind: "invalid"; message: string } | { kind: "notFound"; message: string } | { kind: "channelClosed" };
+{ kind: "notConfigured" } | { kind: "database"; message: string } | { kind: "keychain"; message: string } | { kind: "io"; message: string } | { kind: "provider"; message: string } | { kind: "invalid"; message: string } | { kind: "notFound"; message: string } | { kind: "channelClosed" };
 
 export type BookDetailDto = BookDetailDto_Serialize | BookDetailDto_Deserialize;
 
@@ -124,6 +120,15 @@ export type ConversationDto_Serialize = {
 	model: ModelRef | null,
 };
 
+/**  Terminal event shared by both IPC channels, without an extra wire tag. */
+export type FinalEvent = 
+/**  The run finished normally. */
+{ event: "done" } | 
+/**  The run was stopped by the user. */
+{ event: "cancelled" } | 
+/**  `kind` mirrors `AppError`'s serialized `kind` (e.g. `notConfigured`). */
+{ event: "error"; kind: string; message: string };
+
 export type GenerateNote = GenerateNote_Serialize | GenerateNote_Deserialize;
 
 export type GenerateNote_Deserialize = {
@@ -148,32 +153,36 @@ export type GenerateNote_Serialize = {
 	model: ModelRef,
 };
 
-/**  A persisted message. */
+/**  A persisted message; `parts` keep the order in which they were streamed. */
 export type MessageDto = MessageDto_Serialize | MessageDto_Deserialize;
 
-/**  A persisted message. */
+/**  A persisted message; `parts` keep the order in which they were streamed. */
 export type MessageDto_Deserialize = {
 	id: string,
 	conversationId: string,
-	role: string,
-	content: string,
-	reasoning?: string | null,
-	/**  Legacy tool-array JSON or the current ordered text/reasoning/tool-parts envelope. */
-	toolCalls?: string | null,
-	createdAt: number | null,
+	role: MessageRole,
+	parts: MessagePart_Deserialize[],
+	/**  Unix milliseconds. */
+	createdAt: number,
 };
 
-/**  A persisted message. */
+/**  A persisted message; `parts` keep the order in which they were streamed. */
 export type MessageDto_Serialize = {
 	id: string,
 	conversationId: string,
-	role: string,
-	content: string,
-	reasoning: string | null,
-	/**  Legacy tool-array JSON or the current ordered text/reasoning/tool-parts envelope. */
-	toolCalls: string | null,
-	createdAt: number | null,
+	role: MessageRole,
+	parts: MessagePart_Serialize[],
+	/**  Unix milliseconds. */
+	createdAt: number,
 };
+
+export type MessagePart = MessagePart_Serialize | MessagePart_Deserialize;
+
+export type MessagePart_Deserialize = { type: "text"; text: string } | { type: "reasoning"; text: string } | { type: "tool"; id: string; name: string; arguments: string; result: string | null; isError: boolean };
+
+export type MessagePart_Serialize = { type: "text"; text: string } | { type: "reasoning"; text: string } | { type: "tool"; id: string; name: string; arguments: string; result: string | null; isError: boolean };
+
+export type MessageRole = "user" | "assistant";
 
 export type ModelInfo = ModelInfo_Serialize | ModelInfo_Deserialize;
 
@@ -189,10 +198,7 @@ export type ModelInfo_Serialize = {
 	name: string | null,
 };
 
-/**
- *  Provider-native model id, no vendor prefix: "gpt-5.5", "claude-sonnet-4-5",
- *  "anthropic/claude-sonnet-4.5" (OpenRouter).
- */
+/**  Provider-native model id, paired with the profile used to access it. */
 export type ModelRef = {
 	providerId: string,
 	model: string,
@@ -228,14 +234,9 @@ export type NoteDto_Serialize = {
 	updatedAt: number | null,
 };
 
-/**  Streamed while a note is generated. */
-export type NoteEvent = 
-/**  The note row exists (status `generating`). */
-{ event: "started"; noteId: string; title: string } | 
-/**  `index` is 0-based; `total` is the number of units. */
-{ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number } | { event: "textDelta"; text: string } | { event: "done" } | { event: "cancelled" } | 
-/**  `kind` mirrors `AppError`'s serialized `kind`. */
-{ event: "error"; kind: string; message: string };
+export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & { index?: never; sectionId?: never; text?: never; total?: never } | 
+/**  `index` is zero-based. */
+({ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number }) & { noteId?: never; text?: never } | ({ event: "textDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | FinalEvent;
 
 export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
 
@@ -323,17 +324,11 @@ export type SendMessage = {
 };
 
 /**  A single chunk streamed from the AI backend to the frontend. */
-export type StreamEvent = { event: "textDelta"; text: string } | { event: "reasoningDelta"; text: string } | { event: "reasoningDone" } | 
+export type StreamEvent = ({ event: "textDelta"; text: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
 /**  A tool call committed to history (arguments are a JSON string). */
-{ event: "toolCall"; id: string; name: string; arguments: string } | { event: "toolResult"; id: string; result: string; isError: boolean } | 
+({ event: "toolCall"; id: string; name: string; arguments: string }) & { isError?: never; result?: never; text?: never; title?: never } | ({ event: "toolResult"; id: string; result: string; isError: boolean }) & { arguments?: never; name?: never; text?: never; title?: never } | 
 /**  The conversation was auto-titled from the first message. */
-{ event: "titleUpdated"; title: string } | 
-/**  The run finished normally. */
-{ event: "done" } | 
-/**  The run was stopped by the user. */
-{ event: "cancelled" } | 
-/**  `kind` mirrors `AppError`'s serialized `kind` (e.g. `notConfigured`). */
-{ event: "error"; kind: string; message: string };
+({ event: "titleUpdated"; title: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; text?: never } | FinalEvent;
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

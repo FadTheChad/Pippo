@@ -15,54 +15,11 @@ use rig::providers::ollama::OllamaConfig;
 use rig::providers::openai::{OpenAIConfig, Route};
 use rig::providers::registry::{ConnectOptions, ProviderConfig, ProviderId};
 use rig::providers::{anthropic, deepseek, gemini, openai, openrouter};
-use serde::{Deserialize, Serialize};
-use specta::Type;
 
+use crate::db::models::ProviderKind;
 use crate::error::{AppError, AppResult};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum ProviderKind {
-    Openai,
-    Anthropic,
-    Gemini,
-    Openrouter,
-    Ollama,
-    Deepseek,
-    OpenaiCompatible,
-}
-
 impl ProviderKind {
-    const ALL: [Self; 7] = [
-        Self::Openai,
-        Self::Anthropic,
-        Self::Gemini,
-        Self::Openrouter,
-        Self::Ollama,
-        Self::Deepseek,
-        Self::OpenaiCompatible,
-    ];
-
-    /// Stored form; matches the serialized name and migration 2.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Openai => "openai",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-            Self::Openrouter => "openrouter",
-            Self::Ollama => "ollama",
-            Self::Deepseek => "deepseek",
-            Self::OpenaiCompatible => "openaiCompatible",
-        }
-    }
-
-    pub fn parse(s: &str) -> AppResult<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.as_str() == s)
-            .ok_or_else(|| AppError::Database(format!("unknown provider kind `{s}`")))
-    }
-
     /// rig catalog vendor, for the kinds that connect through the catalog.
     fn vendor(self) -> Option<&'static str> {
         match self {
@@ -151,7 +108,7 @@ fn catalog_config(kind: ProviderKind, connection: &Connection) -> AppResult<Prov
         .vendor()
         .and_then(ProviderId::catalog)
         .and_then(|id| id.config(key))
-        .ok_or_else(|| AppError::Provider(format!("rig cannot connect to {}", kind.as_str())))?;
+        .ok_or_else(|| AppError::Provider(format!("rig cannot connect to {kind:?}")))?;
     Ok(match &connection.base_url {
         Some(url) => config.with_base_url(url),
         None => config,
@@ -167,17 +124,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn kinds_round_trip_through_storage_and_reach_rig() {
-        for kind in ProviderKind::ALL {
-            assert_eq!(ProviderKind::parse(kind.as_str()).unwrap(), kind);
-            assert_eq!(
-                serde_json::to_value(kind).unwrap(),
-                serde_json::Value::String(kind.as_str().into())
-            );
+    fn kinds_round_trip_on_the_wire_and_reach_rig() {
+        for (kind, wire) in [
+            (ProviderKind::Openai, "openai"),
+            (ProviderKind::Anthropic, "anthropic"),
+            (ProviderKind::Gemini, "gemini"),
+            (ProviderKind::Openrouter, "openrouter"),
+            (ProviderKind::Ollama, "ollama"),
+            (ProviderKind::Deepseek, "deepseek"),
+            (ProviderKind::OpenaiCompatible, "openaiCompatible"),
+        ] {
+            let value = serde_json::Value::String(wire.into());
+            assert_eq!(serde_json::to_value(kind).unwrap(), value);
+            assert_eq!(serde_json::from_value::<ProviderKind>(value).unwrap(), kind);
             if let Some(vendor) = kind.vendor() {
                 assert!(ProviderId::catalog(vendor).is_some(), "{vendor}");
             }
         }
-        assert!(ProviderKind::parse("nope").is_err());
+        assert!(serde_json::from_value::<ProviderKind>("nope".into()).is_err());
     }
 }

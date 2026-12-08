@@ -1,0 +1,447 @@
+use super::*;
+use crate::db::models::*;
+use toasty::{Db, Json};
+
+async fn test_db() -> Db {
+    crate::db::open_url("sqlite::memory:").await.unwrap()
+}
+
+async fn insert_conversation(db: &Db, id: &str) {
+    let mut db = db.clone();
+    Conversation::create()
+        .id(id)
+        .title("Test chat")
+        .pinned(false)
+        .created_at(0)
+        .updated_at(0)
+        .exec(&mut db)
+        .await
+        .unwrap();
+}
+
+async fn insert_message(db: &Db, id: &str, conversation_id: &str, created_at: i64) {
+    let mut db = db.clone();
+    Message::create()
+        .id(id)
+        .conversation_id(conversation_id)
+        .role(MessageRole::User)
+        .parts(Json(vec![MessagePart::Text { text: id.into() }]))
+        .created_at(created_at)
+        .exec(&mut db)
+        .await
+        .unwrap();
+}
+
+async fn message_ids(db: &Db, conversation_id: &str) -> Vec<String> {
+    list_messages(db, conversation_id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|message| message.id)
+        .collect()
+}
+
+async fn conversation(db: &Db, id: &str) -> Option<Conversation> {
+    let mut db = db.clone();
+    Conversation::filter_by_id(id)
+        .first()
+        .exec(&mut db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn delete_conversation_deletes_only_the_conversation_and_its_messages() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_conversation(&db, "c2").await;
+    insert_message(&db, "m1", "c1", 1).await;
+    insert_message(&db, "m2", "c1", 2).await;
+    insert_message(&db, "other", "c2", 1).await;
+
+    delete_conversation(&db, "c1").await.unwrap();
+
+    assert!(conversation(&db, "c1").await.is_none());
+    assert!(conversation(&db, "c2").await.is_some());
+    assert!(message_ids(&db, "c1").await.is_empty());
+    assert_eq!(message_ids(&db, "c2").await, ["other"]);
+}
+
+#[tokio::test]
+async fn delete_conversation_rolls_back_messages_when_conversation_delete_fails() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_message(&db, "m1", "c1", 1).await;
+    let mut raw_db = db.clone();
+    toasty::sql::statement(
+        "CREATE TRIGGER fail_conversation_delete \
+         BEFORE DELETE ON conversations WHEN OLD.id = 'c1' \
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+    )
+    .exec(&mut raw_db)
+    .await
+    .unwrap();
+
+    assert!(delete_conversation(&db, "c1").await.is_err());
+
+    assert!(conversation(&db, "c1").await.is_some());
+    assert_eq!(message_ids(&db, "c1").await, ["m1"]);
+}
+
+#[tokio::test]
+async fn delete_messages_from_deletes_the_selected_and_later_messages() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_conversation(&db, "c2").await;
+    insert_message(&db, "m1", "c1", 1).await;
+    insert_message(&db, "m2", "c1", 2).await;
+    insert_message(&db, "m3", "c1", 3).await;
+    insert_message(&db, "other", "c2", 4).await;
+
+    delete_messages_from(&db, "c1", "m2").await.unwrap();
+
+    assert_eq!(message_ids(&db, "c1").await, ["m1"]);
+    assert_eq!(message_ids(&db, "c2").await, ["other"]);
+}
+
+#[tokio::test]
+async fn delete_messages_from_rolls_back_earlier_deletes_on_failure() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_message(&db, "m1", "c1", 1).await;
+    insert_message(&db, "m2", "c1", 2).await;
+    insert_message(&db, "m3", "c1", 3).await;
+    let mut raw_db = db.clone();
+    toasty::sql::statement(
+        "CREATE TRIGGER fail_message_delete \
+         BEFORE DELETE ON messages WHEN OLD.id = 'm3' \
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+    )
+    .exec(&mut raw_db)
+    .await
+    .unwrap();
+
+    assert!(delete_messages_from(&db, "c1", "m2").await.is_err());
+
+    assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
+}
+
+#[tokio::test]
+async fn messages_come_back_oldest_first() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_message(&db, "late", "c1", 3).await;
+    insert_message(&db, "early", "c1", 1).await;
+    insert_message(&db, "middle", "c1", 2).await;
+
+    assert_eq!(message_ids(&db, "c1").await, ["early", "middle", "late"]);
+}
+
+#[tokio::test]
+async fn conversations_list_pinned_then_recent() {
+    let db = test_db().await;
+    let mut conn = db.clone();
+    for (id, pinned, updated_at) in [("old", false, 1), ("pin", true, 0), ("new", false, 5)] {
+        Conversation::create()
+            .id(id)
+            .title(id)
+            .pinned(pinned)
+            .created_at(0)
+            .updated_at(updated_at)
+            .exec(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    let ids: Vec<_> = list_conversations(&db)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    assert_eq!(ids, ["pin", "new", "old"]);
+}
+
+#[tokio::test]
+async fn search_matches_titles_and_messages_case_insensitively() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_conversation(&db, "c2").await;
+    insert_conversation(&db, "c3").await;
+    insert_message(&db, "Rust Borrow", "c2", 1).await;
+    insert_message(&db, "100% sure", "c3", 1).await;
+
+    let ids = |list: Vec<Conversation>| list.into_iter().map(|c| c.id).collect::<Vec<_>>();
+    let mut by_title = ids(search_conversations(&db, "TEST").await.unwrap());
+    by_title.sort();
+    assert_eq!(by_title, ["c1", "c2", "c3"]);
+    assert_eq!(
+        ids(search_conversations(&db, "borrow").await.unwrap()),
+        ["c2"]
+    );
+    // `%` is matched literally rather than as a wildcard.
+    assert_eq!(
+        ids(search_conversations(&db, "0% s").await.unwrap()),
+        ["c3"]
+    );
+    assert!(search_conversations(&db, "_orrow")
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn delete_messages_from_missing_or_foreign_id_is_a_no_op() {
+    let db = test_db().await;
+    insert_conversation(&db, "c1").await;
+    insert_conversation(&db, "c2").await;
+    insert_message(&db, "m1", "c1", 1).await;
+    insert_message(&db, "m2", "c1", 2).await;
+    insert_message(&db, "other", "c2", 1).await;
+
+    delete_messages_from(&db, "c1", "missing").await.unwrap();
+    delete_messages_from(&db, "c1", "other").await.unwrap();
+
+    assert_eq!(message_ids(&db, "c1").await, ["m1", "m2"]);
+    assert_eq!(message_ids(&db, "c2").await, ["other"]);
+}
+
+fn book(id: &str) -> Create<Book> {
+    Book::create()
+        .id(id)
+        .title(format!("Book {id}"))
+        .file_name(format!("{id}.pdf"))
+        .page_count(3)
+        .created_at(1)
+        .updated_at(1)
+}
+
+fn section(id: &str, book_id: &str, parent_id: Option<&str>, position: i64) -> Create<BookSection> {
+    BookSection::create()
+        .id(id)
+        .book_id(book_id)
+        .parent_id(parent_id.map(str::to_owned))
+        .position(position)
+        .depth(i64::from(parent_id.is_some()))
+        .title(format!("Section {id}"))
+        .start_page(position + 1)
+        .end_page(position + 1)
+        .text(format!("Text {id}"))
+        .char_count(6)
+}
+
+fn note(id: &str, book_id: &str, status: NoteStatus) -> Create<Note> {
+    Note::create()
+        .id(id)
+        .book_id(book_id)
+        .title(format!("Note {id}"))
+        .content("")
+        .section_ids(Json(Vec::<String>::new()))
+        .status(status)
+        .created_at(1)
+        .updated_at(1)
+}
+
+#[tokio::test]
+async fn inserts_books_with_sections_and_deletes_all_owned_rows() {
+    let db = test_db().await;
+    insert_book(
+        &db,
+        book("b1"),
+        vec![
+            section("s1", "b1", None, 1),
+            section("s2", "b1", Some("s1"), 0),
+        ],
+    )
+    .await
+    .unwrap();
+    insert_book(&db, book("b2"), vec![section("other", "b2", None, 0)])
+        .await
+        .unwrap();
+    insert_note(&db, note("n1", "b1", NoteStatus::Done))
+        .await
+        .unwrap();
+    insert_note(&db, note("other-note", "b2", NoteStatus::Done))
+        .await
+        .unwrap();
+
+    assert_eq!(library_counts(&db).await.unwrap()["b1"], (2, 1));
+    let sections = list_sections(&db, "b1").await.unwrap();
+    assert_eq!(
+        sections.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["s2", "s1"]
+    );
+    assert_eq!(sections[1].text, "Text s1");
+
+    delete_book(&db, "b1").await.unwrap();
+
+    assert!(get_book(&db, "b1").await.is_err());
+    assert!(list_sections(&db, "b1").await.unwrap().is_empty());
+    assert!(list_notes(&db, "b1").await.unwrap().is_empty());
+    assert_eq!(library_counts(&db).await.unwrap()["b2"], (1, 1));
+}
+
+#[tokio::test]
+async fn delete_book_rolls_back_cascade_on_failure() {
+    let db = test_db().await;
+    insert_book(&db, book("b1"), vec![section("s1", "b1", None, 0)])
+        .await
+        .unwrap();
+    insert_note(&db, note("n1", "b1", NoteStatus::Done))
+        .await
+        .unwrap();
+    let mut raw_db = db.clone();
+    toasty::sql::statement(
+        "CREATE TRIGGER fail_book_delete BEFORE DELETE ON books WHEN OLD.id = 'b1' \
+         BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
+    )
+    .exec(&mut raw_db)
+    .await
+    .unwrap();
+
+    assert!(delete_book(&db, "b1").await.is_err());
+
+    assert_eq!(library_counts(&db).await.unwrap()["b1"], (1, 1));
+    assert!(get_book(&db, "b1").await.is_ok());
+}
+
+#[tokio::test]
+async fn failed_section_insert_rolls_back_entire_import() {
+    let db = test_db().await;
+    let result = insert_book(
+        &db,
+        book("a"),
+        vec![
+            section("same-id", "a", None, 0),
+            section("same-id", "a", None, 1),
+        ],
+    )
+    .await;
+    assert!(result.is_err());
+    assert!(list_books(&db).await.unwrap().is_empty());
+    assert!(list_sections(&db, "a").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn updates_note_content_without_changing_selection() {
+    let db = test_db().await;
+    let ids = vec!["s2".to_owned(), "s1".to_owned()];
+    insert_note(
+        &db,
+        note("n", "a", NoteStatus::Generating).section_ids(Json(ids.clone())),
+    )
+    .await
+    .unwrap();
+    update_note_content(&db, "n", "draft".into(), NoteStatus::Cancelled)
+        .await
+        .unwrap();
+    let stored = get_note(&db, "n").await.unwrap();
+    assert_eq!(stored.content, "draft");
+    assert_eq!(stored.status, NoteStatus::Cancelled);
+    assert_eq!(stored.section_ids.0, ids);
+}
+
+#[tokio::test]
+async fn fails_only_interrupted_notes() {
+    let db = test_db().await;
+    insert_note(&db, note("running", "b1", NoteStatus::Generating))
+        .await
+        .unwrap();
+    insert_note(&db, note("finished", "b1", NoteStatus::Done))
+        .await
+        .unwrap();
+    insert_note(&db, note("stopped", "b1", NoteStatus::Cancelled))
+        .await
+        .unwrap();
+
+    assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 1);
+    assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 0);
+
+    assert_eq!(
+        get_note(&db, "running").await.unwrap().status,
+        NoteStatus::Failed
+    );
+    assert_eq!(
+        get_note(&db, "finished").await.unwrap().status,
+        NoteStatus::Done
+    );
+    assert_eq!(
+        get_note(&db, "stopped").await.unwrap().status,
+        NoteStatus::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn round_trips_ordered_parts_and_only_searches_visible_text() {
+    let db = test_db().await;
+    insert_conversation(&db, "c").await;
+    let parts = vec![
+        MessagePart::Reasoning {
+            text: "private".into(),
+        },
+        MessagePart::Tool {
+            id: "x".into(),
+            name: "lookup".into(),
+            arguments: "{}".into(),
+            result: None,
+            is_error: false,
+        },
+        MessagePart::Text {
+            text: "Quoted \"words\"\n100%".into(),
+        },
+    ];
+    add_message(&db, "m".into(), "c", MessageRole::Assistant, parts.clone())
+        .await
+        .unwrap();
+    let message = list_messages(&db, "c").await.unwrap().pop().unwrap();
+    assert_eq!(message.role, MessageRole::Assistant);
+    assert_eq!(message.parts.0, parts);
+    assert_eq!(
+        search_conversations(&db, "\"words\"\n100%")
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    for not_visible in ["private", "lookup", "isError"] {
+        assert!(search_conversations(&db, not_visible)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[tokio::test]
+async fn outlines_counts_and_section_search_respect_book_boundaries() {
+    let db = test_db().await;
+    assert!(!has_books(&db).await.unwrap());
+    insert_book(
+        &db,
+        book("a"),
+        vec![
+            section("late", "a", None, 1),
+            section("early", "a", None, 0),
+        ],
+    )
+    .await
+    .unwrap();
+    assert!(has_books(&db).await.unwrap());
+    insert_book(&db, book("b"), vec![]).await.unwrap();
+    insert_note(&db, note("n", "a", NoteStatus::Done))
+        .await
+        .unwrap();
+    let counts = library_counts(&db).await.unwrap();
+    assert_eq!(counts["a"], (2, 1));
+    assert_eq!(counts["b"], (0, 0));
+    assert_eq!(note_count(&db, "a").await.unwrap(), 1);
+    let outline = section_outline(&db, "a").await.unwrap();
+    assert_eq!(outline[0].0, "early");
+    assert_eq!(outline[1].0, "late");
+    let matches = search_sections(&db, "text", Some("a"), 1).await.unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0].id, "early");
+    assert!(search_sections(&db, "text", Some("b"), 1)
+        .await
+        .unwrap()
+        .is_empty());
+}

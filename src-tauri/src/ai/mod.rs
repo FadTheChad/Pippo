@@ -1,11 +1,7 @@
-//! AI layer: provider connection, streaming and cancellation.
+//! Provider connections, chat and study-note generation.
 
-pub mod cancel;
-pub mod events;
+pub mod chat_stream;
 pub mod library;
+pub mod message_parts;
 pub mod notes;
 pub mod provider;
-pub mod record;
-pub mod service;
-
-pub use events::StreamEvent;

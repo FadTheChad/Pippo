@@ -1,23 +1,38 @@
 import { describe, expect, it } from "vitest";
-import type { MessageDto } from "../bindings";
+import type { MessageDto, MessagePart } from "../bindings";
 import { lastWithRole, textOf, toUiMessage } from "./messages";
 
-function dto(partial: Partial<MessageDto>): MessageDto {
+function dto(
+  parts: MessagePart[],
+  partial: Partial<MessageDto> = {},
+): MessageDto {
   return {
     id: "m1",
     conversationId: "c1",
     role: "assistant",
-    content: "",
-    reasoning: null,
-    toolCalls: null,
+    parts,
     createdAt: 1,
     ...partial,
   };
 }
 
+function tool(partial: Partial<Extract<MessagePart, { type: "tool" }>> = {}) {
+  return {
+    type: "tool",
+    id: "t1",
+    name: "run",
+    arguments: "{}",
+    result: "ok",
+    isError: false,
+    ...partial,
+  } satisfies MessagePart;
+}
+
 describe("toUiMessage", () => {
   it("maps a user message to a single text part", () => {
-    const m = toUiMessage(dto({ role: "user", content: "hi" }));
+    const m = toUiMessage(
+      dto([{ type: "text", text: "hi" }], { role: "user" }),
+    );
     expect(m).toEqual({
       id: "m1",
       role: "user",
@@ -25,23 +40,17 @@ describe("toUiMessage", () => {
     });
   });
 
-  it("falls back to legacy reasoning, tools, then text", () => {
+  it("preserves text-tool-text order", () => {
     const m = toUiMessage(
-      dto({
-        content: "answer",
-        reasoning: "thinking",
-        toolCalls: JSON.stringify([
-          {
-            id: "t1",
-            name: "web_search",
-            arguments: '{"query":"x"}',
-            result: "ok",
-          },
-        ]),
-      }),
+      dto([
+        { type: "text", text: "before" },
+        tool({ name: "web_search", arguments: '{"query":"x"}' }),
+        { type: "text", text: "after" },
+      ]),
     );
+
     expect(m.parts.map((p) => p.type)).toEqual([
-      "reasoning",
+      "text",
       "dynamic-tool",
       "text",
     ]);
@@ -54,55 +63,14 @@ describe("toUiMessage", () => {
     });
   });
 
-  it("preserves ordered text-tool-text parts without duplicating aggregates", () => {
-    const m = toUiMessage(
-      dto({
-        content: "beforeafter",
-        toolCalls: JSON.stringify({
-          version: 1,
-          parts: [
-            { type: "text", text: "before" },
-            {
-              type: "tool",
-              id: "t1",
-              name: "run",
-              arguments: "{}",
-              result: "ok",
-              isError: false,
-            },
-            { type: "text", text: "after" },
-          ],
-        }),
-      }),
-    );
-
-    expect(m.parts.map((p) => p.type)).toEqual([
-      "text",
-      "dynamic-tool",
-      "text",
-    ]);
-    expect(m.parts.map((p) => (p.type === "text" ? p.text : ""))).toEqual([
-      "before",
-      "",
-      "after",
-    ]);
-  });
-
   it("preserves multiple reasoning and text segments", () => {
     const m = toUiMessage(
-      dto({
-        content: "onetwo",
-        reasoning: "firstsecond",
-        toolCalls: JSON.stringify({
-          version: 1,
-          parts: [
-            { type: "reasoning", text: "first" },
-            { type: "text", text: "one" },
-            { type: "reasoning", text: "second" },
-            { type: "text", text: "two" },
-          ],
-        }),
-      }),
+      dto([
+        { type: "reasoning", text: "first" },
+        { type: "text", text: "one" },
+        { type: "reasoning", text: "second" },
+        { type: "text", text: "two" },
+      ]),
     );
 
     expect(m.parts).toEqual([
@@ -114,61 +82,28 @@ describe("toUiMessage", () => {
   });
 
   it("keeps malformed tool arguments as the raw string", () => {
-    const m = toUiMessage(
-      dto({
-        toolCalls: JSON.stringify([
-          { id: "t1", name: "run", arguments: "{oops" },
-        ]),
-      }),
-    );
+    const m = toUiMessage(dto([tool({ arguments: "{oops", result: null })]));
     expect(m.parts[0]).toMatchObject({ input: "{oops", output: "" });
   });
 
   it("maps a failed tool call to output-error", () => {
-    const m = toUiMessage(
-      dto({
-        toolCalls: JSON.stringify([
-          {
-            id: "t1",
-            name: "run",
-            arguments: "{}",
-            result: "boom",
-            isError: true,
-          },
-        ]),
-      }),
-    );
+    const m = toUiMessage(dto([tool({ result: "boom", isError: true })]));
     expect(m.parts[0]).toMatchObject({
       state: "output-error",
       errorText: "boom",
     });
   });
 
-  it("falls back to legacy columns for malformed ordered payloads", () => {
-    const m = toUiMessage(
-      dto({
-        content: "answer",
-        reasoning: "thinking",
-        toolCalls: '{"version":1,"parts":"broken"}',
-      }),
-    );
-    expect(m.parts).toEqual([
-      { type: "reasoning", text: "thinking", state: "done" },
-      { type: "text", text: "answer" },
-    ]);
-  });
-
-  it("ignores malformed tool call payloads", () => {
-    expect(toUiMessage(dto({ toolCalls: "not json" })).parts).toEqual([]);
-    expect(toUiMessage(dto({ toolCalls: '{"a":1}' })).parts).toEqual([]);
+  it("maps an empty message to no parts", () => {
+    expect(toUiMessage(dto([])).parts).toEqual([]);
   });
 });
 
 describe("helpers", () => {
   const list = [
-    toUiMessage(dto({ id: "a", role: "user", content: "q" })),
-    toUiMessage(dto({ id: "b", role: "assistant", content: "r" })),
-    toUiMessage(dto({ id: "c", role: "assistant", content: "" })),
+    toUiMessage(dto([{ type: "text", text: "q" }], { id: "a", role: "user" })),
+    toUiMessage(dto([{ type: "text", text: "r" }], { id: "b" })),
+    toUiMessage(dto([], { id: "c" })),
   ];
 
   it("textOf joins text parts", () => {

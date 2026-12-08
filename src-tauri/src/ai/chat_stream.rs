@@ -1,41 +1,44 @@
 //! Streams an agent run to the frontend as [`StreamEvent`]s.
 
-use futures::StreamExt;
 use rig::agent::{AgentBuilder, MultiTurnStreamItem};
 use rig::completion::Message;
 use rig::message::{AssistantContent, ToolResultContent};
 use rig::streaming::{Item, StreamEvent as Rig};
 use tauri::ipc::Channel;
 
-use super::cancel::CancelFlag;
 use super::library;
+use super::message_parts::RunRecord;
 use super::provider::{self, Connection};
-use super::record::RunRecord;
-use super::StreamEvent;
 use crate::db::repo::{self, now_ms};
 use crate::error::{AppError, AppResult};
+use crate::runs::{self, CancelFlag, Completion, StreamEvent};
 use toasty::Db;
 
 const MAX_TURNS: usize = 10;
 
-/// Streams one agent run. `history` is every earlier turn; `prompt` is the new
-/// user message. Every forwarded event is also folded into `record`, so the
-/// caller can persist partial output after a cancel or a mid-stream failure.
-///
-/// Cancelling drops the provider stream, which aborts the HTTP request even
-/// while the model is still thinking and has not produced a token yet.
-#[allow(clippy::too_many_arguments)]
+pub struct ChatPrompt<'a> {
+    pub db: &'a Db,
+    pub connection: &'a Connection,
+    pub model: &'a str,
+    pub history: Vec<Message>,
+    pub prompt: String,
+}
+
+/// Fold events into the partial reply before forwarding them to the frontend.
 pub async fn stream_response(
-    db: &Db,
-    connection: &Connection,
-    model: &str,
-    history: Vec<Message>,
-    prompt: String,
+    input: ChatPrompt<'_>,
     cancel: &CancelFlag,
     channel: &Channel<StreamEvent>,
     record: &mut RunRecord,
-) -> AppResult<()> {
-    let has_books = !repo::all_books(db).await?.is_empty();
+) -> AppResult<Completion> {
+    let ChatPrompt {
+        db,
+        connection,
+        model,
+        history,
+        prompt,
+    } = input;
+    let has_books = repo::has_books(db).await?;
     let mut builder = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(preamble(now_ms(), has_books));
     if has_books {
@@ -43,25 +46,20 @@ pub async fn stream_response(
     }
     let agent = builder.build();
 
-    let mut stream = agent
+    let stream = agent
         .prompt(prompt)
         .history(history)
         .max_turns(MAX_TURNS)
         .stream();
 
-    loop {
-        let item = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Ok(()),
-            item = stream.next() => item,
-        };
-        let Some(item) = item else { return Ok(()) };
-        let item = item.map_err(|e| AppError::Provider(e.to_string()))?;
+    runs::consume(cancel, stream, |item| {
         if let Some(event) = map_item(item) {
             record.push(&event);
             channel.send(event).map_err(|_| AppError::ChannelClosed)?;
         }
-    }
+        Ok(())
+    })
+    .await
 }
 
 fn preamble(now_ms: i64, has_books: bool) -> String {

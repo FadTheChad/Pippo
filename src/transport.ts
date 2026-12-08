@@ -17,6 +17,8 @@ const KNOWN_KINDS = {
   provider: true,
   invalid: true,
   notFound: true,
+  keychain: true,
+  io: true,
   channelClosed: true,
 } as const satisfies Record<AppError["kind"], true>;
 const KIND_SET: ReadonlySet<string> = new Set(Object.keys(KNOWN_KINDS));

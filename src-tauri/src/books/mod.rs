@@ -13,16 +13,20 @@ use crate::error::{AppError, AppResult};
 
 const MIN_TEXT_CHARS: usize = 100;
 
-/// Parses a PDF away from the async executor and creates its database models.
-pub async fn load_pdf(path: PathBuf, book_id: String) -> AppResult<(Book, Vec<BookSection>)> {
+pub type BookImport = (repo::Create<Book>, Vec<repo::Create<BookSection>>);
+
+/// Parse off the async executor and prepare the atomic library insert.
+pub async fn load_pdf(path: PathBuf, book_id: String) -> AppResult<BookImport> {
     tokio::task::spawn_blocking(move || load_sync(&path, book_id))
         .await
         .map_err(|e| AppError::Invalid(format!("could not parse PDF: {e}")))?
 }
 
-fn load_sync(path: &Path, book_id: String) -> AppResult<(Book, Vec<BookSection>)> {
-    let document =
-        Document::load(path).map_err(|e| AppError::Invalid(format!("could not parse PDF: {e}")))?;
+fn load_sync(path: &Path, book_id: String) -> AppResult<BookImport> {
+    let document = Document::load(path).map_err(|error| match error {
+        lopdf::Error::IO(error) => AppError::from(error),
+        other => AppError::Invalid(format!("could not parse PDF: {other}")),
+    })?;
     let page_count = document.get_pages().len();
     let mut raw_pages = Vec::with_capacity(page_count);
     for page in 1..=page_count as u32 {
@@ -58,17 +62,18 @@ fn load_sync(path: &Path, book_id: String) -> AppResult<(Book, Vec<BookSection>)
     let sections = drafts
         .into_iter()
         .enumerate()
-        .map(|(index, draft)| BookSection {
-            id: section_ids[index].clone(),
-            book_id: book_id.clone(),
-            parent_id: draft.parent.map(|parent| section_ids[parent].clone()),
-            position: index as i64,
-            depth: draft.depth,
-            title: draft.title,
-            start_page: draft.start_page,
-            end_page: draft.end_page,
-            char_count: draft.text.chars().count() as i64,
-            text: draft.text,
+        .map(|(index, draft)| {
+            BookSection::create()
+                .id(&section_ids[index])
+                .book_id(&book_id)
+                .parent_id(draft.parent.map(|parent| section_ids[parent].clone()))
+                .position(index as i64)
+                .depth(draft.depth)
+                .title(draft.title)
+                .start_page(draft.start_page)
+                .end_page(draft.end_page)
+                .char_count(draft.text.chars().count() as i64)
+                .text(draft.text)
         })
         .collect();
     let file_name = path
@@ -86,15 +91,14 @@ fn load_sync(path: &Path, book_id: String) -> AppResult<(Book, Vec<BookSection>)
     let author = metadata_field(&document, b"Author").and_then(clean_metadata);
     let now = repo::now_ms();
     Ok((
-        Book {
-            id: book_id,
-            title,
-            author,
-            file_name,
-            page_count: page_count as i64,
-            created_at: now,
-            updated_at: now,
-        },
+        Book::create()
+            .id(book_id)
+            .title(title)
+            .author(author)
+            .file_name(file_name)
+            .page_count(page_count as i64)
+            .created_at(now)
+            .updated_at(now),
         sections,
     ))
 }
@@ -110,7 +114,7 @@ fn metadata_field(document: &Document, key: &[u8]) -> Option<String> {
 }
 
 fn clean_metadata(value: String) -> Option<String> {
-    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let value = crate::text::collapse_whitespace(&value);
     (!value.is_empty()).then(|| value.chars().take(300).collect())
 }
 
@@ -129,10 +133,19 @@ mod tests {
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Stream};
 
+    #[test]
+    fn missing_pdf_is_an_io_error() {
+        let missing = std::env::temp_dir().join(format!("pippo-{}.pdf", repo::new_id()));
+        assert!(matches!(
+            load_sync(&missing, "missing".into()),
+            Err(AppError::Io(_))
+        ));
+    }
+
     /// Writes a real PDF and parses it back: extraction, cleanup and the
     /// heading-based split all run on actual PDF data, not fixtures of text.
-    #[test]
-    fn round_trips_a_generated_pdf() {
+    #[tokio::test]
+    async fn round_trips_a_generated_pdf() {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {
@@ -209,6 +222,9 @@ mod tests {
         let result = load_sync(&path, "book-1".into());
         let _ = std::fs::remove_file(&path);
         let (book, sections) = result.unwrap();
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        let book = repo::insert_book(&db, book, sections).await.unwrap();
+        let sections = repo::list_sections(&db, &book.id).await.unwrap();
 
         assert_eq!(book.page_count, 8);
         assert_eq!(book.title, "Round Trip");

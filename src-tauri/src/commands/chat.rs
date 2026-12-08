@@ -8,14 +8,13 @@ use specta::Type;
 use tauri::{ipc::Channel, State};
 use toasty::Db;
 
-use super::dto::ModelRef;
-use super::providers;
-use crate::ai::cancel::{CancelFlag, CancelRegistry};
-use crate::ai::record::{stored_parts, RunRecord, StoredPart, ToolPart};
-use crate::ai::{service, StreamEvent};
-use crate::db::models::StoredMessage;
+use super::providers::{self, ModelRef};
+use crate::ai::chat_stream::{self, ChatPrompt};
+use crate::ai::message_parts::RunRecord;
+use crate::db::models::{Message, MessagePart, MessageRole};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::runs::{self, CancelFlag, CancelRegistry, Completion, StreamEvent};
 use crate::secrets::Secrets;
 
 const TITLE_MAX_CHARS: usize = 48;
@@ -43,21 +42,11 @@ pub async fn send_message(
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let run_guard = registry.register(&request.request_id);
-    let result = run(request, &channel, &db, &secrets, &run_guard.flag).await;
-    let cancelled = run_guard.flag.is_cancelled();
-    drop(run_guard);
-
-    let event = match &result {
-        Ok(()) if cancelled => StreamEvent::Cancelled,
-        Ok(()) => StreamEvent::Done,
-        Err(err) => StreamEvent::Error {
-            kind: err.kind().to_string(),
-            message: err.to_string(),
-        },
-    };
-    let _ = channel.send(event);
-    result
+    let registration = registry.register(&request.request_id);
+    runs::execute(registration, &channel, |cancel| {
+        run(request, &channel, &db, &secrets, cancel)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -71,8 +60,8 @@ async fn run(
     channel: &Channel<StreamEvent>,
     db: &Db,
     secrets: &Secrets,
-    cancel: &CancelFlag,
-) -> AppResult<()> {
+    cancel: CancelFlag,
+) -> AppResult<Completion> {
     let SendMessage {
         conversation_id,
         text,
@@ -90,7 +79,7 @@ async fn run(
     let conv = repo::get_conversation(db, conversation_id).await?;
     repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
-    let messages = repo::messages(db, conversation_id).await?;
+    let messages = repo::list_messages(db, conversation_id).await?;
     let is_first = messages.is_empty();
     let history: Vec<RigMessage> = messages.into_iter().flat_map(message_history).collect();
 
@@ -98,22 +87,22 @@ async fn run(
         db,
         user_message_id,
         conversation_id,
-        "user",
-        text.clone(),
-        None,
-        None,
+        MessageRole::User,
+        vec![MessagePart::Text { text: text.clone() }],
     )
     .await?;
     auto_title(db, conv, &text, is_first, channel).await?;
 
     let mut record = RunRecord::default();
-    let result = service::stream_response(
-        db,
-        &connection,
-        &model.model,
-        history,
-        text,
-        cancel,
+    let result = chat_stream::stream_response(
+        ChatPrompt {
+            db,
+            connection: &connection,
+            model: &model.model,
+            history,
+            prompt: text,
+        },
+        &cancel,
         channel,
         &mut record,
     )
@@ -128,17 +117,13 @@ async fn run(
     }
 
     // Keep whatever was produced, even on cancel or mid-stream failure.
-    let reasoning = record.reasoning();
-    let tool_calls = record.tool_calls_json();
-    if !record.text.is_empty() || reasoning.is_some() || tool_calls.is_some() {
+    if !record.parts.is_empty() {
         repo::add_message(
             db,
             assistant_message_id,
             conversation_id,
-            "assistant",
-            record.text.clone(),
-            reasoning,
-            tool_calls,
+            MessageRole::Assistant,
+            record.parts,
         )
         .await?;
     }
@@ -146,65 +131,71 @@ async fn run(
     result
 }
 
-fn message_history(message: StoredMessage) -> Vec<RigMessage> {
-    match message.role.as_str() {
-        "user" => vec![RigMessage::user(message.content)],
-        "assistant" => assistant_history(
-            &message.content,
-            message.reasoning.as_deref(),
-            message.tool_calls.as_deref(),
-        ),
-        _ => Vec::new(),
+fn message_history(message: Message) -> Vec<RigMessage> {
+    match message.role {
+        MessageRole::User => {
+            let content = message
+                .parts
+                .0
+                .into_iter()
+                .filter_map(|part| match part {
+                    MessagePart::Text { text } => Some(rig::message::UserContent::text(text)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            if content.is_empty() {
+                Vec::new()
+            } else {
+                vec![RigMessage::User { content }]
+            }
+        }
+        MessageRole::Assistant => assistant_history(message.parts.0),
     }
 }
 
 /// Rebuilds provider history, placing tool results between the assistant turn
 /// that requested them and any text/reasoning produced afterwards.
-fn assistant_history(
-    content: &str,
-    reasoning: Option<&str>,
-    tool_calls: Option<&str>,
-) -> Vec<RigMessage> {
+fn assistant_history(parts: Vec<MessagePart>) -> Vec<RigMessage> {
     let mut history = Vec::new();
     let mut assistant = Vec::new();
     let mut results = Vec::new();
 
-    for part in stored_parts(content, reasoning, tool_calls) {
+    for part in parts {
         match part {
-            StoredPart::Text { text } if !text.is_empty() => {
+            MessagePart::Text { text } if !text.is_empty() => {
                 if !results.is_empty() {
                     flush_assistant_turn(&mut history, &mut assistant, &mut results);
                 }
                 assistant.push(AssistantContent::text(text));
             }
-            StoredPart::Reasoning { text } if !text.is_empty() => {
+            MessagePart::Reasoning { text } if !text.is_empty() => {
                 if !results.is_empty() {
                     flush_assistant_turn(&mut history, &mut assistant, &mut results);
                 }
                 assistant.push(AssistantContent::reasoning(text));
             }
-            StoredPart::Tool(tool) => {
-                // A cancelled run can persist a call before its result. An
-                // unresolved call cannot be replayed as a completed tool turn.
-                if let Some((call, result)) = replay_tool(tool) {
-                    assistant.push(call);
-                    results.push(result);
-                }
+            // Never replay a cancelled call for which we didn't receive a result.
+            MessagePart::Tool {
+                id,
+                name,
+                arguments,
+                result: Some(text),
+                is_error,
+            } => {
+                let Ok(name) = ToolName::new(name) else {
+                    continue;
+                };
+                let call = RigToolCall::from_wire(id, ToolFunction::parse(name, &arguments));
+                let mut result = call.result(vec![ToolResultContent::text(text)]);
+                result.is_error = is_error;
+                assistant.push(AssistantContent::ToolCall(call));
+                results.push(result);
             }
             _ => {}
         }
     }
     flush_assistant_turn(&mut history, &mut assistant, &mut results);
     history
-}
-
-fn replay_tool(tool: ToolPart) -> Option<(AssistantContent, RigToolResult)> {
-    let result_text = tool.result?;
-    let name = ToolName::new(tool.name).ok()?;
-    let call = RigToolCall::from_wire(tool.id, ToolFunction::parse(name, &tool.arguments));
-    let mut result = call.result(vec![ToolResultContent::text(result_text)]);
-    result.is_error = tool.is_error;
-    Some((AssistantContent::ToolCall(call), result))
 }
 
 fn flush_assistant_turn(
@@ -225,37 +216,31 @@ fn flush_assistant_turn(
 /// Titles a fresh conversation after its first user message and bumps `updated_at`.
 async fn auto_title(
     db: &Db,
-    mut conv: crate::db::models::Conversation,
+    conv: crate::db::models::Conversation,
     text: &str,
     is_first: bool,
     channel: &Channel<StreamEvent>,
 ) -> AppResult<()> {
-    let mut db = db.clone();
-    let now = repo::now_ms();
     if is_first && conv.title == repo::DEFAULT_TITLE {
         let title = make_title(text);
         if !title.is_empty() {
-            conv.update()
-                .title(title.clone())
-                .updated_at(now)
-                .exec(&mut db)
-                .await?;
+            repo::set_conversation_title(db, &conv.id, title.clone()).await?;
             let _ = channel.send(StreamEvent::TitleUpdated { title });
             return Ok(());
         }
     }
-    conv.update().updated_at(now).exec(&mut db).await?;
-    Ok(())
+    repo::touch_conversation(db, &conv.id).await
 }
 
 /// First ~48 chars, whitespace collapsed, with an ellipsis when cut.
 fn make_title(text: &str) -> String {
-    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= TITLE_MAX_CHARS {
-        return collapsed;
+    let mut title = crate::text::collapse_whitespace(text);
+    if let Some((cut, _)) = title.char_indices().nth(TITLE_MAX_CHARS) {
+        title.truncate(cut);
+        title.truncate(title.trim_end().len());
+        title.push('…');
     }
-    let cut: String = collapsed.chars().take(TITLE_MAX_CHARS).collect();
-    format!("{}…", cut.trim_end())
+    title
 }
 
 #[cfg(test)]
@@ -283,10 +268,7 @@ mod tests {
         record.push(&StreamEvent::TextDelta {
             text: "after".into(),
         });
-        let reasoning = record.reasoning();
-        let tool_calls = record.tool_calls_json();
-
-        let history = assistant_history(&record.text, reasoning.as_deref(), tool_calls.as_deref());
+        let history = assistant_history(record.parts);
 
         assert_eq!(history.len(), 3);
         let RigMessage::Assistant(before) = &history[0] else {
@@ -327,9 +309,22 @@ mod tests {
     }
 
     #[test]
-    fn replays_legacy_tools_without_duplicating_legacy_columns() {
-        let raw = r#"[{"id":"t1","name":"lookup","arguments":"{}","result":"ok","isError":true}]"#;
-        let history = assistant_history("answer", Some("thinking"), Some(raw));
+    fn replays_reasoning_and_failed_tools_in_order() {
+        let history = assistant_history(vec![
+            MessagePart::Reasoning {
+                text: "thinking".into(),
+            },
+            MessagePart::Tool {
+                id: "t1".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+                result: Some("not found".into()),
+                is_error: true,
+            },
+            MessagePart::Text {
+                text: "answer".into(),
+            },
+        ]);
 
         assert_eq!(history.len(), 3);
         let RigMessage::Assistant(call_turn) = &history[0] else {
@@ -374,8 +369,22 @@ mod tests {
     }
 
     #[test]
-    fn malformed_payload_keeps_legacy_text_history() {
-        let history = assistant_history("answer", Some("thinking"), Some("not json"));
+    fn unfinished_calls_do_not_hide_partial_reasoning_or_text() {
+        let history = assistant_history(vec![
+            MessagePart::Reasoning {
+                text: "thinking".into(),
+            },
+            MessagePart::Tool {
+                id: "unfinished".into(),
+                name: "lookup".into(),
+                arguments: "{}".into(),
+                result: None,
+                is_error: false,
+            },
+            MessagePart::Text {
+                text: "answer".into(),
+            },
+        ]);
         assert_eq!(history.len(), 1);
         let RigMessage::Assistant(assistant) = &history[0] else {
             panic!("expected assistant turn");

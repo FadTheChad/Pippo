@@ -5,37 +5,13 @@ use specta::Type;
 use tauri::{ipc::Channel, State};
 use toasty::Db;
 
-use super::dto::ModelRef;
-use super::providers;
-use crate::ai::cancel::{CancelFlag, CancelRegistry};
-use crate::ai::notes::{self, NoteEvent};
-use crate::db::models::Note;
+use super::providers::{self, ModelRef};
+use crate::ai::notes::{self, NoteGeneration};
+use crate::db::models::{Note, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::runs::{self, CancelFlag, CancelRegistry, Completion, NoteEvent};
 use crate::secrets::Secrets;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub enum NoteStatus {
-    Generating,
-    Done,
-    Cancelled,
-    Failed,
-}
-
-impl NoteStatus {
-    fn parse(status: &str) -> AppResult<Self> {
-        match status {
-            "generating" => Ok(Self::Generating),
-            "done" => Ok(Self::Done),
-            "cancelled" => Ok(Self::Cancelled),
-            "failed" => Ok(Self::Failed),
-            _ => Err(AppError::Database(format!(
-                "unknown note status `{status}`"
-            ))),
-        }
-    }
-}
 
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -53,27 +29,19 @@ pub struct NoteDto {
     pub updated_at: f64,
 }
 
-impl TryFrom<Note> for NoteDto {
-    type Error = AppError;
-
-    fn try_from(note: Note) -> AppResult<Self> {
-        let section_ids = serde_json::from_str(&note.section_ids).map_err(|e| {
-            AppError::Database(format!("invalid section ids in note {}: {e}", note.id))
-        })?;
-        Ok(Self {
+impl From<Note> for NoteDto {
+    fn from(note: Note) -> Self {
+        Self {
             id: note.id,
             book_id: note.book_id,
             title: note.title,
             content: note.content,
-            section_ids,
-            status: NoteStatus::parse(&note.status)?,
-            model: note
-                .model_provider_id
-                .zip(note.model)
-                .map(|(provider_id, model)| ModelRef { provider_id, model }),
+            section_ids: note.section_ids.0,
+            status: note.status,
+            model: ModelRef::from_columns(note.model_provider_id, note.model),
             created_at: note.created_at as f64,
             updated_at: note.updated_at as f64,
-        })
+        }
     }
 }
 
@@ -93,17 +61,11 @@ pub struct GenerateNote {
 #[tauri::command]
 #[specta::specta]
 pub async fn list_notes(book_id: String, db: State<'_, Db>) -> AppResult<Vec<NoteDto>> {
-    repo::notes_for_book(&db, &book_id)
+    Ok(repo::list_notes(&db, &book_id)
         .await?
         .into_iter()
-        .map(NoteDto::try_from)
-        .collect()
-}
-
-#[tauri::command]
-#[specta::specta]
-pub async fn get_note(id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
-    NoteDto::try_from(repo::get_note(&db, &id).await?)
+        .map(Into::into)
+        .collect())
 }
 
 #[tauri::command]
@@ -127,9 +89,8 @@ pub async fn delete_note(id: String, db: State<'_, Db>) -> AppResult<()> {
 #[specta::specta]
 pub async fn export_note_to_file(id: String, path: String, db: State<'_, Db>) -> AppResult<()> {
     let note = repo::get_note(&db, &id).await?;
-    tokio::fs::write(path, note.content)
-        .await
-        .map_err(|e| AppError::Invalid(format!("could not write file: {e}")))
+    tokio::fs::write(path, note.content).await?;
+    Ok(())
 }
 
 /// Creates the row, streams its Markdown and retains partial output on stop/error.
@@ -142,21 +103,11 @@ pub async fn generate_note(
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let run_guard = registry.register(&request.request_id);
-    let result = run(request, &channel, &db, &secrets, &run_guard.flag).await;
-    let cancelled = run_guard.flag.is_cancelled();
-    drop(run_guard);
-
-    let event = match &result {
-        Ok(()) if cancelled => NoteEvent::Cancelled,
-        Ok(()) => NoteEvent::Done,
-        Err(err) => NoteEvent::Error {
-            kind: err.kind().to_string(),
-            message: err.to_string(),
-        },
-    };
-    let _ = channel.send(event);
-    result
+    let registration = registry.register(&request.request_id);
+    runs::execute(registration, &channel, |cancel| {
+        run(request, &channel, &db, &secrets, cancel)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -170,8 +121,8 @@ async fn run(
     channel: &Channel<NoteEvent>,
     db: &Db,
     secrets: &Secrets,
-    cancel: &CancelFlag,
-) -> AppResult<()> {
+    cancel: CancelFlag,
+) -> AppResult<Completion> {
     let GenerateNote {
         note_id,
         book_id,
@@ -183,7 +134,7 @@ async fn run(
     let model = providers::clean_model(model)?;
     let connection = providers::connection(db, secrets, &model.provider_id).await?;
     let book = repo::get_book(db, &book_id).await?;
-    let sections = repo::book_sections(db, &book_id).await?;
+    let sections = repo::list_sections(db, &book_id).await?;
     let whole_book = section_ids.is_empty();
     let units = notes::select_units(&sections, &section_ids)?;
     if units.is_empty() {
@@ -193,59 +144,57 @@ async fn run(
     }
     let title = notes::note_title(&units, whole_book, &book.title);
     let now = repo::now_ms();
-    let stored_section_ids = serde_json::to_string(&section_ids)
-        .map_err(|e| AppError::Database(format!("could not store section ids: {e}")))?;
     repo::insert_note(
         db,
-        Note {
-            id: note_id.clone(),
-            book_id,
-            title: title.clone(),
-            content: String::new(),
-            section_ids: stored_section_ids,
-            status: "generating".into(),
-            model_provider_id: Some(model.provider_id),
-            model: Some(model.model.clone()),
-            created_at: now,
-            updated_at: now,
-        },
+        Note::create()
+            .id(&note_id)
+            .book_id(book_id)
+            .title(&title)
+            .content("")
+            .section_ids(toasty::Json(section_ids))
+            .status(NoteStatus::Generating)
+            .model_provider_id(model.provider_id)
+            .model(&model.model)
+            .created_at(now)
+            .updated_at(now),
     )
     .await?;
 
-    let _ = channel.send(NoteEvent::Started {
-        note_id: note_id.clone(),
-        title,
-    });
     let mut content = String::new();
-    let result = notes::generate(
-        db,
-        &note_id,
-        &connection,
-        &model.model,
-        &book.title,
-        &units,
-        instructions.as_deref(),
-        cancel,
-        channel,
-        &mut content,
-    )
+    let result = async {
+        channel
+            .send(NoteEvent::Started {
+                note_id: note_id.clone(),
+                title,
+            })
+            .map_err(|_| AppError::ChannelClosed)?;
+        notes::generate(
+            NoteGeneration {
+                db,
+                note_id: &note_id,
+                connection: &connection,
+                model: &model.model,
+                book_title: &book.title,
+                units: &units,
+                instructions: instructions.as_deref(),
+            },
+            &cancel,
+            channel,
+            &mut content,
+        )
+        .await
+    }
     .await;
 
-    let status = if result.is_err() {
-        "failed"
-    } else if cancel.is_cancelled() {
-        "cancelled"
-    } else {
-        "done"
+    let status = match &result {
+        Err(_) => NoteStatus::Failed,
+        Ok(Completion::Cancelled) => NoteStatus::Cancelled,
+        Ok(Completion::Done) => NoteStatus::Done,
     };
     let persisted = repo::update_note_content(db, &note_id, content, status).await;
-    match result {
-        Err(error) => {
-            let _ = persisted;
-            Err(error)
-        }
-        Ok(()) => persisted,
-    }
+    let completion = result?;
+    persisted?;
+    Ok(completion)
 }
 
 #[cfg(test)]
@@ -260,12 +209,10 @@ mod tests {
             ("cancelled", NoteStatus::Cancelled),
             ("failed", NoteStatus::Failed),
         ] {
-            assert_eq!(NoteStatus::parse(stored).unwrap(), status);
             assert_eq!(
                 serde_json::to_value(status).unwrap(),
                 serde_json::Value::String(stored.into())
             );
         }
-        assert!(NoteStatus::parse("unknown").is_err());
     }
 }

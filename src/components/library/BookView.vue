@@ -29,7 +29,6 @@ const instructions = ref("");
 const { touch } = useLibrary();
 const noteJobs = useNoteJobs();
 let loadAttempt = 0;
-let noteAttempt = 0;
 
 const sections = computed(() => detail.value?.sections ?? []);
 const activeSection = computed(
@@ -142,25 +141,13 @@ watch(
 );
 
 function readSection(sectionId: string) {
-  noteAttempt++;
   activeSectionId.value = sectionId;
   navigationRequest.value++;
   activeNoteId.value = null;
 }
 
-async function openNote(noteId: string) {
+function openNote(noteId: string) {
   activeNoteId.value = noteId;
-  if (noteJobs.job(noteId)?.status === "generating") return;
-  const current = ++noteAttempt;
-  const result = await commands.getNote(noteId);
-  if (result.status === "error") {
-    if (current === noteAttempt)
-      notifyError("Could not open notes", result.error);
-    return;
-  }
-  const index = notes.value.findIndex((note) => note.id === noteId);
-  if (index >= 0) notes.value[index] = result.data;
-  else notes.value.push(result.data);
 }
 
 function makeNotes() {
@@ -171,7 +158,6 @@ function makeNotes() {
     instructions.value,
   );
   if (!noteId) return;
-  noteAttempt++;
   activeNoteId.value = noteId;
   instructions.value = "";
 }

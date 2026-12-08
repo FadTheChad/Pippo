@@ -51,7 +51,7 @@ fn outline_entries(outline: &[(String, usize, usize)], page_count: usize) -> Vec
     let mut usable: Vec<(usize, String, i64, usize)> = outline
         .iter()
         .filter_map(|(title, level, page)| {
-            let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+            let title = crate::text::collapse_whitespace(title);
             ((*level == 1 || *level == 2) && !title.is_empty() && *page >= 1 && *page <= page_count)
                 .then_some((*page, title, (*level - 1) as i64, *page))
         })

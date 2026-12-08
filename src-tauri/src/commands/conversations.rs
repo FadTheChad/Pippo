@@ -1,20 +1,72 @@
-//! Conversation / message CRUD commands.
+//! Conversation / message commands and Markdown export.
 
+use serde::Serialize;
+use specta::Type;
 use tauri::State;
 use toasty::Db;
 
-use super::dto::{ConversationDto, MessageDto};
-use crate::ai::record::{stored_parts, StoredPart};
-use crate::db::models::{Conversation, StoredMessage};
+use super::providers::ModelRef;
+use crate::db::models::{Conversation, Message, MessagePart, MessageRole};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::text::clean_title;
 
-const TITLE_MAX_CHARS: usize = 200;
+/// A conversation as shown in the chat list.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationDto {
+    pub id: String,
+    pub title: String,
+    pub pinned: bool,
+    /// Unix milliseconds.
+    pub created_at: f64,
+    /// Unix milliseconds.
+    pub updated_at: f64,
+    pub model: Option<ModelRef>,
+}
+
+/// A persisted message; `parts` keep the order in which they were streamed.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageDto {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: MessageRole,
+    pub parts: Vec<MessagePart>,
+    /// Unix milliseconds.
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: i64,
+}
+
+impl From<Conversation> for ConversationDto {
+    fn from(c: Conversation) -> Self {
+        Self {
+            id: c.id,
+            title: c.title,
+            pinned: c.pinned,
+            created_at: c.created_at as f64,
+            updated_at: c.updated_at as f64,
+            model: ModelRef::from_columns(c.model_provider_id, c.model),
+        }
+    }
+}
+
+impl From<Message> for MessageDto {
+    fn from(m: Message) -> Self {
+        Self {
+            id: m.id,
+            conversation_id: m.conversation_id,
+            role: m.role,
+            parts: m.parts.0,
+            created_at: m.created_at,
+        }
+    }
+}
 
 #[tauri::command]
 #[specta::specta]
 pub async fn list_conversations(db: State<'_, Db>) -> AppResult<Vec<ConversationDto>> {
-    let list = repo::all_conversations(&db).await?;
+    let list = repo::list_conversations(&db).await?;
     Ok(list.into_iter().map(Into::into).collect())
 }
 
@@ -28,10 +80,7 @@ pub async fn create_conversation(db: State<'_, Db>) -> AppResult<ConversationDto
 #[specta::specta]
 pub async fn rename_conversation(id: String, title: String, db: State<'_, Db>) -> AppResult<()> {
     let title = clean_title(&title)?;
-    let mut conv = repo::get_conversation(&db, &id).await?;
-    let mut db = db.inner().clone();
-    conv.update().title(title).exec(&mut db).await?;
-    Ok(())
+    repo::set_conversation_title(&db, &id, title).await
 }
 
 #[tauri::command]
@@ -55,7 +104,7 @@ pub async fn get_messages(
     conversation_id: String,
     db: State<'_, Db>,
 ) -> AppResult<Vec<MessageDto>> {
-    let msgs = repo::messages(&db, &conversation_id).await?;
+    let msgs = repo::list_messages(&db, &conversation_id).await?;
     Ok(msgs.into_iter().map(Into::into).collect())
 }
 
@@ -79,20 +128,11 @@ pub async fn search_conversations(
 ) -> AppResult<Vec<ConversationDto>> {
     let needle = query.trim();
     let list = if needle.is_empty() {
-        repo::all_conversations(&db).await?
+        repo::list_conversations(&db).await?
     } else {
         repo::search_conversations(&db, needle).await?
     };
     Ok(list.into_iter().map(Into::into).collect())
-}
-
-/// Markdown transcript of a conversation.
-#[tauri::command]
-#[specta::specta]
-pub async fn export_conversation(id: String, db: State<'_, Db>) -> AppResult<String> {
-    let conv = repo::get_conversation(&db, &id).await?;
-    let messages = repo::messages(&db, &id).await?;
-    Ok(transcript(&conv, &messages))
 }
 
 /// Asks the user where to save, then writes the Markdown transcript there.
@@ -107,7 +147,7 @@ pub async fn export_conversation_to_file(
     use tauri_plugin_dialog::DialogExt;
 
     let conv = repo::get_conversation(&db, &id).await?;
-    let markdown = transcript(&conv, &repo::messages(&db, &id).await?);
+    let markdown = transcript(&conv, &repo::list_messages(&db, &id).await?);
 
     // The callback form keeps the async runtime free while the dialog is open.
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -121,48 +161,48 @@ pub async fn export_conversation_to_file(
     let Some(path) = rx.await.ok().flatten() else {
         return Ok(None);
     };
-    let path = path
-        .into_path()
-        .map_err(|e| AppError::Invalid(e.to_string()))?;
-    tokio::fs::write(&path, markdown)
-        .await
-        .map_err(|e| AppError::Invalid(format!("could not write file: {e}")))?;
+    let path = path.into_path().map_err(|e| AppError::Io(e.to_string()))?;
+    tokio::fs::write(&path, markdown).await?;
     Ok(Some(path.display().to_string()))
 }
 
-fn clean_title(title: &str) -> AppResult<String> {
-    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    if title.is_empty() {
-        return Err(AppError::Invalid("title cannot be empty".into()));
-    }
-    Ok(title.chars().take(TITLE_MAX_CHARS).collect())
-}
-
 /// Renders answers in streamed order; reasoning is omitted, tool calls are summarized.
-fn transcript(conv: &Conversation, messages: &[StoredMessage]) -> String {
+fn transcript(conv: &Conversation, messages: &[Message]) -> String {
     let mut out = format!("# {}\n", conv.title);
     for m in messages {
-        if m.role == "user" {
-            out.push_str(&format!("\n## You\n\n{}\n", m.content.trim_end()));
+        if m.role == MessageRole::User {
+            out.push_str("\n## You\n\n");
+            let start = out.len();
+            for part in m.parts.iter() {
+                if let MessagePart::Text { text } = part {
+                    out.push_str(text);
+                }
+            }
+            out.truncate(start + out[start..].trim_end().len());
+            out.push('\n');
             continue;
         }
         out.push_str("\n## Assistant\n\n");
-        let parts = stored_parts(&m.content, m.reasoning.as_deref(), m.tool_calls.as_deref());
-        for part in parts {
+        for part in m.parts.iter() {
             match part {
-                StoredPart::Text { text } => {
+                MessagePart::Text { text } => {
                     out.push_str(text.trim_end());
                     out.push_str("\n\n");
                 }
-                StoredPart::Tool(tool) => {
-                    let status = match (&tool.result, tool.is_error) {
+                MessagePart::Tool {
+                    name,
+                    result,
+                    is_error,
+                    ..
+                } => {
+                    let status = match (result, is_error) {
                         (None, _) => "interrupted",
                         (Some(_), true) => "failed",
                         (Some(_), false) => "done",
                     };
-                    out.push_str(&format!("> Tool `{}` ({status})\n\n", tool.name));
+                    out.push_str(&format!("> Tool `{name}` ({status})\n\n"));
                 }
-                StoredPart::Reasoning { .. } => {}
+                MessagePart::Reasoning { .. } => {}
             }
         }
         out.truncate(out.trim_end().len());
@@ -191,16 +231,18 @@ fn slugify(s: &str) -> String {
 mod tests {
     use super::*;
 
-    fn message(role: &str, content: &str, tool_calls: Option<&str>) -> StoredMessage {
-        StoredMessage {
-            id: content.into(),
+    fn message(role: MessageRole, parts: Vec<MessagePart>) -> Message {
+        Message {
+            id: "m".into(),
             conversation_id: "c1".into(),
-            role: role.into(),
-            content: content.into(),
-            reasoning: Some("hidden".into()),
-            tool_calls: tool_calls.map(Into::into),
+            role,
+            parts: parts.into(),
             created_at: 0,
         }
+    }
+
+    fn text(text: &str) -> MessagePart {
+        MessagePart::Text { text: text.into() }
     }
 
     #[test]
@@ -214,12 +256,27 @@ mod tests {
             model_provider_id: None,
             model: None,
         };
-        let parts = r#"{"version":1,"parts":[{"type":"reasoning","text":"hidden"},{"type":"text","text":"Checking."},{"type":"tool","id":"t1","name":"weather","arguments":"{}","result":"sunny","isError":false},{"type":"text","text":"Sunny."}]}"#;
         let out = transcript(
             &conv,
             &[
-                message("user", "Weather?", None),
-                message("assistant", "Checking.Sunny.", Some(parts)),
+                message(MessageRole::User, vec![text("Weather?")]),
+                message(
+                    MessageRole::Assistant,
+                    vec![
+                        MessagePart::Reasoning {
+                            text: "hidden".into(),
+                        },
+                        text("Checking."),
+                        MessagePart::Tool {
+                            id: "t1".into(),
+                            name: "weather".into(),
+                            arguments: "{}".into(),
+                            result: Some("sunny".into()),
+                            is_error: false,
+                        },
+                        text("Sunny."),
+                    ],
+                ),
             ],
         );
         assert_eq!(
@@ -232,10 +289,7 @@ mod tests {
     fn titles_are_trimmed_collapsed_and_required() {
         assert_eq!(clean_title("  a \n b ").unwrap(), "a b");
         assert!(clean_title(" \t ").is_err());
-        assert_eq!(
-            clean_title(&"x".repeat(500)).unwrap().len(),
-            TITLE_MAX_CHARS
-        );
+        assert_eq!(clean_title(&"x".repeat(500)).unwrap().len(), 200);
     }
 
     #[test]

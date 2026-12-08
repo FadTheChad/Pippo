@@ -62,7 +62,7 @@ impl Tool for ListBooks {
     }
 
     async fn call(&self, _: &mut ToolContext, _: Self::Args) -> AppResult<Self::Output> {
-        let books = repo::all_books(&self.db).await?;
+        let books = repo::list_books(&self.db).await?;
         Ok(json!(books
             .into_iter()
             .map(|book| json!({
@@ -100,7 +100,7 @@ impl Tool for BookOutline {
 
     async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
         let book = repo::get_book(&self.db, &args.book_id).await?;
-        let sections = repo::book_sections(&self.db, &args.book_id).await?;
+        let sections = repo::list_sections(&self.db, &args.book_id).await?;
         Ok(json!({
             "bookId": book.id,
             "title": book.title,

@@ -11,6 +11,10 @@ pub enum AppError {
     NotConfigured,
     #[error("database error: {0}")]
     Database(String),
+    #[error("keychain error: {0}")]
+    Keychain(String),
+    #[error("I/O error: {0}")]
+    Io(String),
     #[error("provider error: {0}")]
     Provider(String),
     #[error("{0}")]
@@ -27,6 +31,8 @@ impl AppError {
         match self {
             Self::NotConfigured => "notConfigured",
             Self::Database(_) => "database",
+            Self::Keychain(_) => "keychain",
+            Self::Io(_) => "io",
             Self::Provider(_) => "provider",
             Self::Invalid(_) => "invalid",
             Self::NotFound(_) => "notFound",
@@ -40,5 +46,11 @@ pub type AppResult<T> = Result<T, AppError>;
 impl From<toasty::Error> for AppError {
     fn from(err: toasty::Error) -> Self {
         Self::Database(err.to_string())
+    }
+}
+
+impl From<std::io::Error> for AppError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err.to_string())
     }
 }

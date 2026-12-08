@@ -38,9 +38,7 @@ fn repeated_edge_lines(pages: &[String]) -> HashMap<String, usize> {
 }
 
 fn normalize_edge(line: &str) -> String {
-    line.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+    crate::text::collapse_whitespace(line)
         .chars()
         .map(|c| if c.is_ascii_digit() { '0' } else { c })
         .collect()
@@ -87,7 +85,7 @@ fn paragraphs(lines: &[&str]) -> String {
     };
 
     for line in lines {
-        let line = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = crate::text::collapse_whitespace(line);
         if line.is_empty() {
             flush(&mut output, &mut paragraph);
             previous_hyphen = false;

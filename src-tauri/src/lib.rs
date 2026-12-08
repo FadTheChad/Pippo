@@ -7,7 +7,15 @@ pub mod books;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod runs;
 pub mod secrets;
+mod text;
+
+pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> error::AppResult<std::path::PathBuf> {
+    app.path()
+        .app_data_dir()
+        .map_err(|e| error::AppError::Io(e.to_string()))
+}
 
 fn specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new().commands(collect_commands![
@@ -16,12 +24,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::books::list_books,
         commands::books::import_book,
         commands::books::get_book,
-        commands::books::get_section_text,
         commands::books::rename_book,
         commands::books::delete_book,
         commands::books::touch_book,
         commands::notes::list_notes,
-        commands::notes::get_note,
         commands::notes::save_note,
         commands::notes::delete_note,
         commands::notes::export_note_to_file,
@@ -35,7 +41,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::conversations::get_messages,
         commands::conversations::delete_messages_from,
         commands::conversations::search_conversations,
-        commands::conversations::export_conversation,
         commands::conversations::export_conversation_to_file,
         commands::providers::list_providers,
         commands::providers::save_provider,
@@ -80,24 +85,15 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
-        .manage(ai::cancel::CancelRegistry::default())
+        .manage(runs::CancelRegistry::default())
         .manage(commands::providers::ModelCache::default())
         .setup(|app| {
-            let secrets = secrets::Secrets::keychain(&app.config().identifier);
+            let secrets = secrets::Secrets::keychain(&app.config().identifier)?;
             let db = tauri::async_runtime::block_on(async {
                 let db = db::init(app.handle()).await?;
                 // Cleanup only; a failure must not block startup.
                 if let Err(e) = db::repo::fail_interrupted_notes(&db).await {
                     eprintln!("could not mark interrupted notes as failed: {e}");
-                }
-                // A locked or missing keychain must not block startup; the
-                // keys stay in the database and move on a later launch.
-                if let Err(e) = db::move_legacy_keys(&db, &secrets).await {
-                    eprintln!("legacy API keys stay in the database for now: {e}");
-                }
-                // Cleanup only; a failure must not block startup.
-                if let Err(e) = db::repo::prune_empty_conversations(&db).await {
-                    eprintln!("could not prune empty chats: {e}");
                 }
                 Ok::<_, error::AppError>(db)
             })?;

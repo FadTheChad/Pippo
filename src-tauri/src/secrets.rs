@@ -1,97 +1,69 @@
-//! API keys in the OS keychain, one entry per provider id.
+//! API keys in the OS credential store, one entry per provider id.
 
 use crate::error::{AppError, AppResult};
+use keyring_core::Entry;
 
-pub trait SecretStore: Send + Sync {
-    fn get(&self, account: &str) -> AppResult<Option<String>>;
-    fn set(&self, account: &str, secret: &str) -> AppResult<()>;
-    /// Removing a missing entry succeeds.
-    fn delete(&self, account: &str) -> AppResult<()>;
-}
-
-/// Managed as Tauri state so tests can swap in [`Secrets::memory`].
-pub struct Secrets(Box<dyn SecretStore>);
-
-impl std::ops::Deref for Secrets {
-    type Target = dyn SecretStore;
-
-    fn deref(&self) -> &Self::Target {
-        self.0.as_ref()
-    }
+pub struct Secrets {
+    service: String,
+    #[cfg(test)]
+    test_store: Option<std::sync::Arc<keyring_core::CredentialStore>>,
 }
 
 impl Secrets {
-    pub fn keychain(service: &str) -> Self {
-        Self(Box::new(Keychain {
-            service: service.to_owned(),
-        }))
+    /// Called once, during Tauri setup, before any IPC commands are registered.
+    pub fn keychain(service: &str) -> AppResult<Self> {
+        #[cfg(windows)]
+        let store = windows_native_keyring_store::Store::new();
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new();
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let store = zbus_secret_service_keyring_store::Store::new();
+        keyring_core::set_default_store(store.map_err(keychain_error)?);
+        Ok(Self {
+            service: service.into(),
+            #[cfg(test)]
+            test_store: None,
+        })
     }
 
     #[cfg(test)]
     pub fn memory() -> Self {
-        Self(Box::new(Memory::default()))
+        Self {
+            service: "pippo-test".into(),
+            test_store: Some(keyring_core::mock::Store::new().unwrap()),
+        }
     }
-}
 
-struct Keychain {
-    service: String,
-}
-
-impl Keychain {
-    fn entry(&self, account: &str) -> AppResult<keyring::Entry> {
-        keyring::Entry::new(&self.service, account).map_err(keychain_error)
+    fn entry(&self, account: &str) -> AppResult<Entry> {
+        #[cfg(test)]
+        if let Some(store) = &self.test_store {
+            return Entry::new_in_store(store, &self.service, account).map_err(keychain_error);
+        }
+        Entry::new(&self.service, account).map_err(keychain_error)
     }
-}
 
-impl SecretStore for Keychain {
-    fn get(&self, account: &str) -> AppResult<Option<String>> {
+    pub fn get(&self, account: &str) -> AppResult<Option<String>> {
         match self.entry(account)?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Ok(value) => Ok(Some(value)),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(keychain_error(e)),
         }
     }
 
-    fn set(&self, account: &str, secret: &str) -> AppResult<()> {
+    pub fn set(&self, account: &str, secret: &str) -> AppResult<()> {
         self.entry(account)?
             .set_password(secret)
             .map_err(keychain_error)
     }
 
-    fn delete(&self, account: &str) -> AppResult<()> {
+    pub fn delete(&self, account: &str) -> AppResult<()> {
         match self.entry(account)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(e) => Err(keychain_error(e)),
         }
     }
 }
 
-// The frontend matches error kinds exhaustively, so keychain failures reuse
-// `Database`: like the database, the keychain is where settings persist.
-fn keychain_error(err: keyring::Error) -> AppError {
-    AppError::Database(format!("could not access the system keychain: {err}"))
-}
-
-#[cfg(test)]
-#[derive(Default)]
-struct Memory(std::sync::Mutex<std::collections::HashMap<String, String>>);
-
-#[cfg(test)]
-impl SecretStore for Memory {
-    fn get(&self, account: &str) -> AppResult<Option<String>> {
-        Ok(self.0.lock().unwrap().get(account).cloned())
-    }
-
-    fn set(&self, account: &str, secret: &str) -> AppResult<()> {
-        self.0
-            .lock()
-            .unwrap()
-            .insert(account.to_owned(), secret.to_owned());
-        Ok(())
-    }
-
-    fn delete(&self, account: &str) -> AppResult<()> {
-        self.0.lock().unwrap().remove(account);
-        Ok(())
-    }
+fn keychain_error(err: keyring_core::Error) -> AppError {
+    AppError::Keychain(err.to_string())
 }

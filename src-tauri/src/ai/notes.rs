@@ -1,51 +1,18 @@
 //! AI study notes for book sections: unit selection, chunking and streaming.
 
-use futures::StreamExt;
 use rig::agent::{AgentBuilder, MultiTurnStreamItem};
 use rig::streaming::{Item, StreamEvent as Rig};
-use serde::Serialize;
-use specta::Type;
 use tauri::ipc::Channel;
 use toasty::Db;
 
-use super::cancel::CancelFlag;
 use super::provider::{self, Connection};
-use crate::db::models::BookSection;
+use crate::db::models::{BookSection, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::runs::{self, CancelFlag, Completion, NoteEvent};
 
 /// Text longer than this is sent in several parts, split between paragraphs.
 pub const PART_MAX_CHARS: usize = 60_000;
-
-/// Streamed while a note is generated.
-#[derive(Debug, Clone, Serialize, Type)]
-#[serde(tag = "event", rename_all = "camelCase")]
-pub enum NoteEvent {
-    /// The note row exists (status `generating`).
-    #[serde(rename_all = "camelCase")]
-    Started {
-        note_id: String,
-        title: String,
-    },
-    /// `index` is 0-based; `total` is the number of units.
-    #[serde(rename_all = "camelCase")]
-    SectionStarted {
-        section_id: String,
-        title: String,
-        index: u32,
-        total: u32,
-    },
-    TextDelta {
-        text: String,
-    },
-    Done,
-    Cancelled,
-    /// `kind` mirrors `AppError`'s serialized `kind`.
-    Error {
-        kind: String,
-        message: String,
-    },
-}
 
 /// One heading in the note: a section plus its children's text.
 #[derive(Debug, Clone, PartialEq)]
@@ -183,28 +150,39 @@ fn part_prompt(book_title: &str, unit: &Unit, part: &str, index: usize, total: u
     )
 }
 
-/// Streams notes for every unit into `content`, persisting it after each unit.
-/// Returns early (`Ok`) when cancelled; `content` keeps the partial output.
-#[allow(clippy::too_many_arguments)]
+pub struct NoteGeneration<'a> {
+    pub db: &'a Db,
+    pub note_id: &'a str,
+    pub connection: &'a Connection,
+    pub model: &'a str,
+    pub book_title: &'a str,
+    pub units: &'a [Unit],
+    pub instructions: Option<&'a str>,
+}
+
+/// Checkpoint after each section; the caller retains partial output on every exit.
 pub async fn generate(
-    db: &Db,
-    note_id: &str,
-    connection: &Connection,
-    model: &str,
-    book_title: &str,
-    units: &[Unit],
-    instructions: Option<&str>,
+    job: NoteGeneration<'_>,
     cancel: &CancelFlag,
     channel: &Channel<NoteEvent>,
     content: &mut String,
-) -> AppResult<()> {
+) -> AppResult<Completion> {
+    let NoteGeneration {
+        db,
+        note_id,
+        connection,
+        model,
+        book_title,
+        units,
+        instructions,
+    } = job;
     let agent = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(system_prompt(instructions))
         .build();
     let total = units.len() as u32;
     for (index, unit) in units.iter().enumerate() {
         if cancel.is_cancelled() {
-            return Ok(());
+            return Ok(Completion::Cancelled);
         }
         send(
             channel,
@@ -224,19 +202,14 @@ pub async fn generate(
 
         let parts = split_parts(&unit.text, PART_MAX_CHARS);
         for (i, part) in parts.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Ok(Completion::Cancelled);
+            }
             if i > 0 {
                 emit(channel, content, "\n\n".into())?;
             }
             let prompt = part_prompt(book_title, unit, part, i, parts.len());
-            let mut stream = agent.prompt(prompt).stream();
-            loop {
-                let item = tokio::select! {
-                    biased;
-                    () = cancel.cancelled() => return Ok(()),
-                    item = stream.next() => item,
-                };
-                let Some(item) = item else { break };
-                let item = item.map_err(|e| AppError::Provider(e.to_string()))?;
+            let outcome = runs::consume(cancel, agent.prompt(prompt).stream(), |item| {
                 if let MultiTurnStreamItem::StreamAssistantItem(Item::Event(Rig::Text {
                     text,
                     ..
@@ -246,11 +219,16 @@ pub async fn generate(
                         emit(channel, content, text)?;
                     }
                 }
+                Ok(())
+            })
+            .await?;
+            if outcome == Completion::Cancelled {
+                return Ok(outcome);
             }
         }
-        repo::update_note_content(db, note_id, content.clone(), "generating").await?;
+        repo::update_note_content(db, note_id, content.clone(), NoteStatus::Generating).await?;
     }
-    Ok(())
+    Ok(Completion::Done)
 }
 
 fn emit(channel: &Channel<NoteEvent>, content: &mut String, text: String) -> AppResult<()> {

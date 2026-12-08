@@ -33,9 +33,22 @@ The empty chat shows only:
 - a time-of-day greeting in the display face;
 - the prompt, centred.
 
-If no AI provider is configured, one quiet "Connect a provider" link appears under the greeting. Nothing else: no subtitle, no suggestions, no feature tour.
+If no AI provider is configured, one quiet "Connect a provider" link appears under the greeting; it opens the connect wizard. Nothing else: no subtitle, no suggestions, no feature tour.
 
 On first send the prompt glides to the bottom of the panel (~450ms) and the draft tab becomes the chat in place. The tab does not close and reopen.
+
+## Commands and wizards
+
+- Slash commands are discovered only by typing `/` as the whole draft. There are no chips, hints or a launcher button. The menu is a compact list anchored above the prompt: icon, verb label, a short muted description. Focus stays in the prompt; arrows move, Enter runs, Escape closes.
+- Hide a command where it does not apply rather than showing it disabled.
+- A wizard is one `UModal` with a `UStepper`: one decision per step, verb buttons in the footer ("Continue", "Connect", "Use model"), Back only while it is safe. Step content enters with `pippo-rise`; the old step leaves at once.
+
+## Notes view
+
+- The note header (title, status line, actions, progress) stays fixed; only the body scrolls.
+- While generating, the status line reads "Thinking · n of m" or "Writing notes · n of m". Reasoning is a collapsed "Thinking…" row above the body that disappears when text starts. It is never saved.
+- A failed note shows one inline error with the stored reason; a toast appears only for notes you are not looking at.
+- Math in notes and chat renders with KaTeX and inherits the text colour; long display formulas scroll sideways.
 
 ## Tabs
 

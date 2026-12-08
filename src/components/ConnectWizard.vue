@@ -159,6 +159,7 @@ function afterLeave() {
             aria-label="Provider kind"
             variant="card"
             :ui="{ fieldset: 'grid gap-2 sm:grid-cols-2' }"
+            class="pippo-rise"
             @update:model-value="selectKind"
           />
         </template>
@@ -168,7 +169,7 @@ function afterLeave() {
             :state="state"
             :validate="validate"
             :disabled="busy"
-            class="flex flex-col gap-4"
+            class="pippo-rise flex flex-col gap-4"
             @submit="connect"
           >
             <UFormField label="Name" name="name" required>
@@ -222,36 +223,38 @@ function afterLeave() {
           </UForm>
         </template>
         <template #model>
-          <p
-            v-if="!list || list.loading"
-            role="status"
-            class="text-sm text-muted"
-          >
-            Loading models…
-          </p>
-          <div v-else-if="list.error" class="flex flex-col gap-3">
-            <p role="alert" class="text-sm text-error">
-              Could not load models: {{ list.error }}
+          <div class="pippo-rise">
+            <p
+              v-if="!list || list.loading"
+              role="status"
+              class="text-sm text-muted"
+            >
+              Loading models…
             </p>
-            <UFormField label="Model ID">
-              <UInput
-                v-model="manual"
-                :placeholder="info.placeholder"
-                class="w-full"
-                @keydown.enter.prevent="choose(choice)"
-              />
-            </UFormField>
+            <div v-else-if="list.error" class="flex flex-col gap-3">
+              <p role="alert" class="text-sm text-error">
+                Could not load models: {{ list.error }}
+              </p>
+              <UFormField label="Model ID">
+                <UInput
+                  v-model="manual"
+                  :placeholder="info.placeholder"
+                  class="w-full"
+                  @keydown.enter.prevent="choose(choice)"
+                />
+              </UFormField>
+            </div>
+            <UCommandPalette
+              v-else
+              :groups="groups"
+              :disabled="busy"
+              placeholder="Search models…"
+              :fuse="{ resultLimit: list.models.length }"
+              :virtualize="list.models.length > 50"
+              class="max-h-80"
+              @highlight="highlighted = $event?.value.id ?? ''"
+            />
           </div>
-          <UCommandPalette
-            v-else
-            :groups="groups"
-            :disabled="busy"
-            placeholder="Search models…"
-            :fuse="{ resultLimit: list.models.length }"
-            :virtualize="list.models.length > 50"
-            class="max-h-80"
-            @highlight="highlighted = $event?.value.id ?? ''"
-          />
         </template>
       </UStepper>
       <p v-if="error" role="alert" class="mt-3 text-sm text-error">

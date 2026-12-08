@@ -89,15 +89,15 @@ function clearSearch(event: KeyboardEvent) {
       <UButton
         color="neutral"
         variant="ghost"
-        size="sm"
+        active-variant="soft"
         icon="i-lucide-book-open"
         :label="collapsed ? undefined : 'Library'"
         :aria-label="collapsed ? 'Library' : undefined"
         :aria-current="activeTab?.kind === 'library' ? 'page' : undefined"
+        :active="activeTab?.kind === 'library'"
         :square="collapsed"
         block
-        class="justify-start"
-        :class="{ 'bg-elevated text-highlighted': activeTab?.kind === 'library' }"
+        :class="{ 'justify-start': !collapsed }"
         @click="showLibrary"
       />
 

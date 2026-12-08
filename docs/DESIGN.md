@@ -30,7 +30,7 @@ There is no dashboard. Nothing sits between launching the app and typing.
 The empty chat shows only:
 
 - the Pippo mark, breathing slowly (`pippo-breathe`);
-- a time-of-day greeting in the display serif;
+- a time-of-day greeting in the display face;
 - the prompt, centred.
 
 If no AI provider is configured, one quiet "Connect a provider" link appears under the greeting. Nothing else: no subtitle, no suggestions, no feature tour.
@@ -63,18 +63,18 @@ A rounded lowercase "p" drawn as a single stroke. Its bowl is a speech bubble. I
 
 - `public/pippo.svg` is the single source: the favicon, in the Paper palette, with the "p" cut out of the tile.
 - `src/components/AppLogo.vue` uses that file as a CSS mask filled with `bg-primary`, so in-app the tile follows the theme accent and the "p" shows the surface behind it. Change the shape only in the SVG.
-- Use the mark alone. Do not add a wordmark next to it, except the sidebar wordmark set in the display serif.
+- Use the mark alone. Do not add a wordmark next to it, except the sidebar wordmark set in the display face.
 
 ## Typography
 
 | Role | Family | Use |
 | --- | --- | --- |
 | UI | Inter Variable | Everything by default |
-| Display | Fraunces Variable, light weight | The empty-chat greeting and the sidebar wordmark only |
+| Display | Jost Variable (geometric, Futura-like), light weight | The empty-chat greeting and the sidebar wordmark only |
 | Code | JetBrains Mono | Code blocks, inline code, tool output |
 
-- Fonts come from `@fontsource-variable/*` and are declared in `@theme` as `--font-sans`, `--font-mono` and the display serif.
-- The serif is rare on purpose. Do not use it for headings, buttons or labels.
+- Fonts come from `@fontsource-variable/*` and are declared in `@theme` as `--font-sans`, `--font-display` and `--font-mono`.
+- The display face is rare on purpose. Do not use it for headings, buttons or labels.
 - Sentence case everywhere. No all-caps labels.
 
 ## Shape
@@ -148,6 +148,6 @@ All animation and transitions are disabled under `prefers-reduced-motion: reduce
 - Don't add subtitles under controls whose purpose is obvious.
 - Don't nest cards, or add rings and dividers between tabs.
 - Don't write literal colours in components, previews, syntax highlighting or startup code.
-- Don't use the display serif outside the greeting and the sidebar wordmark.
+- Don't use the display face outside the greeting and the sidebar wordmark.
 - Don't add a second accent, heavy shadows or radii outside the Nuxt UI scale.
 - Don't animate longer than the table allows, or without a reduced-motion fallback.

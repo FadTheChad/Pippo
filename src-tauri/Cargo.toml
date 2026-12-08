@@ -33,6 +33,14 @@ futures = "0.3"
 uuid = { version = "1", features = ["v4"] }
 keyring-core = "1"
 lopdf = "0.44"
+typst = { version = "0.15.1", default-features = false }
+typst-pdf = { version = "0.15.1", default-features = false }
+typst-svg = { version = "0.15.1", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+typst-assets = { version = "0.15.1", features = ["fonts"] }
+mitex = "0.2.4"
+typst-layout = { version = "0.15.1", default-features = false }
+chrono = "0.4"
 
 
 [target.'cfg(windows)'.dependencies]

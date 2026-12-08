@@ -121,8 +121,12 @@ pub fn note_title(units: &[Unit], whole_book: bool, book_title: &str) -> String 
 
 fn system_prompt(instructions: Option<&str>) -> String {
     let mut prompt = String::from(
-        "You write faithful study notes from book text. Use Markdown: short \
-         subheadings (### or deeper), bullet points, **bold** key terms, clear \
+        "You write faithful study notes from book text. Use Markdown. Structure \
+         the notes with ### subheadings, one per main idea, in the text's order; \
+         use #### only for a clear sub-part of one. Headings are short, \
+         descriptive noun phrases (they become the table of contents): no \
+         numbering, no bold, no trailing colon, never a bold line instead of a \
+         heading. Under each heading use bullet points, **bold** key terms, clear \
          definitions and the examples the text gives. Only use facts from the \
          text; never invent or add outside facts. Write in the same language as \
          the source text. Do not start with the section title as a heading; it is \

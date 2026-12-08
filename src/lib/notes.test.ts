@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   effectiveSectionIds,
+  exportFileName,
   type NoteSelection,
   noteProgressText,
   noteRequestSectionIds,
@@ -16,6 +17,21 @@ const sections = [
   { id: "c2", parentId: null, position: 3 },
 ];
 const empty: NoteSelection = { wholeBook: false, sectionIds: [] };
+
+describe("exportFileName", () => {
+  it("replaces illegal filename characters", () => {
+    expect(exportFileName('a<>:"/\\|?*b', "pdf")).toBe("a---------b.pdf");
+  });
+
+  it("uses notes for empty or whitespace-only titles", () => {
+    expect(exportFileName("", "md")).toBe("notes.md");
+    expect(exportFileName("   ", "pdf")).toBe("notes.pdf");
+  });
+
+  it("trims the title before adding the extension", () => {
+    expect(exportFileName("  Close reading  ", "md")).toBe("Close reading.md");
+  });
+});
 
 describe("whole-book selection", () => {
   it("sends an empty id list and checks every section", () => {

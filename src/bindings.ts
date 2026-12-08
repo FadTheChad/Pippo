@@ -20,6 +20,9 @@ export const commands = {
 	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
 	exportNoteToFile: (id: string, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_to_file", { id, path })),
+	previewNotePdf: (id: string, options: PdfOptions) => typedError<PdfPreview, AppError>(__TAURI_INVOKE("preview_note_pdf", { id, options })),
+	exportNotePdf: (id: string, options: PdfOptions, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_pdf", { id, options, path })),
+	notePdfThemes: () => typedError<PdfThemeInfo[], AppError>(__TAURI_INVOKE("note_pdf_themes")),
 	/**  Creates the row, streams its Markdown and retains partial output on stop/error. */
 	generateNote: (request: GenerateNote_Deserialize, channel: Channel<NoteEvent>) => typedError<null, AppError>(__TAURI_INVOKE("generate_note", { request, channel })),
 	cancelNote: (requestId: string) => __TAURI_INVOKE<void>("cancel_note", { requestId }),
@@ -241,6 +244,44 @@ export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & 
 ({ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number }) & { noteId?: never; text?: never } | ({ event: "textDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | ({ event: "reasoningDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | FinalEvent;
 
 export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
+
+export type PdfOptions = {
+	theme: PdfTheme,
+	typeface: PdfTypeface,
+	textSize: PdfTextSize,
+	paper: PdfPaper,
+	/**  Table of contents from the note's headings; skipped below two headings. */
+	contents: boolean,
+	/**  Book title, covered sections and date under the note title. */
+	bookDetails: boolean,
+	pageNumbers: boolean,
+};
+
+export type PdfPaper = "a4" | "letter";
+
+export type PdfPreview = {
+	/**  One standalone SVG document per page. */
+	pages: string[],
+};
+
+export type PdfTextSize = "small" | "medium" | "large";
+
+export type PdfTheme = "paper" | "sepia" | "sage" | "dusk" | "night";
+
+export type PdfThemeInfo = {
+	value: PdfTheme,
+	label: string,
+	/**  Short phrase naming the two colours, e.g. "Cream & umber". */
+	description: string,
+	/**  SVG of a miniature page typeset in this theme. */
+	preview: string,
+};
+
+export type PdfTypeface = 
+/**  Libertinus Serif. */
+"book" | 
+/**  New Computer Modern. */
+"classic";
 
 /**  A provider profile as shown in the UI. The API key never leaves the backend. */
 export type ProviderDto = ProviderDto_Serialize | ProviderDto_Deserialize;

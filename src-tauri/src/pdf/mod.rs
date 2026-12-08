@@ -1,0 +1,406 @@
+//! Study notes typeset as PDF with Typst: Markdown → Typst markup → pages.
+
+pub mod markdown;
+pub mod math;
+pub mod theme;
+mod world;
+
+use std::{fmt::Write, sync::OnceLock};
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use typst::{diag::SourceDiagnostic, ecow::EcoVec, foundations::Repr};
+use typst_layout::PagedDocument;
+use typst_pdf::PdfOptions as TypstPdfOptions;
+
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfTheme {
+    Paper,
+    Sepia,
+    Sage,
+    Dusk,
+    Night,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfTypeface {
+    /// Libertinus Serif.
+    Book,
+    /// New Computer Modern.
+    Classic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfTextSize {
+    Small,
+    Medium,
+    Large,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum PdfPaper {
+    A4,
+    Letter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfOptions {
+    pub theme: PdfTheme,
+    pub typeface: PdfTypeface,
+    pub text_size: PdfTextSize,
+    pub paper: PdfPaper,
+    /// Table of contents from the note's headings; skipped below two headings.
+    pub contents: bool,
+    /// Book title, covered sections and date under the note title.
+    pub book_details: bool,
+    pub page_numbers: bool,
+}
+
+/// What a note PDF shows besides its options.
+#[derive(Debug, Clone)]
+pub struct NoteDocument {
+    pub title: String,
+    pub book_title: String,
+    /// Titles of the sections the note covers; empty means the whole book.
+    pub sections: Vec<String>,
+    /// Unix milliseconds of the last edit.
+    pub updated_at: i64,
+    pub markdown: String,
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPreview {
+    /// One standalone SVG document per page.
+    pub pages: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfThemeInfo {
+    pub value: PdfTheme,
+    pub label: String,
+    /// Short phrase naming the two colours, e.g. "Cream & umber".
+    pub description: String,
+    /// SVG of a miniature page typeset in this theme.
+    pub preview: String,
+}
+
+const READING_THEMES: [PdfTheme; 5] = [
+    PdfTheme::Paper,
+    PdfTheme::Sepia,
+    PdfTheme::Sage,
+    PdfTheme::Dusk,
+    PdfTheme::Night,
+];
+
+fn details(doc: &NoteDocument) -> String {
+    let mut line = doc.book_title.clone();
+    match doc.sections.len() {
+        0 => {}
+        1..=3 => {
+            line.push_str(" · ");
+            for (i, section) in doc.sections.iter().enumerate() {
+                if i > 0 {
+                    line.push_str(", ");
+                }
+                line.push_str(section);
+            }
+        }
+        count => write!(line, " · {count} sections").unwrap(),
+    }
+    if let Some(date) = DateTime::<Utc>::from_timestamp_millis(doc.updated_at) {
+        write!(line, " · {}", date.format("%-d %b %Y")).unwrap();
+    }
+    line
+}
+
+fn source(doc: &NoteDocument, options: &PdfOptions) -> String {
+    assemble(doc, options, markdown::to_typst(&doc.markdown))
+}
+
+fn assemble(doc: &NoteDocument, options: &PdfOptions, converted: markdown::Converted) -> String {
+    let preamble = theme::preamble(options, theme::palette(options.theme));
+    let mut src =
+        String::with_capacity(math::PRELUDE.len() + preamble.len() + converted.body.len() + 512);
+    src.push_str(math::PRELUDE);
+    src.push('\n');
+    src.push_str(&preamble);
+    // Typst's own string representation escapes quotes, backslashes and controls.
+    // Never interpolate metadata into a markup block.
+    let title = doc.title.as_str().repr();
+    writeln!(src, "\n#set document(title: {title})").unwrap();
+    // Descender edges keep the details line clear of letters like "g" and "y".
+    writeln!(
+        src,
+        "#block(below: 0.7em, text(size: 2.3em, weight: \"light\", top-edge: \"ascender\", bottom-edge: \"descender\", {title}))"
+    )
+    .unwrap();
+    if options.book_details {
+        writeln!(
+            src,
+            "#block(text(size: 0.86em, fill: note-muted, {}))",
+            details(doc).as_str().repr()
+        )
+        .unwrap();
+    }
+    src.push_str("#line(length: 100%, stroke: 0.55pt + note-rule)\n\n");
+    if options.contents && converted.headings >= 2 {
+        src.push_str("#outline(title: [Contents], depth: 2)\n\n");
+    }
+    src.push_str(&converted.body);
+    src
+}
+
+fn diagnostics(errors: EcoVec<SourceDiagnostic>) -> String {
+    let messages = errors
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!("Could not lay out the PDF: {messages}")
+}
+
+fn compile(source: String) -> AppResult<PagedDocument> {
+    let result = typst::compile::<PagedDocument>(&world::NoteWorld::new(source)).output;
+    // Age out old documents in the long-lived desktop process, but keep recent
+    // layout work for adjacent preview/export requests.
+    typst::comemo::evict(5);
+    result.map_err(|e| AppError::Invalid(diagnostics(e)))
+}
+
+fn pdf(document: &PagedDocument) -> AppResult<Vec<u8>> {
+    typst_pdf::pdf(document, &TypstPdfOptions::default())
+        .map_err(|e| AppError::Invalid(diagnostics(e)))
+}
+
+/// Page SVGs for the export preview. CPU-bound: call from a blocking thread.
+pub fn preview(doc: &NoteDocument, options: &PdfOptions) -> AppResult<PdfPreview> {
+    let document = compile(source(doc, options))?;
+    let svg_options = typst_svg::SvgOptions::default();
+    let pages = document
+        .pages()
+        .iter()
+        .map(|p| typst_svg::svg(p, &svg_options))
+        .collect();
+    Ok(PdfPreview { pages })
+}
+
+/// PDF bytes. CPU-bound: call from a blocking thread.
+pub fn export(doc: &NoteDocument, options: &PdfOptions) -> AppResult<Vec<u8>> {
+    pdf(&compile(source(doc, options))?)
+}
+
+/// Every theme with its miniature preview, computed once and cached.
+pub fn themes() -> AppResult<Vec<PdfThemeInfo>> {
+    static THEMES: OnceLock<Result<Vec<PdfThemeInfo>, String>> = OnceLock::new();
+    THEMES
+        .get_or_init(|| READING_THEMES.into_iter().map(miniature).collect())
+        .clone()
+        .map_err(AppError::Invalid)
+}
+
+fn miniature(value: PdfTheme) -> Result<PdfThemeInfo, String> {
+    let palette = theme::palette(value);
+    let options = PdfOptions {
+        theme: value,
+        typeface: PdfTypeface::Book,
+        text_size: PdfTextSize::Small,
+        paper: PdfPaper::A4,
+        contents: false,
+        book_details: false,
+        page_numbers: false,
+    };
+    let mut src = theme::preamble(&options, palette);
+    src.push_str(
+        r#"
+#set page(width: 120pt, height: 160pt, margin: 13pt)
+#set text(size: 8pt)
+#text(15pt)[Field notes]
+
+#line(length: 100%, stroke: 0.5pt + note-rule)
+
+#text(fill: note-accent, weight: "bold")[Observation]
+
+The light changes slowly at the edge of the woods.
+"#,
+    );
+    let doc = compile(src).map_err(|e| e.to_string())?;
+    let page = doc
+        .pages()
+        .first()
+        .ok_or("Could not lay out the PDF: empty theme preview")?;
+    Ok(PdfThemeInfo {
+        value,
+        label: palette.label.into(),
+        description: palette.description.into(),
+        preview: typst_svg::svg(page, &Default::default()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn note() -> NoteDocument {
+        NoteDocument {
+            title: "Field notes".into(),
+            book_title: "Botany".into(),
+            sections: vec![],
+            updated_at: 1796774400000,
+            markdown: String::new(),
+        }
+    }
+
+    fn options() -> PdfOptions {
+        PdfOptions {
+            theme: PdfTheme::Paper,
+            typeface: PdfTypeface::Book,
+            text_size: PdfTextSize::Medium,
+            paper: PdfPaper::A4,
+            contents: true,
+            book_details: true,
+            page_numbers: true,
+        }
+    }
+
+    fn converted(body: &str, headings: usize) -> markdown::Converted {
+        markdown::Converted {
+            body: body.into(),
+            headings,
+        }
+    }
+
+    #[test]
+    fn all_layouts_export() {
+        let sample = r#"= Fieldwork
+A #link("https://example.org")[reference] and $x^2$.
+
+== Record
+#quote(block: true)[Look twice.]
+
+#raw(block: true, lang: "rust", "let x = 2;")
+
+#table(columns: 2, table.header([Site], [Count]), [A], [2])"#;
+        for theme in READING_THEMES {
+            for typeface in [PdfTypeface::Book, PdfTypeface::Classic] {
+                for paper in [PdfPaper::A4, PdfPaper::Letter] {
+                    let options = PdfOptions {
+                        theme,
+                        typeface,
+                        paper,
+                        ..options()
+                    };
+                    let doc = compile(assemble(&note(), &options, converted(sample, 2))).unwrap();
+                    assert!(pdf(&doc).unwrap().starts_with(b"%PDF"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn preview_and_export_share_paginated_markdown() {
+        let mut doc = note();
+        doc.markdown = format!(
+            "## Roots\n{}\n\n## Leaves\nInline $x^2$.\n",
+            "A short observation about the soil.\n\n".repeat(80)
+        );
+        let options = options();
+        let svg = preview(&doc, &options).unwrap();
+        let bytes = export(&doc, &options).unwrap();
+        let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert!(svg.pages.len() > 1);
+        assert!(svg.pages.iter().all(|p| p.starts_with("<svg")));
+        assert_eq!(svg.pages.len(), pdf.get_pages().len());
+    }
+
+    #[test]
+    fn compile_reports_layout_diagnostics() {
+        let err = compile("#missing-symbol".into()).unwrap_err();
+        assert!(
+            matches!(err, AppError::Invalid(msg) if msg.starts_with("Could not lay out the PDF: ") && msg.contains("missing-symbol"))
+        );
+    }
+
+    #[test]
+    fn title_is_literal_in_exported_metadata() {
+        let mut note = note();
+        note.title = r#"Read \"]#panic("no") // Étude"#.into();
+        note.book_title = note.title.clone();
+        note.sections.push(note.title.clone());
+        let doc = compile(assemble(&note, &options(), converted("Hello", 0))).unwrap();
+        let pdf = lopdf::Document::load_mem(&pdf(&doc).unwrap()).unwrap();
+        let info = pdf.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let title = pdf.get_dictionary(info).unwrap().get(b"Title").unwrap();
+        assert_eq!(lopdf::decode_text_string(title).unwrap(), note.title);
+    }
+
+    #[test]
+    fn outline_needs_two_headings_and_permission() {
+        for (enabled, count, expected) in [
+            (true, 0, false),
+            (true, 1, false),
+            (true, 2, true),
+            (false, 3, false),
+        ] {
+            let options = PdfOptions {
+                contents: enabled,
+                ..options()
+            };
+            let src = assemble(&note(), &options, converted("Body", count));
+            assert_eq!(
+                src.contains("#outline(title: [Contents], depth: 2)"),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn details_summarize_covered_sections() {
+        let mut doc = note();
+        assert_eq!(details(&doc), "Botany · 9 Dec 2026");
+        doc.sections = ["Roots", "Stems", "Leaves"].map(String::from).into();
+        assert_eq!(details(&doc), "Botany · Roots, Stems, Leaves · 9 Dec 2026");
+        doc.sections.push("Fruit".into());
+        assert_eq!(details(&doc), "Botany · 4 sections · 9 Dec 2026");
+    }
+
+    #[test]
+    fn miniatures_are_standalone_svg() {
+        let themes = themes().unwrap();
+        assert_eq!(themes.len(), 5);
+        assert!(themes.iter().all(|t| t.preview.starts_with("<svg")
+            && t.preview.contains(r#"viewBox="0 0 120 160""#)
+            && t.preview.ends_with("</svg>")));
+    }
+
+    #[test]
+    #[ignore = "manual ten-page layout timing"]
+    fn time_ten_pages() {
+        let body = (1..=10)
+            .map(|n| format!("= Observation {n}\n#lorem(330)"))
+            .collect::<Vec<_>>()
+            .join("\n#pagebreak()\n");
+        let options = PdfOptions {
+            contents: false,
+            ..options()
+        };
+        let src = assemble(&note(), &options, converted(&body, 10));
+        let start = std::time::Instant::now();
+        let doc = compile(src).unwrap();
+        eprintln!(
+            "Layout of {} pages: {:?}",
+            doc.pages().len(),
+            start.elapsed()
+        );
+        assert_eq!(doc.pages().len(), 10);
+    }
+}

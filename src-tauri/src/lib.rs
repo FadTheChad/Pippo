@@ -7,6 +7,7 @@ pub mod books;
 pub mod commands;
 pub mod db;
 pub mod error;
+pub mod pdf;
 pub mod runs;
 pub mod secrets;
 mod text;
@@ -31,6 +32,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::notes::save_note,
         commands::notes::delete_note,
         commands::notes::export_note_to_file,
+        commands::notes::preview_note_pdf,
+        commands::notes::export_note_pdf,
+        commands::notes::note_pdf_themes,
         commands::notes::generate_note,
         commands::notes::cancel_note,
         commands::conversations::list_conversations,

@@ -1,4 +1,4 @@
-//! Study-note CRUD, export, generation and cancellation.
+//! Study-note CRUD, export (Markdown and PDF), generation and cancellation.
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -10,6 +10,7 @@ use crate::ai::notes::{self, NoteGeneration};
 use crate::db::models::{Note, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+use crate::pdf::{self, NoteDocument, PdfOptions, PdfPreview, PdfThemeInfo};
 use crate::runs::{self, CancelFlag, CancelRegistry, Completion, NoteEvent};
 use crate::secrets::Secrets;
 
@@ -93,6 +94,67 @@ pub async fn export_note_to_file(id: String, path: String, db: State<'_, Db>) ->
     let note = repo::get_note(&db, &id).await?;
     tokio::fs::write(path, note.content).await?;
     Ok(())
+}
+
+async fn note_document(db: &Db, id: &str) -> AppResult<NoteDocument> {
+    let note = repo::get_note(db, id).await?;
+    let book = repo::get_book(db, &note.book_id).await?;
+    let sections = if note.section_ids.0.is_empty() {
+        Vec::new()
+    } else {
+        let mut titles = Vec::with_capacity(note.section_ids.0.len());
+        for section_id in &note.section_ids.0 {
+            titles.push(repo::get_section(db, section_id).await?.title);
+        }
+        titles
+    };
+    Ok(NoteDocument {
+        title: note.title,
+        book_title: book.title,
+        sections,
+        updated_at: note.updated_at,
+        markdown: note.content,
+    })
+}
+
+/// Runs CPU-bound typesetting off the async runtime.
+async fn typeset<T: Send + 'static>(
+    work: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|e| AppError::Invalid(format!("typesetting stopped: {e}")))?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_note_pdf(
+    id: String,
+    options: PdfOptions,
+    db: State<'_, Db>,
+) -> AppResult<PdfPreview> {
+    let doc = note_document(&db, &id).await?;
+    typeset(move || pdf::preview(&doc, &options)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_note_pdf(
+    id: String,
+    options: PdfOptions,
+    path: String,
+    db: State<'_, Db>,
+) -> AppResult<()> {
+    let doc = note_document(&db, &id).await?;
+    let bytes = typeset(move || pdf::export(&doc, &options)).await?;
+    tokio::fs::write(path, bytes).await?;
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn note_pdf_themes() -> AppResult<Vec<PdfThemeInfo>> {
+    typeset(pdf::themes).await
 }
 
 /// Creates the row, streams its Markdown and retains partial output on stop/error.

@@ -4,10 +4,15 @@ import type { UIMessage } from "ai";
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { commands, type NoteDto } from "../../../bindings";
 import type { NoteJob } from "../../../composables/useNoteJobs";
-import { type NoteProgress, noteProgressText } from "../../../lib/notes";
+import {
+  exportFileName,
+  type NoteProgress,
+  noteProgressText,
+} from "../../../lib/notes";
 import { notify, notifyError } from "../../../lib/notify";
 import ChatMessageContent from "../../ChatMessageContent.vue";
 import DeleteConfirmModal from "../../DeleteConfirmModal.vue";
+import NotePdfModal from "./NotePdfModal.vue";
 
 const props = defineProps<{
   note: NoteDto;
@@ -25,6 +30,7 @@ const editTitle = ref("");
 const editContent = ref("");
 const saving = ref(false);
 const exporting = ref(false);
+const pdfOpen = ref(false);
 const deleteOpen = ref(false);
 const deleting = ref(false);
 const copied = ref(false);
@@ -42,6 +48,7 @@ watch(
   () => props.note.id,
   () => {
     editing.value = false;
+    pdfOpen.value = false;
     copied.value = false;
     clearTimeout(copyTimer);
   },
@@ -88,17 +95,23 @@ async function copy() {
   }
 }
 
-function exportName(title: string) {
-  const base = title.replace(/[<>:"/\\|?*]/g, "-").trim();
-  return `${base || "notes"}.md`;
-}
+const exportItems = [
+  {
+    label: "PDF…",
+    icon: "i-lucide-file-text",
+    onSelect: () => {
+      pdfOpen.value = true;
+    },
+  },
+  { label: "Markdown", icon: "i-lucide-file-code", onSelect: exportNote },
+];
 
 async function exportNote() {
   if (exporting.value || generating.value) return;
   exporting.value = true;
   try {
     const path = await chooseSavePath({
-      defaultPath: exportName(props.note.title),
+      defaultPath: exportFileName(props.note.title, "md"),
       filters: [{ name: "Markdown", extensions: ["md"] }],
     });
     if (!path) return;
@@ -182,16 +195,21 @@ onScopeDispose(() => clearTimeout(copyTimer));
               :disabled="!note.content"
               @click="copy"
             />
-            <UButton
-              icon="i-lucide-download"
-              color="neutral"
-              variant="ghost"
-              size="xs"
-              aria-label="Export notes"
-              :loading="exporting"
-              :disabled="generating"
-              @click="exportNote"
-            />
+            <UDropdownMenu
+              :items="exportItems"
+              :disabled="generating || exporting"
+              :content="{ align: 'end' }"
+            >
+              <UButton
+                icon="i-lucide-download"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                aria-label="Export notes"
+                :loading="exporting"
+                :disabled="generating"
+              />
+            </UDropdownMenu>
             <UButton
               icon="i-lucide-trash-2"
               color="neutral"
@@ -285,6 +303,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
       </div>
     </div>
 
+    <NotePdfModal v-model:open="pdfOpen" :note="note" />
     <DeleteConfirmModal
       v-model:open="deleteOpen"
       title="Delete notes?"

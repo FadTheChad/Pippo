@@ -19,6 +19,11 @@ export type NoteProgress = {
   total: number;
 };
 
+export function exportFileName(title: string, extension: string) {
+  const base = title.replace(/[<>:"/\\|?*]/g, "-").trim();
+  return `${base || "notes"}.${extension}`;
+}
+
 export function toggleWholeBook(
   selection: NoteSelection,
   wholeBook: boolean,

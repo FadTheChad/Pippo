@@ -11,6 +11,60 @@ pub(super) struct Palette {
     pub(super) rule: &'static str,
     pub(super) code: &'static str,
     pub(super) accent: &'static str,
+    /// Page-number colour when it differs from `muted`: the preview's own
+    /// stand-in, so the webview can hide numbers without a new layout.
+    pub(super) folio: Option<&'static str>,
+}
+
+/// Stand-in colours for the preview. The webview repaints each one from its
+/// token, so switching themes never lays the document out again.
+pub(super) const PREVIEW: Palette = Palette {
+    label: "",
+    description: "",
+    fill: "#fa0001",
+    ink: "#fa0002",
+    muted: "#fa0003",
+    rule: "#fa0004",
+    code: "#fa0005",
+    accent: "#fa0006",
+    folio: Some("#fa0007"),
+};
+
+impl Palette {
+    /// Colour roles by token name; the webview reads them as `--pdf-<token>`.
+    pub(super) fn tokens(&self) -> [(&'static str, &'static str); 6] {
+        [
+            ("page", self.fill),
+            ("ink", self.ink),
+            ("muted", self.muted),
+            ("rule", self.rule),
+            ("code", self.code),
+            ("accent", self.accent),
+        ]
+    }
+
+    /// CSS mapping this palette's colours, as typst-svg writes them in
+    /// `fill`/`stroke` attributes, to `--pdf-<token>` variables, scoped to
+    /// `.pdf-preview`. Page numbers read `--pdf-folio`, which the webview sets
+    /// to `transparent` to hide them.
+    pub(super) fn recolor_css(&self) -> String {
+        let folio = self.folio.map(|hex| ("folio", hex));
+        let mut css = String::new();
+        for (token, hex) in self.tokens().into_iter().chain(folio) {
+            let hex = hex.to_ascii_lowercase();
+            let value = if token == "folio" {
+                "var(--pdf-folio, var(--pdf-muted))".to_owned()
+            } else {
+                format!("var(--pdf-{token})")
+            };
+            for property in ["fill", "stroke"] {
+                css.push_str(&format!(
+                    ".pdf-preview [{property}=\"{hex}\"]{{{property}:{value}}}"
+                ));
+            }
+        }
+        css
+    }
 }
 
 pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
@@ -24,6 +78,7 @@ pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
             rule: "#CFCCC3",
             code: "#EFEDE6",
             accent: "#496078",
+            folio: None,
         },
         PdfTheme::Sepia => &Palette {
             label: "Sepia",
@@ -34,6 +89,7 @@ pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
             rule: "#D2C2AA",
             code: "#EEE0CA",
             accent: "#884C38",
+            folio: None,
         },
         PdfTheme::Sage => &Palette {
             label: "Sage",
@@ -44,6 +100,7 @@ pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
             rule: "#BFCEC0",
             code: "#E0E7DB",
             accent: "#456240",
+            folio: None,
         },
         PdfTheme::Dusk => &Palette {
             label: "Dusk",
@@ -54,6 +111,7 @@ pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
             rule: "#505C6C",
             code: "#323C4A",
             accent: "#BCC2EA",
+            folio: None,
         },
         PdfTheme::Night => &Palette {
             label: "Night",
@@ -64,6 +122,7 @@ pub(super) fn palette(theme: PdfTheme) -> &'static Palette {
             rule: "#585249",
             code: "#3A3630",
             accent: "#DEC08B",
+            folio: None,
         },
     }
 }
@@ -82,8 +141,9 @@ pub(super) fn preamble(options: &PdfOptions, p: &Palette) -> String {
         PdfTextSize::Medium => "11pt",
         PdfTextSize::Large => "12.5pt",
     };
-    let footer = if options.page_numbers {
-        r#"context align(center, text(size: 0.82em, fill: note-muted, counter(page).display("1 / 1", both: true)))"#
+    // The preview always lays page numbers out; the webview hides them.
+    let footer = if options.page_numbers || p.folio.is_some() {
+        r#"context align(center, text(size: 0.82em, fill: note-folio, counter(page).display("1 / 1", both: true)))"#
     } else {
         "none"
     };
@@ -96,6 +156,7 @@ pub(super) fn preamble(options: &PdfOptions, p: &Palette) -> String {
 #let note-muted = rgb("{muted}")
 #let note-rule = rgb("{rule}")
 #let note-code = rgb("{code}")
+#let note-folio = rgb("{folio}")
 #set text(font: "{font}", size: {size}, fill: note-ink)
 #set page(paper: "{paper}", fill: rgb("{fill}"), margin: (x: 2.2cm, y: 2.4cm), footer: {footer})
 #set par(leading: 0.75em, spacing: 0.9em, justify: false)
@@ -122,6 +183,7 @@ pub(super) fn preamble(options: &PdfOptions, p: &Palette) -> String {
         rule = p.rule,
         code = p.code,
         fill = p.fill,
+        folio = p.folio.unwrap_or(p.muted),
     )
 }
 

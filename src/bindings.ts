@@ -245,6 +245,12 @@ export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & 
 
 export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
 
+export type PdfColor = {
+	/**  CSS variable suffix: `--pdf-<token>`. */
+	token: string,
+	value: string,
+};
+
 export type PdfOptions = {
 	theme: PdfTheme,
 	typeface: PdfTypeface,
@@ -260,8 +266,13 @@ export type PdfOptions = {
 export type PdfPaper = "a4" | "letter";
 
 export type PdfPreview = {
-	/**  One standalone SVG document per page. */
+	/**  One SVG document per page, painted with stand-in colours. */
 	pages: string[],
+	/**
+	 *  CSS that repaints the stand-ins from `--pdf-<token>` variables, so the
+	 *  webview can switch themes without a new layout. Mount it once.
+	 */
+	style: string,
 };
 
 export type PdfTextSize = "small" | "medium" | "large";
@@ -275,6 +286,8 @@ export type PdfThemeInfo = {
 	description: string,
 	/**  SVG of a miniature page typeset in this theme. */
 	preview: string,
+	/**  The palette the preview pages read through CSS variables. */
+	colors: PdfColor[],
 };
 
 export type PdfTypeface = 

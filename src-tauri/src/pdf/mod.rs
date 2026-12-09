@@ -7,6 +7,8 @@ mod world;
 
 use std::{fmt::Write, sync::OnceLock};
 
+use rayon::prelude::*;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -79,8 +81,19 @@ pub struct NoteDocument {
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfPreview {
-    /// One standalone SVG document per page.
+    /// One SVG document per page, painted with stand-in colours.
     pub pages: Vec<String>,
+    /// CSS that repaints the stand-ins from `--pdf-<token>` variables, so the
+    /// webview can switch themes without a new layout. Mount it once.
+    pub style: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfColor {
+    /// CSS variable suffix: `--pdf-<token>`.
+    pub token: String,
+    pub value: String,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -92,6 +105,8 @@ pub struct PdfThemeInfo {
     pub description: String,
     /// SVG of a miniature page typeset in this theme.
     pub preview: String,
+    /// The palette the preview pages read through CSS variables.
+    pub colors: Vec<PdfColor>,
 }
 
 const READING_THEMES: [PdfTheme; 5] = [
@@ -123,12 +138,17 @@ fn details(doc: &NoteDocument) -> String {
     line
 }
 
-fn source(doc: &NoteDocument, options: &PdfOptions) -> String {
-    assemble(doc, options, markdown::to_typst(&doc.markdown))
+fn source(doc: &NoteDocument, options: &PdfOptions, palette: &theme::Palette) -> String {
+    assemble(doc, options, palette, markdown::to_typst(&doc.markdown))
 }
 
-fn assemble(doc: &NoteDocument, options: &PdfOptions, converted: markdown::Converted) -> String {
-    let preamble = theme::preamble(options, theme::palette(options.theme));
+fn assemble(
+    doc: &NoteDocument,
+    options: &PdfOptions,
+    palette: &theme::Palette,
+    converted: markdown::Converted,
+) -> String {
+    let preamble = theme::preamble(options, palette);
     let mut src =
         String::with_capacity(math::PRELUDE.len() + preamble.len() + converted.body.len() + 512);
     src.push_str(math::PRELUDE);
@@ -182,21 +202,49 @@ fn pdf(document: &PagedDocument) -> AppResult<Vec<u8>> {
         .map_err(|e| AppError::Invalid(diagnostics(e)))
 }
 
-/// Page SVGs for the export preview. CPU-bound: call from a blocking thread.
+/// Page SVGs for the export preview, laid out once for every theme: they use
+/// stand-in colours that `style` maps to `--pdf-<token>`.
+/// CPU-bound: call from a blocking thread.
 pub fn preview(doc: &NoteDocument, options: &PdfOptions) -> AppResult<PdfPreview> {
-    let document = compile(source(doc, options))?;
+    let document = compile(source(doc, options, &theme::PREVIEW))?;
     let svg_options = typst_svg::SvgOptions::default();
     let pages = document
         .pages()
-        .iter()
-        .map(|p| typst_svg::svg(p, &svg_options))
+        .par_iter()
+        .map(|page| typst_svg::svg(page, &svg_options))
         .collect();
-    Ok(PdfPreview { pages })
+    Ok(PdfPreview {
+        pages,
+        style: theme::PREVIEW.recolor_css(),
+    })
+}
+
+/// Lays out the preview with Contents and Book details each flipped, so those
+/// switches answer from Typst's cache. CPU-bound: call from a blocking thread.
+pub fn prewarm(doc: &NoteDocument, options: &PdfOptions) {
+    let flipped = [
+        PdfOptions {
+            contents: !options.contents,
+            ..*options
+        },
+        PdfOptions {
+            book_details: !options.book_details,
+            ..*options
+        },
+    ];
+    for options in flipped {
+        // A failed warm-up is harmless: the real request reports the error.
+        let _ = compile(source(doc, &options, &theme::PREVIEW));
+    }
 }
 
 /// PDF bytes. CPU-bound: call from a blocking thread.
 pub fn export(doc: &NoteDocument, options: &PdfOptions) -> AppResult<Vec<u8>> {
-    pdf(&compile(source(doc, options))?)
+    pdf(&compile(source(
+        doc,
+        options,
+        theme::palette(options.theme),
+    ))?)
 }
 
 /// Every theme with its miniature preview, computed once and cached.
@@ -243,6 +291,14 @@ The light changes slowly at the edge of the woods.
         label: palette.label.into(),
         description: palette.description.into(),
         preview: typst_svg::svg(page, &Default::default()),
+        colors: palette
+            .tokens()
+            .into_iter()
+            .map(|(token, value)| PdfColor {
+                token: token.into(),
+                value: value.into(),
+            })
+            .collect(),
     })
 }
 
@@ -299,7 +355,13 @@ A #link("https://example.org")[reference] and $x^2$.
                         paper,
                         ..options()
                     };
-                    let doc = compile(assemble(&note(), &options, converted(sample, 2))).unwrap();
+                    let doc = compile(assemble(
+                        &note(),
+                        &options,
+                        theme::palette(options.theme),
+                        converted(sample, 2),
+                    ))
+                    .unwrap();
                     assert!(pdf(&doc).unwrap().starts_with(b"%PDF"));
                 }
             }
@@ -336,7 +398,13 @@ A #link("https://example.org")[reference] and $x^2$.
         note.title = r#"Read \"]#panic("no") // Étude"#.into();
         note.book_title = note.title.clone();
         note.sections.push(note.title.clone());
-        let doc = compile(assemble(&note, &options(), converted("Hello", 0))).unwrap();
+        let doc = compile(assemble(
+            &note,
+            &options(),
+            theme::palette(PdfTheme::Paper),
+            converted("Hello", 0),
+        ))
+        .unwrap();
         let pdf = lopdf::Document::load_mem(&pdf(&doc).unwrap()).unwrap();
         let info = pdf.trailer.get(b"Info").unwrap().as_reference().unwrap();
         let title = pdf.get_dictionary(info).unwrap().get(b"Title").unwrap();
@@ -355,7 +423,12 @@ A #link("https://example.org")[reference] and $x^2$.
                 contents: enabled,
                 ..options()
             };
-            let src = assemble(&note(), &options, converted("Body", count));
+            let src = assemble(
+                &note(),
+                &options,
+                theme::palette(options.theme),
+                converted("Body", count),
+            );
             assert_eq!(
                 src.contains("#outline(title: [Contents], depth: 2)"),
                 expected
@@ -382,6 +455,37 @@ A #link("https://example.org")[reference] and $x^2$.
             && t.preview.ends_with("</svg>")));
     }
 
+    /// Every colour in a preview must be a stand-in the stylesheet repaints,
+    /// or switching themes would leave parts of the page in the wrong palette.
+    #[test]
+    fn preview_paints_only_recolourable_stand_ins() {
+        let mut doc = note();
+        doc.markdown = "## Roots\n\nA [link](https://example.org), `code`, $x^2$.\n\n> Quote\n\n| A | B |\n|--|--|\n| 1 | 2 |\n\n```rust\n// note\nlet x = \"s\";\n```\n\n---\n\n## Leaves\n\nText.".into();
+        let stand_ins: Vec<String> = theme::PREVIEW
+            .tokens()
+            .into_iter()
+            .map(|(_, hex)| hex)
+            .chain(theme::PREVIEW.folio)
+            .map(str::to_ascii_lowercase)
+            .collect();
+        let options = PdfOptions {
+            page_numbers: false,
+            ..options()
+        };
+        let preview = preview(&doc, &options).unwrap();
+        let page = &preview.pages[0];
+        assert!(
+            preview.style.contains("var(--pdf-page)") && preview.style.contains("var(--pdf-folio")
+        );
+        for attr in ["fill=\"#", "stroke=\"#"] {
+            for (i, _) in page.match_indices(attr) {
+                let start = i + attr.len() - 1;
+                let hex = &page[start..start + 7];
+                assert!(stand_ins.iter().any(|s| s == hex), "unmapped colour {hex}");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "manual ten-page layout timing"]
     fn time_ten_pages() {
@@ -393,7 +497,12 @@ A #link("https://example.org")[reference] and $x^2$.
             contents: false,
             ..options()
         };
-        let src = assemble(&note(), &options, converted(&body, 10));
+        let src = assemble(
+            &note(),
+            &options,
+            theme::palette(options.theme),
+            converted(&body, 10),
+        );
         let start = std::time::Instant::now();
         let doc = compile(src).unwrap();
         eprintln!(

@@ -7471,6 +7471,7 @@ dependencies = [
  "lopdf",
  "mitex",
  "pulldown-cmark",
+ "rayon",
  "rig",
  "serde",
  "serde_json",

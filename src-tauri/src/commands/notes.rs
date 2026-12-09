@@ -134,7 +134,11 @@ pub async fn preview_note_pdf(
     db: State<'_, Db>,
 ) -> AppResult<PdfPreview> {
     let doc = note_document(&db, &id).await?;
-    typeset(move || pdf::preview(&doc, &options)).await
+    let warm = doc.clone();
+    let preview = typeset(move || pdf::preview(&doc, &options)).await?;
+    // Not awaited: the next switch the reader flips is likely one of these.
+    tokio::task::spawn_blocking(move || pdf::prewarm(&warm, &options));
+    Ok(preview)
 }
 
 #[tauri::command]

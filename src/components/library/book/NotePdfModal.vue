@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { save } from "@tauri-apps/plugin-dialog";
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
-import { watchDebounced } from "@vueuse/core";
-import { onScopeDispose, ref, shallowRef, watch } from "vue";
+import { useStyleTag, watchDebounced } from "@vueuse/core";
+import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import {
   commands,
   type NoteDto,
@@ -19,6 +19,8 @@ const open = defineModel<boolean>("open", { required: true });
 const options = usePdfExport();
 const themes = shallowRef<PdfThemeInfo[]>([]);
 const pages = shallowRef<string[]>([]);
+// One stylesheet for every page: per-page copies multiply style recalculation.
+const { css: recolor } = useStyleTag("", { id: "pdf-preview-recolor" });
 const loading = ref(false);
 const saving = ref(false);
 const previewError = ref("");
@@ -46,6 +48,27 @@ function svgUrl(svg: string) {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
+// Preview pages share one layout across themes; the palette arrives as CSS
+// variables, so switching themes repaints without asking Rust again.
+const palette = computed(() => {
+  const theme = themes.value.find((item) => item.value === options.value.theme);
+  return {
+    ...Object.fromEntries(
+      (theme?.colors ?? []).map(({ token, value }) => [
+        `--pdf-${token}`,
+        value,
+      ]),
+    ),
+    // Page numbers stay laid out in the preview; hiding them is paint-only.
+    ...(options.value.pageNumbers ? {} : { "--pdf-folio": "transparent" }),
+  };
+});
+// Options that change the layout; theme and page numbers only repaint.
+const layout = computed(() => {
+  const { theme: _theme, pageNumbers: _pageNumbers, ...rest } = options.value;
+  return JSON.stringify(rest);
+});
+
 function queuePreview() {
   revision.value++;
   loading.value = open.value;
@@ -55,9 +78,9 @@ function queuePreview() {
 
 // Invalidate in-flight responses immediately, including during the debounce window.
 watch(
-  [open, () => props.note.id, () => props.note.updatedAt, options],
+  [open, () => props.note.id, () => props.note.updatedAt, layout],
   queuePreview,
-  { immediate: true, deep: true },
+  { immediate: true },
 );
 watch(
   open,
@@ -82,14 +105,15 @@ watchDebounced(
       });
       if (request !== revision.value) return;
       if (result.status === "error") throw result.error;
-      pages.value = result.data.pages.map(svgUrl);
+      recolor.value = result.data.style;
+      pages.value = result.data.pages;
     } catch (error) {
       if (request === revision.value) previewError.value = errorText(error);
     } finally {
       if (request === revision.value) loading.value = false;
     }
   },
-  { debounce: 150, immediate: true },
+  { debounce: 80, immediate: true },
 );
 onScopeDispose(() => {
   revision.value++;
@@ -155,21 +179,24 @@ async function savePdf() {
             :actions="[{ label: 'Try again', onClick: queuePreview }]"
           />
           <USkeleton
-            v-if="loading && !pages.length"
+            v-if="(loading && !pages.length) || !themes.length"
             class="aspect-[1/1.414] w-full rounded-none motion-reduce:animate-none"
           />
           <div
             v-else
-            class="grid gap-4 transition-opacity duration-150 ease-(--ease-soft) motion-reduce:transition-none"
+            class="pdf-preview grid gap-4 transition-opacity duration-150 ease-(--ease-soft) motion-reduce:transition-none"
             :class="{ 'opacity-50': loading || previewError }"
+            :style="palette"
           >
-            <img
-              v-for="(src, index) in pages"
+            <!-- Rust-generated SVG: glyph outlines, shapes and http(s)/mailto links only. -->
+            <div
+              v-for="(svg, index) in pages"
               :key="index"
-              :src="src"
-              :alt="`Page ${index + 1}`"
-              class="block h-auto w-full ring-1 ring-default"
-            >
+              role="img"
+              :aria-label="`Page ${index + 1}`"
+              class="pdf-page ring-1 ring-default [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
+              v-html="svg"
+            />
           </div>
         </div>
       </section>
@@ -254,3 +281,13 @@ async function savePdf() {
     </template>
   </UModal>
 </template>
+
+<style scoped>
+/* Off-screen pages skip style and paint until scrolled near, so a theme
+   switch only repaints what is visible. Colours switch at once: animating
+   fills on every glyph costs more than it is worth. */
+.pdf-page {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 792px;
+}
+</style>

@@ -6,6 +6,36 @@ use toasty::Db;
 const DEFAULT_PROVIDER_KEY: &str = "default_provider_id";
 const DEFAULT_MODEL_KEY: &str = "default_model";
 
+pub async fn save_profile(
+    db: &Db,
+    existing: Option<Provider>,
+    id: &str,
+    kind: crate::db::models::ProviderKind,
+    name: &str,
+    base_url: Option<String>,
+) -> AppResult<Provider> {
+    if let Some(mut profile) = existing {
+        profile
+            .update()
+            .name(name)
+            .base_url(base_url)
+            .exec(&mut db.clone())
+            .await?;
+        Ok(profile)
+    } else {
+        run(
+            db,
+            Provider::create()
+                .id(id)
+                .kind(kind)
+                .name(name)
+                .base_url(base_url)
+                .created_at(super::now_ms()),
+        )
+        .await
+    }
+}
+
 /// Providers, oldest first.
 pub async fn list_providers(db: &Db) -> AppResult<Vec<Provider>> {
     run(

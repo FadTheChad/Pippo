@@ -1,11 +1,10 @@
-import { computed, type MaybeRefOrGetter, ref, toValue } from "vue";
+import { computed, type MaybeRefOrGetter, toValue } from "vue";
 import { commands, type ModelRef } from "../bindings";
 import { isUsable, resolveModel } from "../lib/models";
 import { notifyError } from "../lib/notify";
+import { defaultModel, picking } from "./modelState";
 import { useConversations } from "./useConversations";
 import { useProviders } from "./useProviders";
-
-const defaultModel = ref<ModelRef | null>(null);
 
 async function loadDefault() {
   const r = await commands.getDefaultModel();
@@ -24,15 +23,24 @@ function remember(conversationId: string | null, model: ModelRef) {
 
 /** Sets the chat's model, or the default for new chats without an id. */
 async function pick(conversationId: string | null, model: ModelRef) {
-  const r = conversationId
-    ? await commands.setConversationModel(conversationId, model)
-    : await commands.setDefaultModel(model);
-  if (r.status === "error") {
-    notifyError("Could not change the model", r.error);
+  if (picking.value) return false;
+  picking.value = true;
+  try {
+    const r = conversationId
+      ? await commands.setConversationModel(conversationId, model)
+      : await commands.setDefaultModel(model);
+    if (r.status === "error") {
+      notifyError("Could not change the model", r.error);
+      return false;
+    }
+    remember(conversationId, model);
+    return true;
+  } catch (error) {
+    notifyError("Could not change the model", error);
     return false;
+  } finally {
+    picking.value = false;
   }
-  remember(conversationId, model);
-  return true;
 }
 
 /** The model of a chat, or the default model when there is no chat yet. */
@@ -57,12 +65,22 @@ export function useChatModel(
 
   return {
     model,
-    usable: computed(() => isUsable(model.value)),
+    usable: computed(() => !picking.value && isUsable(model.value)),
+    picking,
     pick: (m: ModelRef) => pick(id(), m),
     remember: (m: ModelRef) => remember(id(), m),
   };
 }
 
 export function useDefaultModel() {
-  return { defaultModel, loadDefault };
+  const { providers } = useProviders();
+  return {
+    defaultModel: computed(() =>
+      !picking.value &&
+      providers.value.some((p) => p.id === defaultModel.value?.providerId)
+        ? defaultModel.value
+        : null,
+    ),
+    loadDefault,
+  };
 }

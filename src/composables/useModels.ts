@@ -22,9 +22,6 @@ function listModels(
     error: "",
   };
   const cached = lists[providerId];
-  if (cached.loaded && !cached.error && !refresh) {
-    return Promise.resolve(cached.models);
-  }
 
   const version = versions.get(providerId) ?? 0;
   cached.loading = true;

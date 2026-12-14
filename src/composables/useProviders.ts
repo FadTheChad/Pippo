@@ -5,6 +5,7 @@ import {
   type SaveProvider_Deserialize as SaveProvider,
 } from "../bindings";
 import { notifyError } from "../lib/notify";
+import { defaultModel } from "./modelState";
 import { useModels } from "./useModels";
 
 const providers = ref<ProviderDto[]>([]);
@@ -46,6 +47,7 @@ async function remove(id: string) {
     return false;
   }
   providers.value = providers.value.filter((p) => p.id !== id);
+  if (defaultModel.value?.providerId === id) defaultModel.value = null;
   useModels().invalidate(id);
   return true;
 }

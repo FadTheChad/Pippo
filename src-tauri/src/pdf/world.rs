@@ -18,10 +18,49 @@ struct BundledFonts {
 }
 
 static FONTS: LazyLock<BundledFonts> = LazyLock::new(|| {
-    let fonts: Vec<_> = typst_assets::fonts()
+    let mut fonts: Vec<_> = typst_assets::fonts()
         .map(Bytes::new)
         .flat_map(Font::iter)
         .collect();
+    // Offline fallback faces for scripts absent from the two book typefaces.
+    let mut system = fontdb::Database::new();
+    system.load_system_fonts();
+    for name in [
+        "Noto Sans CJK SC",
+        "Noto Sans CJK JP",
+        "Noto Sans CJK KR",
+        "Noto Sans SC",
+        "Noto Sans JP",
+        "Noto Sans KR",
+        "PingFang SC",
+        "Hiragino Sans",
+        "Apple SD Gothic Neo",
+        "Microsoft YaHei",
+        "Yu Gothic",
+        "Malgun Gothic",
+        "WenQuanYi Zen Hei",
+        "Noto Sans Devanagari",
+        "Noto Naskh Arabic",
+        "Noto Sans Hebrew",
+        "Noto Sans Thai",
+        "Arial Unicode MS",
+    ] {
+        let query = fontdb::Query {
+            families: &[fontdb::Family::Name(name)],
+            ..Default::default()
+        };
+        if let Some(face) = system
+            .query(&query)
+            .and_then(|id| {
+                system.with_face_data(id, |data, index| {
+                    Font::new(Bytes::new(data.to_vec()), index)
+                })
+            })
+            .flatten()
+        {
+            fonts.push(face);
+        }
+    }
     let book = LazyHash::new(FontBook::from_fonts(&fonts));
     BundledFonts { fonts, book }
 });

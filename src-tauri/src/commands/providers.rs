@@ -70,25 +70,37 @@ pub struct ModelInfo {
 
 /// Listed models per provider id, so opening the picker does not refetch.
 #[derive(Default)]
-pub struct ModelCache(Mutex<HashMap<String, (Instant, Vec<ModelInfo>)>>);
+pub struct ModelCache(Mutex<CacheState>);
+
+#[derive(Default)]
+struct CacheState {
+    revision: u64,
+    entries: HashMap<String, (Instant, Vec<ModelInfo>)>,
+}
 
 impl ModelCache {
     fn get(&self, provider_id: &str) -> Option<Vec<ModelInfo>> {
         let cache = self.lock();
-        let (at, models) = cache.get(provider_id)?;
+        let (at, models) = cache.entries.get(provider_id)?;
         (at.elapsed() < MODEL_CACHE_TTL).then(|| models.clone())
     }
 
-    fn put(&self, provider_id: &str, models: Vec<ModelInfo>) {
-        self.lock()
-            .insert(provider_id.to_owned(), (Instant::now(), models));
+    fn put(&self, provider_id: &str, models: Vec<ModelInfo>, revision: u64) {
+        let mut state = self.lock();
+        if state.revision == revision {
+            state
+                .entries
+                .insert(provider_id.to_owned(), (Instant::now(), models));
+        }
     }
 
     fn invalidate(&self, provider_id: &str) {
-        self.lock().remove(provider_id);
+        let mut state = self.lock();
+        state.revision += 1;
+        state.entries.remove(provider_id);
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, (Instant, Vec<ModelInfo>)>> {
+    fn lock(&self) -> MutexGuard<'_, CacheState> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -99,11 +111,24 @@ pub async fn list_providers(
     db: State<'_, Db>,
     secrets: State<'_, Secrets>,
 ) -> AppResult<Vec<ProviderDto>> {
-    repo::list_providers(&db)
-        .await?
-        .into_iter()
-        .map(|p| to_dto(p, &secrets))
-        .collect()
+    let providers = repo::list_providers(&db).await?;
+    secrets
+        .blocking(move |store| {
+            Ok(providers
+                .into_iter()
+                .map(|p| {
+                    let has_key = store
+                        .get(&p.id)
+                        .map(|key| key.is_some())
+                        .unwrap_or_else(|e| {
+                            eprintln!("Provider unavailable: {e}");
+                            false
+                        });
+                    to_dto(p, has_key)
+                })
+                .collect())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -142,9 +167,11 @@ pub async fn list_models(
             return Ok(models);
         }
     }
+    let revision = cache.lock().revision;
     let connection = connection(&db, &secrets, &provider_id).await?;
-    let models = model_infos(provider::list_models(&connection).await?);
-    cache.put(&provider_id, models.clone());
+    let mut models = model_infos(provider::list_models(&connection).await?);
+    models.retain(|m| provider::chat_model(connection.kind, &m.id));
+    cache.put(&provider_id, models.clone(), revision);
     Ok(models)
 }
 
@@ -162,17 +189,25 @@ pub async fn set_conversation_model(
     db: State<'_, Db>,
 ) -> AppResult<()> {
     let model = clean_model(model)?;
-    repo::get_provider(&db, &model.provider_id).await?;
+    validate_selection(&db, &model).await?;
     repo::get_conversation(&db, &conversation_id).await?;
     repo::set_conversation_model(&db, &conversation_id, &model.provider_id, &model.model).await
 }
 
-/// Sets the model new chats start with (drafts and the dashboard have no conversation yet).
+async fn validate_selection(db: &Db, model: &ModelRef) -> AppResult<()> {
+    let p = repo::get_provider(db, &model.provider_id).await?;
+    if !provider::chat_model(p.kind, &model.model) {
+        return Err(AppError::Invalid("Choose a text generation model.".into()));
+    }
+    Ok(())
+}
+
+/// Sets the model new chats start with.
 #[tauri::command]
 #[specta::specta]
 pub async fn set_default_model(model: ModelRef, db: State<'_, Db>) -> AppResult<()> {
     let model = clean_model(model)?;
-    repo::get_provider(&db, &model.provider_id).await?;
+    validate_selection(&db, &model).await?;
     repo::set_default_model(&db, &model.provider_id, &model.model).await
 }
 
@@ -185,7 +220,7 @@ pub(super) async fn connection(
     let provider = repo::get_provider(db, provider_id).await?;
     Ok(Connection {
         kind: provider.kind,
-        api_key: secrets.get(&provider.id)?,
+        api_key: secrets.blocking(move |s| s.get(&provider.id)).await?,
         base_url: provider.base_url,
     })
 }
@@ -228,44 +263,58 @@ async fn save(
     }
     let id = input.id.unwrap_or_else(repo::new_id);
 
-    // The key goes first: a failed keychain write must not leave a new
-    // provider behind that the user would then create again.
-    match input.api_key.as_deref().map(str::trim) {
-        None => {}
-        Some("") => secrets.delete(&id)?,
-        Some(key) => secrets.set(&id, key)?,
-    }
-
-    let mut conn = db.clone();
-    let provider = match existing {
-        Some(mut provider) => {
-            provider
-                .update()
-                .name(name)
-                .base_url(base_url)
-                .exec(&mut conn)
-                .await?;
-            provider
-        }
-        None => {
-            Provider::create()
-                .id(&id)
-                .kind(input.kind)
-                .name(name)
-                .base_url(base_url)
-                .created_at(repo::now_ms())
-                .exec(&mut conn)
-                .await?
+    let account = id.clone();
+    let (old, has_key) = secrets
+        .blocking(move |s| {
+            let old = s.get(&account)?;
+            let has = match input.api_key.as_deref().map(str::trim) {
+                None => old.is_some(),
+                Some("") => {
+                    s.delete(&account)?;
+                    false
+                }
+                Some(key) => {
+                    s.set(&account, key)?;
+                    true
+                }
+            };
+            Ok((old, has))
+        })
+        .await?;
+    let provider = match repo::save_profile(db, existing, &id, input.kind, name, base_url).await {
+        Ok(p) => p,
+        Err(e) => {
+            restore_key(secrets, id, old).await?;
+            return Err(e);
         }
     };
     cache.invalidate(&id);
-    to_dto(provider, secrets)
+    Ok(to_dto(provider, has_key))
+}
+
+async fn restore_key(secrets: &Secrets, id: String, previous: Option<String>) -> AppResult<()> {
+    secrets
+        .blocking(move |s| match previous {
+            Some(key) => s.set(&id, &key),
+            None => s.delete(&id),
+        })
+        .await
 }
 
 async fn delete(db: &Db, secrets: &Secrets, cache: &ModelCache, id: &str) -> AppResult<()> {
     repo::get_provider(db, id).await?;
-    secrets.delete(id)?;
-    repo::delete_provider(db, id).await?;
+    let account = id.to_owned();
+    let old = secrets
+        .blocking(move |s| {
+            let old = s.get(&account)?;
+            s.delete(&account)?;
+            Ok(old)
+        })
+        .await?;
+    if let Err(e) = repo::delete_provider(db, id).await {
+        restore_key(secrets, id.to_owned(), old).await?;
+        return Err(e);
+    }
     cache.invalidate(id);
     Ok(())
 }
@@ -281,14 +330,14 @@ async fn default_model(db: &Db) -> AppResult<Option<ModelRef>> {
     }
 }
 
-fn to_dto(provider: Provider, secrets: &Secrets) -> AppResult<ProviderDto> {
-    Ok(ProviderDto {
-        has_api_key: secrets.get(&provider.id)?.is_some(),
+fn to_dto(provider: Provider, has_api_key: bool) -> ProviderDto {
+    ProviderDto {
+        has_api_key,
         kind: provider.kind,
         id: provider.id,
         name: provider.name,
         base_url: provider.base_url,
-    })
+    }
 }
 
 /// Sorted by id and deduplicated; names that only repeat the id are dropped.
@@ -497,12 +546,14 @@ mod tests {
     #[test]
     fn cache_expires_and_invalidates() {
         let cache = ModelCache::default();
-        cache.put("p", vec![]);
+        cache.put("p", vec![], 0);
         assert_eq!(cache.get("p"), Some(vec![]));
         cache.invalidate("p");
+        cache.put("p", vec![], 0);
         assert_eq!(cache.get("p"), None);
         cache
             .lock()
+            .entries
             .insert("p".into(), (Instant::now() - MODEL_CACHE_TTL, vec![]));
         assert_eq!(cache.get("p"), None);
     }

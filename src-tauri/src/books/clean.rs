@@ -7,7 +7,8 @@ pub fn clean_pages(pages: &[String]) -> Vec<String> {
     let repeated = repeated_edge_lines(pages);
     pages
         .iter()
-        .map(|page| clean_page(page, &repeated))
+        .enumerate()
+        .map(|(i, page)| clean_page(page, &repeated, i + 1))
         .collect()
 }
 
@@ -44,7 +45,7 @@ fn normalize_edge(line: &str) -> String {
         .collect()
 }
 
-fn clean_page(page: &str, repeated: &HashMap<String, usize>) -> String {
+fn clean_page(page: &str, repeated: &HashMap<String, usize>, number: usize) -> String {
     let raw: Vec<&str> = page.lines().collect();
     let nonempty: Vec<usize> = raw
         .iter()
@@ -55,10 +56,20 @@ fn clean_page(page: &str, repeated: &HashMap<String, usize>) -> String {
     for (edge_index, &raw_index) in nonempty.iter().enumerate() {
         let line = raw[raw_index].trim();
         let at_edge = edge_index == 0 || edge_index + 1 == nonempty.len();
-        if (at_edge && repeated.contains_key(&normalize_edge(line)))
-            || line.chars().all(|c| c.is_ascii_digit())
+        if at_edge
+            && !super::split::is_heading(line)
+            && !line.chars().all(|c| c.is_ascii_digit())
+            && repeated.contains_key(&normalize_edge(line))
         {
             removed.insert(raw_index);
+        }
+    }
+    let mut body = nonempty.into_iter().filter(|i| !removed.contains(i));
+    let first = body.next();
+    let last = body.next_back();
+    for i in [first, last].into_iter().flatten() {
+        if raw[i].trim().parse::<usize>() == Ok(number) {
+            removed.insert(i);
         }
     }
     let lines: Vec<&str> = raw
@@ -119,6 +130,15 @@ fn paragraphs(lines: &[&str]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retains_numbers_and_chapter_titles() {
+        let pages = (1..=4)
+            .map(|n| format!("Chapter {n}\nYear\n1945\nTreaty signed {n}.\nFooter"))
+            .collect::<Vec<_>>();
+        assert!(clean_pages(&pages)
+            .iter()
+            .all(|p| p.contains("1945") && p.starts_with("Chapter")));
+    }
 
     #[test]
     fn removes_running_headers_footers_and_bare_page_numbers() {

@@ -29,7 +29,8 @@ async fn connect(url: &str) -> AppResult<Db> {
             models::Message,
             models::Book,
             models::BookSection,
-            models::Note
+            models::Note,
+            models::NotePart
         ))
         .connect(url)
         .await?)
@@ -38,6 +39,9 @@ async fn connect(url: &str) -> AppResult<Db> {
 pub(crate) async fn open_url(url: &str) -> AppResult<Db> {
     let db = connect(url).await?;
     MIGRATIONS.apply(&db).await?;
+    // Existing messages predate sequence numbers. Preserve insertion order for timestamp ties.
+    toasty::sql::statement("WITH ordered AS MATERIALIZED (SELECT id, row_number() OVER (PARTITION BY conversation_id ORDER BY created_at, rowid) AS seq FROM messages WHERE sequence IS NULL) UPDATE messages SET sequence = ordered.seq FROM ordered WHERE messages.id = ordered.id")
+        .exec(&mut db.clone()).await?;
     Ok(db)
 }
 

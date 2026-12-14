@@ -86,16 +86,19 @@ pub async fn rename_conversation(id: String, title: String, db: State<'_, Db>) -
 #[tauri::command]
 #[specta::specta]
 pub async fn set_conversation_pinned(id: String, pinned: bool, db: State<'_, Db>) -> AppResult<()> {
-    let mut conv = repo::get_conversation(&db, &id).await?;
-    let mut db = db.inner().clone();
-    conv.update().pinned(pinned).exec(&mut db).await?;
-    Ok(())
+    repo::set_pinned(&db, &id, pinned).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_conversation(id: String, db: State<'_, Db>) -> AppResult<()> {
-    repo::delete_conversation(&db, &id).await
+pub async fn delete_conversation(
+    id: String,
+    db: State<'_, Db>,
+    registry: State<'_, crate::runs::CancelRegistry>,
+) -> AppResult<()> {
+    repo::delete_conversation(&db, &id).await?;
+    registry.cancel_owner(&id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -106,17 +109,6 @@ pub async fn get_messages(
 ) -> AppResult<Vec<MessageDto>> {
     let msgs = repo::list_messages(&db, &conversation_id).await?;
     Ok(msgs.into_iter().map(Into::into).collect())
-}
-
-/// Deletes `message_id` and every message after it.
-#[tauri::command]
-#[specta::specta]
-pub async fn delete_messages_from(
-    conversation_id: String,
-    message_id: String,
-    db: State<'_, Db>,
-) -> AppResult<()> {
-    repo::delete_messages_from(&db, &conversation_id, &message_id).await
 }
 
 /// Case-insensitive match on title or any message content.
@@ -238,6 +230,7 @@ mod tests {
             role,
             parts: parts.into(),
             created_at: 0,
+            sequence: None,
         }
     }
 

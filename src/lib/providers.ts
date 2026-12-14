@@ -73,6 +73,16 @@ export function kindInfo(kind: ProviderKind): ProviderKindInfo {
   return KINDS[kind];
 }
 
+export function changeKind(
+  state: { kind: ProviderKind; name: string; baseUrl: string; apiKey: string },
+  kind: ProviderKind,
+) {
+  if (state.kind === kind) return;
+  if (state.name.trim() === kindInfo(state.kind).label)
+    state.name = kindInfo(kind).label;
+  Object.assign(state, { kind, baseUrl: "", apiKey: "" });
+}
+
 export function isValidBaseUrl(url: string): boolean {
   return /^https?:\/\/\S+$/i.test(url.trim());
 }

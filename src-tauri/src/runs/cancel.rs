@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use crate::error::{AppError, AppResult};
 use tokio::sync::watch;
 
 /// One run's cancellation signal. Clones share the same state.
@@ -34,27 +35,39 @@ impl CancelFlag {
 
 /// Running requests by id, so `cancel_message` can find them.
 #[derive(Default)]
-pub struct CancelRegistry(Mutex<HashMap<String, CancelFlag>>);
+pub struct CancelRegistry(Mutex<HashMap<String, (String, CancelFlag)>>);
 
 impl CancelRegistry {
     /// Registers a run; the returned guard unregisters it when dropped, including on panic.
-    pub fn register(&self, id: &str) -> Registration<'_> {
+    pub fn register(&self, id: &str, owner: &str) -> AppResult<Registration<'_>> {
         let flag = CancelFlag::default();
-        self.lock().insert(id.to_owned(), flag.clone());
-        Registration {
+        let mut runs = self.lock();
+        if runs.contains_key(id) || runs.values().any(|(key, _)| key == owner) {
+            return Err(AppError::Invalid("Generation already in progress.".into()));
+        }
+        runs.insert(id.to_owned(), (owner.to_owned(), flag.clone()));
+        Ok(Registration {
             registry: self,
             id: id.to_owned(),
             flag,
-        }
+        })
     }
 
     pub fn cancel(&self, id: &str) {
-        if let Some(flag) = self.lock().get(id) {
+        if let Some((_, flag)) = self.lock().get(id) {
             flag.cancel();
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, CancelFlag>> {
+    pub fn cancel_owner(&self, owner: &str) {
+        for (key, flag) in self.lock().values() {
+            if key == owner {
+                flag.cancel();
+            }
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, (String, CancelFlag)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -78,7 +91,8 @@ mod tests {
     #[tokio::test]
     async fn cancel_wakes_a_waiting_run_and_unregisters_on_drop() {
         let registry = CancelRegistry::default();
-        let run = registry.register("r1");
+        let run = registry.register("r1", "book").unwrap();
+        assert!(registry.register("r2", "book").is_err());
         let flag = run.flag.clone();
         let waiter = tokio::spawn(async move { flag.cancelled().await });
 

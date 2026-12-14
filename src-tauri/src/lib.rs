@@ -29,6 +29,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::books::delete_book,
         commands::books::touch_book,
         commands::notes::list_notes,
+        commands::notes::get_note,
         commands::notes::save_note,
         commands::notes::delete_note,
         commands::notes::export_note_to_file,
@@ -43,7 +44,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::conversations::set_conversation_pinned,
         commands::conversations::delete_conversation,
         commands::conversations::get_messages,
-        commands::conversations::delete_messages_from,
         commands::conversations::search_conversations,
         commands::conversations::export_conversation_to_file,
         commands::providers::list_providers,
@@ -86,6 +86,12 @@ pub fn run() {
         .expect("Failed to export typescript bindings");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
@@ -95,6 +101,11 @@ pub fn run() {
             let secrets = secrets::Secrets::keychain(&app.config().identifier)?;
             let db = tauri::async_runtime::block_on(async {
                 let db = db::init(app.handle()).await?;
+                if let Err(e) =
+                    commands::books::recover_deletions(app_data_dir(app.handle())?, &db).await
+                {
+                    eprintln!("Could not recover staged deletions: {e}");
+                }
                 // Cleanup only; a failure must not block startup.
                 if let Err(e) = db::repo::fail_interrupted_notes(&db).await {
                     eprintln!("could not mark interrupted notes as failed: {e}");
@@ -114,6 +125,7 @@ pub fn run() {
 mod tests {
     /// `cargo test --lib export_bindings` regenerates `src/bindings.ts` without launching the app.
     #[test]
+    #[ignore = "explicit generation only"]
     fn export_bindings() {
         super::specta_builder()
             .export(super::Typescript::default(), "../src/bindings.ts")

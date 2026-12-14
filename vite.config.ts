@@ -24,7 +24,7 @@ export default defineConfig(({ command }) => ({
   ],
 
   build: {
-    target: "safari15",
+    target: ["safari16.4", "chrome111"],
     chunkSizeWarningLimit: 1500,
   },
 

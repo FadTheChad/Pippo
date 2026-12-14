@@ -194,7 +194,23 @@ fn compile(source: String) -> AppResult<PagedDocument> {
     // Age out old documents in the long-lived desktop process, but keep recent
     // layout work for adjacent preview/export requests.
     typst::comemo::evict(5);
-    result.map_err(|e| AppError::Invalid(diagnostics(e)))
+    let document = result.map_err(|e| AppError::Invalid(diagnostics(e)))?;
+    fn missing(frame: &typst::layout::Frame) -> Option<&str> {
+        use typst::layout::FrameItem;
+        frame.items().find_map(|(_, item)| match item {
+            FrameItem::Group(g) => missing(&g.frame),
+            FrameItem::Text(text) => text
+                .glyphs
+                .iter()
+                .find(|g| g.id == 0)
+                .and_then(|g| text.text.get(g.range())),
+            _ => None,
+        })
+    }
+    if let Some(glyph) = document.pages().iter().find_map(|p| missing(&p.frame)) {
+        return Err(AppError::Invalid(format!("No offline font for “{glyph}”. Install a Noto font for this language and reopen Pippo.")));
+    }
+    Ok(document)
 }
 
 fn pdf(document: &PagedDocument) -> AppResult<Vec<u8>> {
@@ -217,25 +233,6 @@ pub fn preview(doc: &NoteDocument, options: &PdfOptions) -> AppResult<PdfPreview
         pages,
         style: theme::PREVIEW.recolor_css(),
     })
-}
-
-/// Lays out the preview with Contents and Book details each flipped, so those
-/// switches answer from Typst's cache. CPU-bound: call from a blocking thread.
-pub fn prewarm(doc: &NoteDocument, options: &PdfOptions) {
-    let flipped = [
-        PdfOptions {
-            contents: !options.contents,
-            ..*options
-        },
-        PdfOptions {
-            book_details: !options.book_details,
-            ..*options
-        },
-    ];
-    for options in flipped {
-        // A failed warm-up is harmless: the real request reports the error.
-        let _ = compile(source(doc, &options, &theme::PREVIEW));
-    }
 }
 
 /// PDF bytes. CPU-bound: call from a blocking thread.

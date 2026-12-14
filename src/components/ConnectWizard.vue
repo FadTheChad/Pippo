@@ -6,7 +6,12 @@ import { useConnectWizard } from "../composables/useConnectWizard";
 import { useModels } from "../composables/useModels";
 import { useProviders } from "../composables/useProviders";
 import { useTabs } from "../composables/useTabs";
-import { kindInfo, providerKinds, validateProvider } from "../lib/providers";
+import {
+  changeKind,
+  kindInfo,
+  providerKinds,
+  validateProvider,
+} from "../lib/providers";
 import { errorText } from "../transport";
 
 const { open, conversationId } = useConnectWizard();
@@ -49,10 +54,7 @@ const error = ref("");
 const savedId = ref("");
 const list = computed(() => lists[savedId.value]);
 const manual = ref("");
-const highlighted = ref("");
-const choice = computed(() =>
-  list.value?.error ? manual.value.trim() : highlighted.value,
-);
+const choice = computed(() => manual.value.trim());
 const groups = computed(() => [
   {
     id: "models",
@@ -68,11 +70,7 @@ const groups = computed(() => [
 
 function selectKind(kind: ProviderKind) {
   if (kind === state.kind) return;
-  if (state.name.trim() === info.value.label) state.name = kindInfo(kind).label;
-  state.kind = kind;
-  // Never carry credentials or an endpoint across provider kinds.
-  state.apiKey = "";
-  state.baseUrl = "";
+  changeKind(state, kind);
   error.value = "";
   advanced.value = false;
 }
@@ -133,7 +131,6 @@ function afterLeave() {
   error.value = "";
   savedId.value = "";
   manual.value = "";
-  highlighted.value = "";
   advanced.value = false;
   conversationId.value = undefined;
   promptFocus.value++;
@@ -231,8 +228,11 @@ function afterLeave() {
             >
               Loading models…
             </p>
-            <div v-else-if="list.error" class="flex flex-col gap-3">
-              <p role="alert" class="text-sm text-error">
+            <div
+              v-else-if="list.error || !list.models.length"
+              class="flex flex-col gap-3"
+            >
+              <p v-if="list.error" role="alert" class="text-sm text-error">
                 Could not load models: {{ list.error }}
               </p>
               <UFormField label="Model ID">
@@ -252,7 +252,6 @@ function afterLeave() {
               :fuse="{ resultLimit: list.models.length }"
               :virtualize="list.models.length > 50"
               class="max-h-80"
-              @highlight="highlighted = $event?.value.id ?? ''"
             />
           </div>
         </template>
@@ -265,6 +264,7 @@ function afterLeave() {
       <UButton
         color="neutral"
         variant="ghost"
+        v-if="step==='details'"
         label="Back"
         :disabled="step !== 'details' || busy"
         @click="step = 'kind'"
@@ -290,6 +290,7 @@ function afterLeave() {
           @click="open = false"
         />
         <UButton
+          v-if="list && !list.models.length"
           label="Use model"
           :disabled="!choice || list?.loading"
           :loading="busy"

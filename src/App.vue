@@ -19,6 +19,7 @@ import { useShell } from "./composables/useShell";
 import { useTabs } from "./composables/useTabs";
 import { useWindowState } from "./composables/useWindowState";
 import { installNotifier } from "./lib/notify";
+import ChatPage from "./pages/c/[id].vue";
 
 installNotifier(useToast());
 const { conversations, load, create, select } = useConversations();
@@ -179,7 +180,11 @@ onMounted(async () => {
       <RouterView v-slot="{ Component }">
         <Transition name="pippo-page">
           <div :key="activeTab?.id" class="flex min-h-0 min-w-0 flex-1">
-            <component :is="Component" />
+            <ChatPage
+              v-if="activeTab?.kind==='draft'||activeTab?.kind==='chat'"
+              :tab="activeTab"
+            />
+            <component v-else :is="Component" />
           </div>
         </Transition>
       </RouterView>

@@ -83,7 +83,10 @@ describe("toUiMessage", () => {
 
   it("keeps malformed tool arguments as the raw string", () => {
     const m = toUiMessage(dto([tool({ arguments: "{oops", result: null })]));
-    expect(m.parts[0]).toMatchObject({ input: "{oops", output: "" });
+    expect(m.parts[0]).toMatchObject({
+      input: "{oops",
+      state: "input-available",
+    });
   });
 
   it("maps a failed tool call to output-error", () => {

@@ -1,6 +1,7 @@
 //! PDF import: parsing, metadata, cleanup and deterministic section splitting.
 
 pub mod clean;
+mod extract;
 pub mod split;
 
 use std::path::{Path, PathBuf};
@@ -11,12 +12,15 @@ use crate::db::models::{Book, BookSection};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 
-const MIN_TEXT_CHARS: usize = 100;
-
 pub type BookImport = (repo::Create<Book>, Vec<repo::Create<BookSection>>);
 
 /// Parse off the async executor and prepare the atomic library insert.
 pub async fn load_pdf(path: PathBuf, book_id: String) -> AppResult<BookImport> {
+    static IMPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _permit = IMPORTS
+        .acquire()
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))?;
     tokio::task::spawn_blocking(move || load_sync(&path, book_id))
         .await
         .map_err(|e| AppError::Invalid(format!("could not parse PDF: {e}")))?
@@ -27,22 +31,16 @@ fn load_sync(path: &Path, book_id: String) -> AppResult<BookImport> {
         lopdf::Error::IO(error) => AppError::from(error),
         other => AppError::Invalid(format!("could not parse PDF: {other}")),
     })?;
-    let page_count = document.get_pages().len();
+    let page_ids = document.get_pages();
+    let page_count = page_ids.len();
     let mut raw_pages = Vec::with_capacity(page_count);
-    for page in 1..=page_count as u32 {
-        let text = document
-            .extract_text(&[page])
+    for (page, id) in page_ids {
+        let text = extract::page(&document, id)
             .map_err(|e| AppError::Invalid(format!("could not extract page {page}: {e}")))?;
         raw_pages.push(text);
     }
     let pages = clean::clean_pages(&raw_pages);
-    if pages
-        .iter()
-        .flat_map(|page| page.chars())
-        .filter(|c| !c.is_whitespace())
-        .count()
-        < MIN_TEXT_CHARS
-    {
+    if !pages.iter().any(|page| !page.trim().is_empty()) {
         return Err(AppError::Invalid(
             "This PDF has no text layer. Scanned books aren't supported yet.".into(),
         ));

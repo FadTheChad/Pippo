@@ -7,6 +7,7 @@ use toasty::Db;
 
 use super::providers::{self, ModelRef};
 use crate::ai::notes::{self, NoteGeneration};
+use crate::ai::provider;
 use crate::db::models::{Note, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
@@ -29,6 +30,7 @@ pub struct NoteDto {
     pub created_at: f64,
     /// Unix milliseconds.
     pub updated_at: f64,
+    pub resumable: bool,
 }
 
 impl From<Note> for NoteDto {
@@ -44,6 +46,8 @@ impl From<Note> for NoteDto {
             model: ModelRef::from_columns(note.model_provider_id, note.model),
             created_at: note.created_at as f64,
             updated_at: note.updated_at as f64,
+            resumable: note.part_limit.is_some()
+                && matches!(note.status, NoteStatus::Failed | NoteStatus::Cancelled),
         }
     }
 }
@@ -59,6 +63,7 @@ pub struct GenerateNote {
     pub section_ids: Vec<String>,
     pub instructions: Option<String>,
     pub model: ModelRef,
+    pub resume: bool,
 }
 
 #[tauri::command]
@@ -69,6 +74,12 @@ pub async fn list_notes(book_id: String, db: State<'_, Db>) -> AppResult<Vec<Not
         .into_iter()
         .map(Into::into)
         .collect())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_note(id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
+    Ok(repo::get_note(&db, &id).await?.into())
 }
 
 #[tauri::command]
@@ -134,11 +145,14 @@ pub async fn preview_note_pdf(
     db: State<'_, Db>,
 ) -> AppResult<PdfPreview> {
     let doc = note_document(&db, &id).await?;
-    let warm = doc.clone();
-    let preview = typeset(move || pdf::preview(&doc, &options)).await?;
-    // Not awaited: the next switch the reader flips is likely one of these.
-    tokio::task::spawn_blocking(move || pdf::prewarm(&warm, &options));
-    Ok(preview)
+    static PREVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let permit = PREVIEW
+        .acquire()
+        .await
+        .map_err(|e| AppError::Invalid(e.to_string()))?;
+    let result = typeset(move || pdf::preview(&doc, &options)).await;
+    drop(permit);
+    result
 }
 
 #[tauri::command]
@@ -171,7 +185,7 @@ pub async fn generate_note(
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let registration = registry.register(&request.request_id);
+    let registration = registry.register(&request.request_id, &request.book_id)?;
     runs::execute(registration, &channel, |cancel| {
         run(request, &channel, &db, &secrets, cancel)
     })
@@ -194,13 +208,30 @@ async fn run(
     let GenerateNote {
         note_id,
         book_id,
-        section_ids,
-        instructions,
+        mut section_ids,
+        mut instructions,
+        resume,
         model,
         ..
     } = request;
     let model = providers::clean_model(model)?;
     let connection = providers::connection(db, secrets, &model.provider_id).await?;
+    let mut part_limit = (provider::input_budget(connection.kind, &model.model) / 4)
+        .clamp(256, notes::PART_MAX_CHARS);
+    if resume {
+        let saved = repo::get_note(db, &note_id).await?;
+        if saved.model_provider_id.as_ref() != Some(&model.provider_id)
+            || saved.model.as_ref() != Some(&model.model)
+            || saved.book_id != book_id
+        {
+            return Err(AppError::Invalid(
+                "Resume with the original book and model.".into(),
+            ));
+        }
+        section_ids = saved.section_ids.0;
+        instructions = saved.instructions;
+        part_limit = saved.part_limit.unwrap_or_default().max(1) as usize;
+    }
     let book = repo::get_book(db, &book_id).await?;
     let sections = repo::list_sections(db, &book_id).await?;
     let whole_book = section_ids.is_empty();
@@ -212,23 +243,29 @@ async fn run(
     }
     let title = notes::note_title(&units, whole_book, &book.title);
     let now = repo::now_ms();
-    repo::insert_note(
-        db,
-        Note::create()
-            .id(&note_id)
-            .book_id(book_id)
-            .title(&title)
-            .content("")
-            .section_ids(toasty::Json(section_ids))
-            .status(NoteStatus::Generating)
-            .model_provider_id(model.provider_id)
-            .model(&model.model)
-            .created_at(now)
-            .updated_at(now),
-    )
-    .await?;
-
-    let mut content = String::new();
+    let (mut content, skip) = if resume {
+        let (note, skip) = repo::resume_note(db, &note_id, &book_id).await?;
+        (note.content, skip)
+    } else {
+        repo::insert_note(
+            db,
+            Note::create()
+                .id(&note_id)
+                .book_id(book_id)
+                .title(&title)
+                .content("")
+                .part_limit(Some(part_limit as i64))
+                .instructions(instructions.clone())
+                .section_ids(toasty::Json(section_ids))
+                .status(NoteStatus::Generating)
+                .model_provider_id(model.provider_id)
+                .model(&model.model)
+                .created_at(now)
+                .updated_at(now),
+        )
+        .await?;
+        (String::new(), 0)
+    };
     let result = async {
         channel
             .send(NoteEvent::Started {
@@ -236,6 +273,13 @@ async fn run(
                 title,
             })
             .map_err(|_| AppError::ChannelClosed)?;
+        if !content.is_empty() {
+            channel
+                .send(NoteEvent::TextDelta {
+                    text: content.clone(),
+                })
+                .map_err(|_| AppError::ChannelClosed)?;
+        }
         notes::generate(
             NoteGeneration {
                 db,
@@ -245,6 +289,8 @@ async fn run(
                 book_title: &book.title,
                 units: &units,
                 instructions: instructions.as_deref(),
+                part_limit,
+                skip,
             },
             &cancel,
             channel,

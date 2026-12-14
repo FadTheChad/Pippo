@@ -29,6 +29,7 @@ pub struct SendMessage {
     pub user_message_id: String,
     pub assistant_message_id: String,
     pub model: ModelRef,
+    pub replace: bool,
 }
 
 /// Persists the user message, streams the reply and persists it too.
@@ -42,7 +43,19 @@ pub async fn send_message(
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let registration = registry.register(&request.request_id);
+    let registration = match registry.register(&request.request_id, &request.conversation_id) {
+        Ok(r) => r,
+        Err(e) => {
+            let _ = channel.send(
+                crate::runs::FinalEvent::Error {
+                    kind: e.kind().into(),
+                    message: e.to_string(),
+                }
+                .into(),
+            );
+            return Err(e);
+        }
+    };
     runs::execute(registration, &channel, |cancel| {
         run(request, &channel, &db, &secrets, cancel)
     })
@@ -68,6 +81,7 @@ async fn run(
         user_message_id,
         assistant_message_id,
         model,
+        replace,
         ..
     } = request;
     let conversation_id = conversation_id.as_str();
@@ -79,19 +93,53 @@ async fn run(
     let conv = repo::get_conversation(db, conversation_id).await?;
     repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
-    let messages = repo::list_messages(db, conversation_id).await?;
+    let mut messages = repo::list_messages(db, conversation_id).await?;
+    // An initial send rejected before persistence can still be retried.
+    let replacing = replace && messages.iter().any(|m| m.id == user_message_id);
+    if replacing {
+        let index = messages
+            .iter()
+            .rposition(|m| m.role == MessageRole::User)
+            .filter(|&i| messages[i].id == user_message_id)
+            .ok_or_else(|| AppError::Invalid("Only the latest exchange can be replaced.".into()))?;
+        messages.truncate(index);
+    }
     let is_first = messages.is_empty();
+    let mut budget = crate::ai::provider::input_budget(connection.kind, &model.model)
+        .checked_sub(text.len())
+        .ok_or_else(|| {
+            AppError::Invalid(
+                "Message too long for this model. Shorten it or choose another model.".into(),
+            )
+        })?;
+    let mut start = messages.len();
+    for (i, message) in messages.iter().enumerate().rev() {
+        let cost = serde_json::to_vec(&message.parts.0)
+            .map_err(|e| AppError::Invalid(e.to_string()))?
+            .len()
+            + 32;
+        if cost > budget {
+            break;
+        }
+        budget -= cost;
+        if message.role == MessageRole::User {
+            start = i;
+        }
+    }
+    messages.drain(..start);
     let history: Vec<RigMessage> = messages.into_iter().flat_map(message_history).collect();
 
-    repo::add_message(
-        db,
-        user_message_id,
-        conversation_id,
-        MessageRole::User,
-        vec![MessagePart::Text { text: text.clone() }],
-    )
-    .await?;
-    auto_title(db, conv, &text, is_first, channel).await?;
+    if !replacing {
+        repo::add_message(
+            db,
+            user_message_id.clone(),
+            conversation_id,
+            MessageRole::User,
+            vec![MessagePart::Text { text: text.clone() }],
+        )
+        .await?;
+        auto_title(db, conv, &text, is_first, channel).await?;
+    }
 
     let mut record = RunRecord::default();
     let result = chat_stream::stream_response(
@@ -100,7 +148,7 @@ async fn run(
             connection: &connection,
             model: &model.model,
             history,
-            prompt: text,
+            prompt: text.clone(),
         },
         &cancel,
         channel,
@@ -116,8 +164,28 @@ async fn run(
         return result;
     }
 
-    // Keep whatever was produced, even on cancel or mid-stream failure.
-    if !record.parts.is_empty() {
+    if replacing {
+        if matches!(result, Ok(Completion::Done)) {
+            if !record
+                .parts
+                .iter()
+                .any(|p| matches!(p,MessagePart::Text{text} if !text.trim().is_empty()))
+            {
+                return Err(AppError::Provider(
+                    "No replacement received. Previous reply kept.".into(),
+                ));
+            }
+            repo::replace_exchange(
+                db,
+                conversation_id,
+                &user_message_id,
+                text,
+                assistant_message_id,
+                record.parts,
+            )
+            .await?;
+        }
+    } else if !record.parts.is_empty() {
         repo::add_message(
             db,
             assistant_message_id,

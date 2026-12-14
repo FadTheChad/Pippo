@@ -100,17 +100,17 @@ impl Tool for BookOutline {
 
     async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
         let book = repo::get_book(&self.db, &args.book_id).await?;
-        let sections = repo::list_sections(&self.db, &args.book_id).await?;
+        let sections = repo::section_outline(&self.db, &args.book_id).await?;
         Ok(json!({
             "bookId": book.id,
             "title": book.title,
             "sections": sections.into_iter().map(|section| json!({
-                "id": section.id,
-                "parentId": section.parent_id,
-                "depth": section.depth,
-                "title": section.title,
-                "startPage": section.start_page,
-                "endPage": section.end_page,
+                "id": section.0,
+                "parentId": section.1,
+                "depth": section.3,
+                "title": section.4,
+                "startPage": section.5,
+                "endPage": section.6,
             })).collect::<Vec<_>>()
         }))
     }
@@ -146,7 +146,17 @@ impl Tool for ReadSection {
     async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
         let section = repo::get_section(&self.db, &args.section_id).await?;
         let offset = args.offset.unwrap_or(0);
-        let chunk = read_chunk(&section.text, offset, READ_MAX_CHARS)?;
+        let text = if section.depth == 0 {
+            super::notes::select_units(
+                &repo::list_sections(&self.db, &section.book_id).await?,
+                std::slice::from_ref(&section.id),
+            )?
+            .remove(0)
+            .text
+        } else {
+            section.text
+        };
+        let chunk = read_chunk(&text, offset, READ_MAX_CHARS)?;
         Ok(json!({
             "sectionId": section.id,
             "bookId": section.book_id,
@@ -247,7 +257,17 @@ fn search_snippet(text: &str, query: &str) -> Option<String> {
     let folded = text.to_lowercase();
     let query_folded = query.to_lowercase();
     let match_byte = folded.find(&query_folded)?;
-    let match_char = folded[..match_byte].chars().count();
+    let mut bytes = 0;
+    let match_char = text
+        .chars()
+        .take_while(|c| {
+            if bytes >= match_byte {
+                return false;
+            }
+            bytes += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+            true
+        })
+        .count();
     let total_chars = text.chars().count();
     let start = match_char.saturating_sub(SNIPPET_BEFORE_CHARS);
     let end = (match_char + query.chars().count() + SNIPPET_AFTER_CHARS).min(total_chars);

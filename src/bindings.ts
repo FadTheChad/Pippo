@@ -17,6 +17,7 @@ export const commands = {
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
 	listNotes: (bookId: string) => typedError<NoteDto_Serialize[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
+	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
 	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
 	exportNoteToFile: (id: string, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_to_file", { id, path })),
@@ -32,8 +33,6 @@ export const commands = {
 	setConversationPinned: (id: string, pinned: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_pinned", { id, pinned })),
 	deleteConversation: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_conversation", { id })),
 	getMessages: (conversationId: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("get_messages", { conversationId })),
-	/**  Deletes `message_id` and every message after it. */
-	deleteMessagesFrom: (conversationId: string, messageId: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_messages_from", { conversationId, messageId })),
 	/**  Case-insensitive match on title or any message content. */
 	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
 	/**
@@ -47,7 +46,7 @@ export const commands = {
 	listModels: (providerId: string, refresh: boolean) => typedError<ModelInfo_Serialize[], AppError>(__TAURI_INVOKE("list_models", { providerId, refresh })),
 	getDefaultModel: () => typedError<ModelRef | null, AppError>(__TAURI_INVOKE("get_default_model")),
 	setConversationModel: (conversationId: string, model: ModelRef) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_model", { conversationId, model })),
-	/**  Sets the model new chats start with (drafts and the dashboard have no conversation yet). */
+	/**  Sets the model new chats start with. */
 	setDefaultModel: (model: ModelRef) => typedError<null, AppError>(__TAURI_INVOKE("set_default_model", { model })),
 };
 
@@ -143,6 +142,7 @@ export type GenerateNote_Deserialize = {
 	sectionIds: string[],
 	instructions?: string | null,
 	model: ModelRef,
+	resume: boolean,
 };
 
 export type GenerateNote_Serialize = {
@@ -154,6 +154,7 @@ export type GenerateNote_Serialize = {
 	sectionIds: string[],
 	instructions: string | null,
 	model: ModelRef,
+	resume: boolean,
 };
 
 /**  A persisted message; `parts` keep the order in which they were streamed. */
@@ -222,6 +223,7 @@ export type NoteDto_Deserialize = {
 	createdAt: number | null,
 	/**  Unix milliseconds. */
 	updatedAt: number | null,
+	resumable: boolean,
 };
 
 export type NoteDto_Serialize = {
@@ -237,6 +239,7 @@ export type NoteDto_Serialize = {
 	createdAt: number | null,
 	/**  Unix milliseconds. */
 	updatedAt: number | null,
+	resumable: boolean,
 };
 
 export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & { index?: never; sectionId?: never; text?: never; total?: never } | 
@@ -377,6 +380,7 @@ export type SendMessage = {
 	userMessageId: string,
 	assistantMessageId: string,
 	model: ModelRef,
+	replace: boolean,
 };
 
 /**  A single chunk streamed from the AI backend to the frontend. */

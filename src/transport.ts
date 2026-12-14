@@ -124,6 +124,7 @@ export function createChunkMapper(
           break;
 
         case "reasoningDelta":
+          endText(out);
           if (!reasoningId) {
             reasoningId = newId();
             out.push({ type: "reasoning-start", id: reasoningId });
@@ -204,6 +205,7 @@ function lastUserMessage(messages: UIMessage[]) {
 }
 
 export class TauriChatTransport implements ChatTransport<UIMessage> {
+  persisted: Promise<void> = Promise.resolve();
   constructor(
     private getConversationId: () => string,
     private getModel: () => ModelRef | null,
@@ -213,9 +215,11 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
   async sendMessages({
     messages,
     abortSignal,
+    messageId,
   }: {
     messages: UIMessage[];
     abortSignal?: AbortSignal;
+    messageId?: string;
   }): Promise<ReadableStream<UIMessageChunk>> {
     const user = lastUserMessage(messages);
     if (!user) throw new ChatError("invalid", "There is no message to send.");
@@ -285,7 +289,9 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
 
     const cancel = () => {
       if (closed) return;
-      void commands.cancelMessage(requestId);
+      void commands
+        .cancelMessage(requestId)
+        .catch((error) => console.error("Stop failed", error));
       close("other");
     };
 
@@ -314,6 +320,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
             conversationId,
             text,
             userMessageId: user.id,
+            replace: messageId === user.id,
             assistantMessageId,
             model,
           },
@@ -328,11 +335,15 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
       }
     };
 
+    let resolvePersisted!: () => void;
+    this.persisted = new Promise<void>((resolve) => {
+      resolvePersisted = resolve;
+    });
     return new ReadableStream<UIMessageChunk>({
       start(c) {
         controller = c;
         emit(mapper.start());
-        void run();
+        void run().finally(resolvePersisted);
       },
       pull() {
         pullRequested = true;

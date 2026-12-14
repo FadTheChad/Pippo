@@ -137,14 +137,54 @@ pub async fn rename_book(id: String, title: String, db: State<'_, Db>) -> AppRes
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_book(id: String, app: AppHandle, db: State<'_, Db>) -> AppResult<()> {
+pub async fn delete_book(
+    id: String,
+    app: AppHandle,
+    db: State<'_, Db>,
+    registry: State<'_, crate::runs::CancelRegistry>,
+) -> AppResult<()> {
     let path = books::storage_path(&crate::app_data_dir(&app)?, &id);
-    repo::delete_book(&db, &id).await?;
-    match tokio::fs::remove_file(path).await {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
+    repo::get_book(&db, &id).await?;
+    let staged = path.with_extension("deleting");
+    let moved = match tokio::fs::rename(&path, &staged).await {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = repo::delete_book(&db, &id).await {
+        if moved {
+            tokio::fs::rename(staged, path).await?;
+        }
+        return Err(error);
     }
+    registry.cancel_owner(&id);
+    if moved {
+        let _ = tokio::fs::remove_file(staged).await;
+    }
+    Ok(())
+}
+
+pub async fn recover_deletions(dir: std::path::PathBuf, db: &Db) -> AppResult<()> {
+    let mut files = match tokio::fs::read_dir(dir.join("books")).await {
+        Ok(files) => files,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    while let Some(file) = files.next_entry().await? {
+        let path = file.path();
+        if path.extension().is_none_or(|ext| ext != "deleting") {
+            continue;
+        }
+        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        match repo::get_book(db, id).await {
+            Ok(_) => tokio::fs::rename(&path, path.with_extension("pdf")).await?,
+            Err(crate::error::AppError::NotFound(_)) => tokio::fs::remove_file(path).await?,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]

@@ -4,7 +4,28 @@ import ChatView from "../../components/ChatView.vue";
 import InlineRename from "../../components/InlineRename.vue";
 import { useConversationMenu } from "../../composables/useConversationMenu";
 import { useConversations } from "../../composables/useConversations";
-import { useTabs } from "../../composables/useTabs";
+import {
+  type ChatTab,
+  type DraftTab,
+  useTabs,
+} from "../../composables/useTabs";
+
+const props = defineProps<{ tab: DraftTab | ChatTab }>();
+const viewKey = ref(props.tab.id);
+watch(
+  () => props.tab,
+  (next, old) => {
+    if (
+      old.kind === "draft" &&
+      next.kind === "chat" &&
+      promoted === next.conversationId
+    )
+      return;
+    viewKey.value =
+      next.kind === "chat" ? next.conversationId : `new:${next.id}`;
+  },
+);
+let promoted = "";
 
 const { closeChat } = useTabs();
 const { activeId, activeConversation, loaded, rename } = useConversations();
@@ -71,7 +92,7 @@ async function commit(value: string) {
             @cancel="editing = false"
           />
           <button
-            v-else
+            v-else-if="activeConversation"
             type="button"
             class="-mx-2 max-w-full truncate rounded-md px-2 py-1 text-sm font-medium text-highlighted transition-colors hover:bg-elevated"
             title="Rename chat"
@@ -100,9 +121,10 @@ async function commit(value: string) {
 
     <template #body>
       <ChatView
-        v-if="activeId"
-        :key="activeId"
-        :conversation-id="activeId"
+        :key="viewKey"
+        :conversation-id="tab.kind==='chat'?tab.conversationId:undefined"
+        :draft-id="tab.kind==='draft'?tab.id:undefined"
+        @promoting="promoted=$event"
         class="h-full min-h-0"
       />
     </template>

@@ -15,7 +15,6 @@ vi.mock("../bindings", () => ({
     getMessages: vi.fn(),
     sendMessage: vi.fn(),
     cancelMessage: vi.fn(),
-    deleteMessagesFrom: vi.fn(),
   },
 }));
 

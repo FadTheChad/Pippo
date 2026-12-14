@@ -67,6 +67,15 @@ fn outline_entries(outline: &[(String, usize, usize)], page_count: usize) -> Vec
             has_chapter
         }
     });
+    // Page-level extraction cannot separate siblings sharing a destination.
+    usable.dedup_by(|later, first| {
+        if later.0 != first.0 || later.2 != first.2 {
+            return false;
+        }
+        first.1.push_str(" / ");
+        first.1.push_str(&later.1);
+        true
+    });
     usable
         .iter()
         .enumerate()
@@ -256,6 +265,24 @@ mod tests {
 
     fn outline_entry(title: &str, level: usize, page: usize) -> (String, usize, usize) {
         (title.into(), level, page)
+    }
+
+    #[test]
+    fn common_destinations_have_one_text_owner() {
+        let out = split(
+            &pages(3),
+            &[
+                outline_entry("Chapter", 1, 1),
+                outline_entry("A", 2, 1),
+                outline_entry("B", 2, 1),
+            ],
+        );
+        assert_eq!(
+            out.iter()
+                .map(|s| s.text.matches("page 1").count())
+                .sum::<usize>(),
+            1
+        );
     }
 
     #[test]

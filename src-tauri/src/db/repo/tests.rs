@@ -27,6 +27,7 @@ async fn insert_message(db: &Db, id: &str, conversation_id: &str, created_at: i6
         .role(MessageRole::User)
         .parts(Json(vec![MessagePart::Text { text: id.into() }]))
         .created_at(created_at)
+        .sequence(Some(created_at))
         .exec(&mut db)
         .await
         .unwrap();
@@ -89,39 +90,53 @@ async fn delete_conversation_rolls_back_messages_when_conversation_delete_fails(
 }
 
 #[tokio::test]
-async fn delete_messages_from_deletes_the_selected_and_later_messages() {
+async fn replace_exchange_changes_only_last_turn() {
     let db = test_db().await;
     insert_conversation(&db, "c1").await;
     insert_conversation(&db, "c2").await;
     insert_message(&db, "m1", "c1", 1).await;
     insert_message(&db, "m2", "c1", 2).await;
-    insert_message(&db, "m3", "c1", 3).await;
+    add_message(&db, "m3".into(), "c1", MessageRole::Assistant, vec![])
+        .await
+        .unwrap();
     insert_message(&db, "other", "c2", 4).await;
 
-    delete_messages_from(&db, "c1", "m2").await.unwrap();
+    replace_exchange(&db, "c1", "m2", "edited".into(), "reply".into(), vec![])
+        .await
+        .unwrap();
 
-    assert_eq!(message_ids(&db, "c1").await, ["m1"]);
+    assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "reply"]);
     assert_eq!(message_ids(&db, "c2").await, ["other"]);
 }
 
 #[tokio::test]
-async fn delete_messages_from_rolls_back_earlier_deletes_on_failure() {
+async fn failed_replacement_restores_original_exchange() {
     let db = test_db().await;
     insert_conversation(&db, "c1").await;
     insert_message(&db, "m1", "c1", 1).await;
     insert_message(&db, "m2", "c1", 2).await;
-    insert_message(&db, "m3", "c1", 3).await;
+    add_message(&db, "m3".into(), "c1", MessageRole::Assistant, vec![])
+        .await
+        .unwrap();
     let mut raw_db = db.clone();
     toasty::sql::statement(
-        "CREATE TRIGGER fail_message_delete \
-         BEFORE DELETE ON messages WHEN OLD.id = 'm3' \
+        "CREATE TRIGGER fail_message_insert \
+         BEFORE INSERT ON messages WHEN NEW.id = 'reply' \
          BEGIN SELECT RAISE(ABORT, 'forced failure'); END",
     )
     .exec(&mut raw_db)
     .await
     .unwrap();
 
-    assert!(delete_messages_from(&db, "c1", "m2").await.is_err());
+    assert!(
+        replace_exchange(&db, "c1", "m2", "edited".into(), "reply".into(), vec![])
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        list_messages(&db, "c1").await.unwrap()[1].parts.0,
+        vec![MessagePart::Text { text: "m2".into() }]
+    );
 
     assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
 }
@@ -191,7 +206,7 @@ async fn search_matches_titles_and_messages_case_insensitively() {
 }
 
 #[tokio::test]
-async fn delete_messages_from_missing_or_foreign_id_is_a_no_op() {
+async fn replacement_refuses_foreign_or_earlier_messages() {
     let db = test_db().await;
     insert_conversation(&db, "c1").await;
     insert_conversation(&db, "c2").await;
@@ -199,8 +214,13 @@ async fn delete_messages_from_missing_or_foreign_id_is_a_no_op() {
     insert_message(&db, "m2", "c1", 2).await;
     insert_message(&db, "other", "c2", 1).await;
 
-    delete_messages_from(&db, "c1", "missing").await.unwrap();
-    delete_messages_from(&db, "c1", "other").await.unwrap();
+    for id in ["missing", "other", "m1"] {
+        assert!(
+            replace_exchange(&db, "c1", id, "edited".into(), "reply".into(), vec![])
+                .await
+                .is_err()
+        );
+    }
 
     assert_eq!(message_ids(&db, "c1").await, ["m1", "m2"]);
     assert_eq!(message_ids(&db, "c2").await, ["other"]);
@@ -325,6 +345,7 @@ async fn failed_section_insert_rolls_back_entire_import() {
 #[tokio::test]
 async fn updates_note_content_without_changing_selection() {
     let db = test_db().await;
+    insert_book(&db, book("a"), vec![]).await.unwrap();
     let ids = vec!["s2".to_owned(), "s1".to_owned()];
     insert_note(
         &db,
@@ -345,6 +366,7 @@ async fn updates_note_content_without_changing_selection() {
 #[tokio::test]
 async fn fails_only_interrupted_notes() {
     let db = test_db().await;
+    insert_book(&db, book("b1"), vec![]).await.unwrap();
     insert_note(&db, note("running", "b1", NoteStatus::Generating))
         .await
         .unwrap();
@@ -355,10 +377,15 @@ async fn fails_only_interrupted_notes() {
         .await
         .unwrap();
 
+    checkpoint(&db, "running", 0, "kept").await.unwrap();
+    assert!(save_note(&db, "running", "Title".into(), "edit".into())
+        .await
+        .is_err());
     assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 1);
     assert_eq!(fail_interrupted_notes(&db).await.unwrap(), 0);
 
     let running = get_note(&db, "running").await.unwrap();
+    assert_eq!(running.content, "kept");
     assert_eq!(running.status, NoteStatus::Failed);
     assert_eq!(
         running.error.as_deref(),

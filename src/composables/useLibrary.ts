@@ -2,6 +2,8 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { ref } from "vue";
 import { type BookDto_Serialize as BookDto, commands } from "../bindings";
 import { notifyError } from "../lib/notify";
+import { discardBookDrafts } from "./useNoteDraft";
+import { useNoteJobs } from "./useNoteJobs";
 import { useShell } from "./useShell";
 import { useTabs } from "./useTabs";
 
@@ -72,22 +74,20 @@ async function importPaths(paths: string[]) {
   }));
   importing.value.push(...jobs);
 
-  const imported = await Promise.all(
-    jobs.map(async (job) => {
-      try {
-        const result = await commands.importBook(job.path);
-        if (result.status === "error") throw result.error;
-        upsert(result.data);
-        return result.data;
-      } catch (error) {
-        notifyError(`Could not import ${job.fileName}`, error);
-        return null;
-      } finally {
-        importing.value = importing.value.filter((item) => item.id !== job.id);
-      }
-    }),
-  );
-  return imported.filter((book) => book !== null);
+  const imported: BookDto[] = [];
+  for (const job of jobs) {
+    try {
+      const result = await commands.importBook(job.path);
+      if (result.status === "error") throw result.error;
+      upsert(result.data);
+      imported.push(result.data);
+    } catch (error) {
+      notifyError(`Could not import ${job.fileName}`, error);
+    } finally {
+      importing.value = importing.value.filter((item) => item.id !== job.id);
+    }
+  }
+  return imported;
 }
 
 async function pickAndImport() {
@@ -126,6 +126,8 @@ async function remove(id: string) {
     const result = await commands.deleteBook(id);
     if (result.status === "error") throw result.error;
     // Navigate first so the book page never races its own deletion.
+    useNoteJobs().discardBook(id);
+    discardBookDrafts(id);
     await useTabs().closeBook(id);
     books.value = books.value.filter((book) => book.id !== id);
     return true;
@@ -156,7 +158,6 @@ async function openBook(
 ) {
   useShell().sidebarOpen.value = false;
   await useTabs().openBook(id, opts);
-  await touch(id);
 }
 
 function askDelete(book: BookDto) {

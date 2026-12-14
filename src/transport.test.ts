@@ -109,6 +109,25 @@ describe("createChunkMapper", () => {
     expect(last?.done).toBe(true);
   });
 
+  it("preserves text on both sides of reasoning", () => {
+    expect(
+      run([
+        { event: "textDelta", text: "A" },
+        { event: "reasoningDelta", text: "B" },
+        { event: "textDelta", text: "C" },
+      ]).types,
+    ).toEqual([
+      "start",
+      "text-start",
+      "text-delta",
+      "text-end",
+      "reasoning-start",
+      "reasoning-delta",
+      "reasoning-end",
+      "text-start",
+      "text-delta",
+    ]);
+  });
   it("closes reasoning before text starts", () => {
     const { types } = run([
       { event: "reasoningDelta", text: "hm" },

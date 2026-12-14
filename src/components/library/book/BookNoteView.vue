@@ -3,6 +3,7 @@ import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
 import type { UIMessage } from "ai";
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { commands, type NoteDto } from "../../../bindings";
+import { useNoteDraft } from "../../../composables/useNoteDraft";
 import type { NoteJob } from "../../../composables/useNoteJobs";
 import {
   exportFileName,
@@ -25,9 +26,13 @@ const emit = defineEmits<{
   deleted: [id: string];
 }>();
 
-const editing = ref(false);
-const editTitle = ref("");
-const editContent = ref("");
+const {
+  editing,
+  title: editTitle,
+  content: editContent,
+  start: startEdit,
+  discard,
+} = useNoteDraft(() => props.note);
 const saving = ref(false);
 const exporting = ref(false);
 const pdfOpen = ref(false);
@@ -41,39 +46,35 @@ const progressText = computed(() => noteProgressText(props.progress));
 const message = computed<UIMessage>(() => ({
   id: props.note.id,
   role: "assistant",
-  parts: [{ type: "text", text: props.note.content }],
+  parts: [
+    {
+      type: "text",
+      text: props.note.content,
+      state: generating.value ? "streaming" : "done",
+    },
+  ],
 }));
 
 watch(
   () => props.note.id,
   () => {
-    editing.value = false;
     pdfOpen.value = false;
     copied.value = false;
     clearTimeout(copyTimer);
   },
 );
 
-function startEdit() {
-  if (generating.value) return;
-  editTitle.value = props.note.title;
-  editContent.value = props.note.content;
-  editing.value = true;
-}
-
 async function saveEdit() {
   const title = editTitle.value.trim();
   if (!title || saving.value) return;
   saving.value = true;
+  const id = props.note.id;
+  const content = editContent.value;
   try {
-    const result = await commands.saveNote(
-      props.note.id,
-      title,
-      editContent.value,
-    );
+    const result = await commands.saveNote(id, title, content);
     if (result.status === "error") throw result.error;
-    editing.value = false;
-    emit("saved", props.note.id, title, editContent.value);
+    discard(id);
+    emit("saved", id, title, content);
   } catch (error) {
     notifyError("Could not save notes", error);
   } finally {
@@ -109,13 +110,14 @@ const exportItems = [
 async function exportNote() {
   if (exporting.value || generating.value) return;
   exporting.value = true;
+  const { id } = props.note;
   try {
     const path = await chooseSavePath({
       defaultPath: exportFileName(props.note.title, "md"),
       filters: [{ name: "Markdown", extensions: ["md"] }],
     });
     if (!path) return;
-    const result = await commands.exportNoteToFile(props.note.id, path);
+    const result = await commands.exportNoteToFile(id, path);
     if (result.status === "error") throw result.error;
     notify({ title: "Notes exported", description: path, color: "success" });
   } catch (error) {
@@ -130,9 +132,11 @@ async function remove() {
   deleting.value = true;
   deleteOpen.value = false;
   try {
-    const result = await commands.deleteNote(props.note.id);
+    const { id } = props.note;
+    const result = await commands.deleteNote(id);
     if (result.status === "error") throw result.error;
-    emit("deleted", props.note.id);
+    emit("deleted", id);
+    discard(id);
   } catch (error) {
     notifyError("Could not delete notes", error);
   } finally {
@@ -150,6 +154,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
         <UInput
           v-if="editing"
           v-model="editTitle"
+          :disabled="saving"
           aria-label="Note title"
           class="w-full"
           :maxlength="200"
@@ -261,6 +266,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
         <div v-if="editing" class="flex flex-col gap-3">
           <UTextarea
             v-model="editContent"
+            :disabled="saving"
             aria-label="Note Markdown"
             autoresize
             :rows="16"
@@ -275,7 +281,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
               variant="ghost"
               size="sm"
               :disabled="saving"
-              @click="editing = false"
+              @click="discard()"
             />
             <UButton
               label="Save"

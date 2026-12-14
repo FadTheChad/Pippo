@@ -6,7 +6,7 @@ use tauri::ipc::Channel;
 use toasty::Db;
 
 use super::provider::{self, Connection};
-use crate::db::models::{BookSection, NoteStatus};
+use crate::db::models::BookSection;
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 use crate::runs::{self, CancelFlag, Completion, NoteEvent};
@@ -163,6 +163,8 @@ pub struct NoteGeneration<'a> {
     pub book_title: &'a str,
     pub units: &'a [Unit],
     pub instructions: Option<&'a str>,
+    pub part_limit: usize,
+    pub skip: usize,
 }
 
 /// Markdown to prepend to the next non-empty text delta. Starting another
@@ -197,7 +199,7 @@ impl NotePrefix<'_> {
     }
 }
 
-/// Checkpoint after each section; the caller retains partial output on every exit.
+/// Checkpoint each completed part; only the final write stores the full document.
 pub async fn generate(
     job: NoteGeneration<'_>,
     cancel: &CancelFlag,
@@ -212,7 +214,10 @@ pub async fn generate(
         book_title,
         units,
         instructions,
+        part_limit,
+        skip,
     } = job;
+    let mut position = 0;
     let agent = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(system_prompt(instructions))
         .build();
@@ -232,8 +237,14 @@ pub async fn generate(
         )?;
         let mut prefix = NotePrefix::Unit((units.len() > 1).then_some(unit.title.as_str()));
 
-        let parts = split_parts(&unit.text, PART_MAX_CHARS);
+        let parts = split_parts(&unit.text, part_limit);
         for (i, part) in parts.iter().enumerate() {
+            if position < skip {
+                position += 1;
+                prefix = NotePrefix::None;
+                continue;
+            }
+            let before = content.len();
             if cancel.is_cancelled() {
                 return Ok(Completion::Cancelled);
             }
@@ -259,9 +270,17 @@ pub async fn generate(
             if outcome == Completion::Cancelled {
                 return Ok(outcome);
             }
+            if content[before..].trim().is_empty() {
+                return Err(AppError::Provider("No text received. Try again.".into()));
+            }
+            repo::checkpoint(db, note_id, position as i64, &content[before..]).await?;
+            position += 1;
         }
-        repo::update_note_content(db, note_id, content.clone(), NoteStatus::Generating, None)
-            .await?;
+    }
+    if content.trim().is_empty() {
+        return Err(AppError::Invalid(
+            "No readable text in this selection.".into(),
+        ));
     }
     Ok(Completion::Done)
 }

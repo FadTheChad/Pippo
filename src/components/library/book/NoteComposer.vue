@@ -30,7 +30,7 @@ function submit() {
     <!-- Instructions are optional, so the button submits even when empty. -->
     <UChatPrompt
       v-model="instructions"
-      :status="generating ? 'streaming' : 'ready'"
+      v-bind="{ autofocus: false }"
       :disabled="generating"
       variant="naked"
       :rows="1"

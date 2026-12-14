@@ -283,11 +283,10 @@ describe("tabs", () => {
     expect(restore("junk", all, ids())).toEqual({ tabs: [], activeTabId: "" });
   });
 
-  it("restores the older chats-only shape", () => {
-    const all = { chat: () => true, book: () => true };
-    const back = restore({ chats: ["a", "b"], active: 2 }, all, ids());
-    expect(chats(back)).toEqual(["a", "b"]);
-    expect(back.activeTabId).toBe("t2");
+  it("ignores delayed promotion after opening library", () => {
+    const id = ids();
+    const s = openLibrary(openDraft(initialState(), id), id);
+    expect(promoteDraft(s, "t1", "chat")).toBe(s);
   });
 
   it("maps library and book routes", () => {

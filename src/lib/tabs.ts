@@ -391,15 +391,11 @@ export type Existing = {
   book: (bookId: string) => boolean;
 };
 
-/** Reads saved entries, including the older `{ chats: string[] }` shape. */
+/** Reads saved tab entries. */
 function savedEntries(value: unknown): { tabs: unknown[]; active: unknown } {
   if (!value || typeof value !== "object") return { tabs: [], active: 0 };
-  const v = value as { tabs?: unknown; chats?: unknown; active?: unknown };
+  const v = value as { tabs?: unknown; active?: unknown };
   if (Array.isArray(v.tabs)) return { tabs: v.tabs, active: v.active };
-  if (Array.isArray(v.chats)) {
-    const tabs = v.chats.map((id) => ({ kind: "chat", id }));
-    return { tabs, active: v.active };
-  }
   return { tabs: [], active: 0 };
 }
 

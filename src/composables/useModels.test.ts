@@ -26,8 +26,9 @@ describe("useModels", () => {
 
     expect(await first).toEqual([{ id: "m", name: null }]);
     expect(await second).toEqual([{ id: "m", name: null }]);
-    await listModels("p");
     expect(listModelsMock).toHaveBeenCalledTimes(1);
+    await listModels("p");
+    expect(listModelsMock).toHaveBeenCalledTimes(2);
     expect(lists.p).toMatchObject({ loading: false, loaded: true, error: "" });
 
     listModelsMock.mockResolvedValue({ status: "ok", data: [] });

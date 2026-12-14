@@ -1,9 +1,5 @@
 <script setup lang="ts">
-import {
-  useElementSize,
-  useFocusWithin,
-  usePreferredReducedMotion,
-} from "@vueuse/core";
+import { useElementSize, useFocusWithin } from "@vueuse/core";
 import type { UIMessage } from "ai";
 import {
   computed,
@@ -46,9 +42,10 @@ import SlashCommandMenu from "./SlashCommandMenu.vue";
 
 // A draft (`draftId`, no `conversationId`) has no chat until its first send.
 const props = defineProps<{ conversationId?: string; draftId?: string }>();
+const emit = defineEmits<{ promoting: [id: string] }>();
 
 const id = ref(props.conversationId ?? null);
-const draftKey = props.conversationId ?? `new:${props.draftId}`;
+let draftKey = props.conversationId ?? `new:${props.draftId}`;
 const { openProviderSettings, openSettings, settingsSection } = useSettings();
 const { usable: hasModel } = useChatModel(id);
 const {
@@ -65,7 +62,6 @@ const { providers } = useProviders();
 const { pickAndImport } = useLibrary();
 const { promptFocus, promoteDraft, openLibrary } = useTabs();
 const drafts = useDrafts();
-const reducedMotion = usePreferredReducedMotion();
 
 // Retained, never stopped here: replies keep streaming after the view goes.
 const sessions = useChatSessions();
@@ -86,7 +82,6 @@ const loaded = computed(() => chat.value?.loaded.value ?? true);
 const loadError = computed(() => chat.value?.loadError.value ?? "");
 const busy = computed(() => chat.value?.busy.value ?? false);
 const locked = computed(() => chat.value?.locked.value ?? starting.value);
-const rewinding = computed(() => chat.value?.rewinding.value ?? false);
 const stop = () => chat.value?.stop();
 const clearError = () => chat.value?.clearError();
 const regenerate = () => chat.value?.regenerate();
@@ -289,8 +284,7 @@ function onSubmit() {
 
 /**
  * A draft's first send creates the chat. This view shows it right away;
- * the tab becomes the chat once the layout has settled, so the page swap
- * that follows changes nothing on screen.
+ * the stable chat shell lets the dock animate independently of navigation.
  */
 async function startChat() {
   const text = input.value.trim();
@@ -307,19 +301,17 @@ async function startChat() {
       await remove(created.id);
       return;
     }
-    input.value = "";
+    if (input.value.trim() === text) input.value = "";
     drafts.set(draftKey, "");
+    draftKey = created.id;
     if (disposed) sessions.release(created.id);
     else {
       id.value = created.id;
       chat.value = sessions.session(created.id);
       hasStarted.value = true;
     }
-    // Not cleared on unmount: the tab must become the chat regardless.
-    setTimeout(
-      () => void promoteDraft(tabId, created.id),
-      reducedMotion.value === "reduce" ? 0 : 450,
-    );
+    emit("promoting", created.id);
+    await promoteDraft(tabId, created.id);
   } finally {
     starting.value = false;
   }
@@ -575,13 +567,13 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
               <UChatPrompt
                 ref="promptRef"
                 v-model="input"
-                :status="status"
-                :disabled="!loaded"
+                :disabled="!loaded || starting"
                 variant="naked"
                 :rows="1"
                 :maxrows="8"
                 placeholder="Message Pippo…"
                 aria-autocomplete="list"
+                tabindex="0"
                 :aria-controls="menuOpen ? listId : undefined"
                 :aria-activedescendant="menuOpen ? `${listId}-${activeCommand}` : undefined"
                 @focus="promptFocused = true"
@@ -600,8 +592,8 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
                     :conversation-id="id ?? undefined"
                   />
                   <UChatPromptSubmit
-                    :status="status"
-                    :disabled="!loaded || rewinding || !input.trim() || !hasModel"
+                    :status="status==='error' && input.trim() || starting ? 'ready':status"
+                    :disabled="!loaded || locked || !input.trim() || !hasModel"
                     class="rounded-xl"
                     @stop="stop"
                     @reload="regenerate"

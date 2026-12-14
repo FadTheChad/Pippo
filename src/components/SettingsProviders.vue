@@ -7,7 +7,12 @@ import type {
 import { useModels } from "../composables/useModels";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
-import { kindInfo, providerKinds, validateProvider } from "../lib/providers";
+import {
+  changeKind,
+  kindInfo,
+  providerKinds,
+  validateProvider,
+} from "../lib/providers";
 import DeleteConfirmModal from "./DeleteConfirmModal.vue";
 
 const { providers, loaded, loadError, load, save, remove } = useProviders();
@@ -64,10 +69,9 @@ function reset(kind: ProviderKind, name: string, baseUrl: string) {
 }
 
 function selectKind(kind: ProviderKind) {
-  // Keep a custom name; follow the kind while it is still the default label.
-  if (state.name.trim() === info.value.label) state.name = kindInfo(kind).label;
-  state.kind = kind;
-  if (kindInfo(kind).needsBaseUrl) showAdvanced.value = true;
+  changeKind(state, kind);
+  showKey.value = false;
+  showAdvanced.value = !!info.value.needsBaseUrl;
 }
 
 function close() {

@@ -12,15 +12,20 @@ function createSession(id: string, onIdle: () => void) {
   const { applyTitle, touch } = useConversations();
   const { model, usable, remember } = useChatModel(id);
 
+  const transport = new TauriChatTransport(
+    () => id,
+    () => model.value,
+    (title) => applyTitle(id, title),
+  );
+  let interrupted = false;
   const chat = useChat({
     generateId: () => crypto.randomUUID(),
     throttle: 50,
-    transport: new TauriChatTransport(
-      () => id,
-      () => model.value,
-      (title) => applyTitle(id, title),
-    ),
-    onFinish: () => touch(id),
+    transport,
+    onFinish: ({ isAbort, isError }) => {
+      interrupted = isAbort || isError;
+      touch(id);
+    },
   });
   const { messages, status, error, clearError } = chat;
 
@@ -30,8 +35,6 @@ function createSession(id: string, onIdle: () => void) {
   // True from accepting a send until its stream settles, so a session is
   // never disposed in the gaps where status is still "ready".
   const pending = ref(false);
-  // Status stays "ready" while the backend rewinds, so lock sends meanwhile.
-  const rewinding = ref(false);
 
   const busy = computed(
     () => status.value === "submitted" || status.value === "streaming",
@@ -64,9 +67,15 @@ function createSession(id: string, onIdle: () => void) {
   async function guarded(task: () => Promise<void>) {
     pending.value = true;
     try {
-      // The backend stores the model it is sent with; mirror that locally.
+      interrupted = false;
       if (model.value) remember(model.value);
       await task();
+      await transport.persisted;
+      if (interrupted) {
+        const stored = await commands.getMessages(id);
+        if (stored.status === "ok" && stored.data.length)
+          messages.value = stored.data.map(toUiMessage);
+      }
     } catch (e) {
       notifyError("Could not send the message", e);
     } finally {
@@ -88,18 +97,15 @@ function createSession(id: string, onIdle: () => void) {
   async function resend(user: UIMessage, text: string) {
     if (!canSend.value) return;
     await guarded(async () => {
-      rewinding.value = true;
-      try {
-        const removed = await commands.deleteMessagesFrom(id, user.id);
-        if (removed.status === "error" && removed.error.kind !== "notFound") {
-          notifyError("Could not rewind the conversation", removed.error);
-          return;
-        }
-      } finally {
-        rewinding.value = false;
-      }
+      const previous = messages.value.slice();
       if (error.value) clearError();
-      await chat.sendMessage({ text, messageId: user.id });
+      try {
+        await chat.sendMessage({ text, messageId: user.id });
+      } catch (e) {
+        messages.value = previous;
+        throw e;
+      }
+      if (interrupted) messages.value = previous;
     });
   }
 
@@ -120,7 +126,6 @@ function createSession(id: string, onIdle: () => void) {
     load,
     busy,
     locked,
-    rewinding,
     canSend,
     submit,
     resend,

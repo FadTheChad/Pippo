@@ -111,6 +111,12 @@ pub async fn touch_book(db: &Db, id: &str) -> AppResult<()> {
 pub async fn delete_book(db: &Db, id: &str) -> AppResult<()> {
     get_book(db, id).await?;
     super::transaction(db, async move |tx| {
+        toasty::sql::statement(
+            "DELETE FROM note_parts WHERE note_id IN (SELECT id FROM notes WHERE book_id=?)",
+        )
+        .bind(id.to_owned())
+        .exec(tx)
+        .await?;
         Note::filter_by_book_id(id).delete().exec(tx).await?;
         BookSection::filter_by_book_id(id).delete().exec(tx).await?;
         Book::filter_by_id(id).delete().exec(tx).await?;
@@ -126,15 +132,35 @@ pub async fn search_sections(
     limit: usize,
 ) -> AppResult<Vec<BookSection>> {
     let fields = BookSection::fields();
-    let mut predicate = fields.text().like_with_escape(like_contains(query), '\\');
+    let unicode = !query.is_ascii() || query.to_ascii_lowercase().contains(['i', 'k']);
+    let mut predicate = fields
+        .text()
+        .like_with_escape(like_contains(if unicode { "" } else { query }), '\\');
     if let Some(id) = book_id {
         predicate = predicate.and(fields.book_id().eq(id));
     }
-    run(
-        db,
-        BookSection::filter(predicate)
-            .order_by(fields.position().asc())
-            .limit(limit),
-    )
-    .await
+    let mut matches = Vec::new();
+    let folded = query.to_lowercase();
+    let mut offset = 0;
+    while matches.len() < limit {
+        let page = run(
+            db,
+            BookSection::filter(predicate.clone())
+                .order_by((fields.position().asc(), fields.id().asc()))
+                .limit(limit)
+                .offset(offset),
+        )
+        .await?;
+        let count = page.len();
+        offset += count;
+        matches.extend(
+            page.into_iter()
+                .filter(|s| s.text.to_lowercase().contains(&folded))
+                .take(limit - matches.len()),
+        );
+        if count < limit {
+            break;
+        }
+    }
+    Ok(matches)
 }

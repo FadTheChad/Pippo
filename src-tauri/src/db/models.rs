@@ -93,6 +93,7 @@ pub struct Conversation {
 
 /// A persisted chat message belonging to a [`Conversation`].
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
+#[unique(conversation_id, sequence)]
 pub struct Message {
     /// UUID v4 string.
     #[key]
@@ -103,6 +104,8 @@ pub struct Message {
     #[column(type = text)]
     pub parts: toasty::Json<Vec<MessagePart>>,
     pub created_at: i64,
+    /// Nullable only for the migration of existing rows.
+    pub sequence: Option<i64>,
 }
 
 /// An imported PDF book; the file itself is kept at `<app_data>/books/<id>.pdf`.
@@ -162,4 +165,17 @@ pub struct Note {
     pub created_at: i64,
     pub updated_at: i64,
     pub error: Option<String>,
+    pub part_limit: Option<i64>,
+    pub instructions: Option<String>,
+}
+
+/// Completed chunks kept until generation succeeds or the user edits the note.
+#[derive(Debug, Clone, PartialEq, toasty::Model)]
+#[unique(note_id, position)]
+pub struct NotePart {
+    #[key]
+    pub id: String,
+    pub note_id: String,
+    pub position: i64,
+    pub content: String,
 }

@@ -1,6 +1,6 @@
 use super::{like_contains, new_id, now_ms, required, run};
 use crate::db::models::{Conversation, Message, MessagePart, MessageRole};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use toasty::{schema::Load, stmt::Type, Db, Json};
 
 /// Default title for fresh conversations.
@@ -18,6 +18,15 @@ pub async fn list_conversations(db: &Db) -> AppResult<Vec<Conversation>> {
 
 /// Match titles and visible text parts (not reasoning, tool data or JSON keys).
 pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conversation>> {
+    // SQLite LIKE only folds ASCII. Fall back to Unicode matching on visible text.
+    if !needle.is_ascii() || needle.to_ascii_lowercase().contains(['i', 'k']) {
+        let folded = needle.to_lowercase();
+        let mut matches = Vec::new();
+        for chat in list_conversations(db).await? {
+            if chat.title.to_lowercase().contains(&folded) || list_messages(db,&chat.id).await?.iter().any(|m|m.parts.iter().any(|p|matches!(p,MessagePart::Text{text} if text.to_lowercase().contains(&folded)))) {matches.push(chat);}
+        }
+        return Ok(matches);
+    }
     let rows = toasty::sql::query(
         r"SELECT c.id, c.title, c.pinned, c.created_at, c.updated_at,
                 c.model_provider_id, c.model FROM conversations c
@@ -67,7 +76,7 @@ pub async fn list_messages(db: &Db, conversation_id: &str) -> AppResult<Vec<Mess
     run(
         db,
         Message::filter_by_conversation_id(conversation_id)
-            .order_by(Message::fields().created_at().asc()),
+            .order_by(Message::fields().sequence().asc()),
     )
     .await
 }
@@ -85,36 +94,14 @@ pub async fn delete_conversation(db: &Db, id: &str) -> AppResult<()> {
     .await
 }
 
-/// Deletes `message_id` and every later message in the conversation atomically.
-/// A message ID that does not belong to the conversation is a no-op.
-pub async fn delete_messages_from(
-    db: &Db,
-    conversation_id: &str,
-    message_id: &str,
-) -> AppResult<()> {
-    super::transaction(db, async move |tx| {
-        let target = Message::filter_by_id(message_id)
-            .first()
-            .exec(tx)
-            .await?
-            .filter(|m| m.conversation_id == conversation_id);
-
-        if let Some(target) = target {
-            let fields = Message::fields();
-            Message::filter(
-                fields
-                    .conversation_id()
-                    .eq(conversation_id)
-                    .and(fields.created_at().ge(target.created_at)),
-            )
-            .delete()
-            .exec(tx)
-            .await?;
-        }
-
-        Ok(())
-    })
-    .await
+pub async fn set_pinned(db: &Db, id: &str, pinned: bool) -> AppResult<()> {
+    get_conversation(db, id)
+        .await?
+        .update()
+        .pinned(pinned)
+        .exec(&mut db.clone())
+        .await?;
+    Ok(())
 }
 
 pub async fn add_message(
@@ -124,17 +111,85 @@ pub async fn add_message(
     role: MessageRole,
     parts: Vec<MessagePart>,
 ) -> AppResult<()> {
-    run(
-        db,
+    super::transaction(db, async move |tx| {
+        if Conversation::filter_by_id(conversation_id)
+            .first()
+            .exec(tx)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::NotFound("conversation".into()));
+        }
+        let last = Message::filter_by_conversation_id(conversation_id)
+            .order_by(Message::fields().sequence().desc())
+            .first()
+            .exec(tx)
+            .await?;
         Message::create()
             .id(id)
             .conversation_id(conversation_id)
             .role(role)
             .parts(Json(parts))
-            .created_at(now_ms()),
-    )
-    .await?;
-    Ok(())
+            .sequence(Some(last.and_then(|m| m.sequence).unwrap_or(0) + 1))
+            .created_at(now_ms())
+            .exec(tx)
+            .await?;
+        Ok(())
+    })
+    .await
+}
+
+/// Replace only the exchange that was actually streamed against. Never hold a DB lock across inference.
+pub async fn replace_exchange(
+    db: &Db,
+    conversation_id: &str,
+    user_id: &str,
+    text: String,
+    reply_id: String,
+    parts: Vec<MessagePart>,
+) -> AppResult<()> {
+    super::transaction(db, async move |tx| {
+        let mut user = Message::filter_by_id(user_id)
+            .first()
+            .exec(tx)
+            .await?
+            .filter(|m| m.conversation_id == conversation_id && m.role == MessageRole::User)
+            .ok_or_else(|| AppError::NotFound("message".into()))?;
+        let sequence = user
+            .sequence
+            .ok_or_else(|| AppError::Database("Missing message sequence".into()))?;
+        let f = Message::fields();
+        let later = Message::filter(
+            f.conversation_id()
+                .eq(conversation_id)
+                .and(f.sequence().gt(Some(sequence))),
+        )
+        .exec(tx)
+        .await?;
+        for message in later {
+            if message.role != MessageRole::Assistant {
+                return Err(AppError::Invalid(
+                    "Conversation changed. Reopen it and try again.".into(),
+                ));
+            }
+            Message::filter_by_id(&message.id).delete().exec(tx).await?;
+        }
+        user.update()
+            .parts(Json(vec![MessagePart::Text { text }]))
+            .exec(tx)
+            .await?;
+        Message::create()
+            .id(reply_id)
+            .conversation_id(conversation_id)
+            .role(MessageRole::Assistant)
+            .sequence(Some(sequence + 1))
+            .parts(Json(parts))
+            .created_at(now_ms())
+            .exec(tx)
+            .await?;
+        Ok(())
+    })
+    .await
 }
 
 pub async fn touch_conversation(db: &Db, id: &str) -> AppResult<()> {

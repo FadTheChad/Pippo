@@ -26,7 +26,7 @@ const selection = ref<NoteSelection>({
   sectionIds: [],
 });
 const instructions = ref("");
-const { touch } = useLibrary();
+const { touch, books } = useLibrary();
 const noteJobs = useNoteJobs();
 let loadAttempt = 0;
 
@@ -55,6 +55,7 @@ function fromJob(job: NoteJob): NoteDto {
     model: job.model,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
+    resumable: false,
   };
 }
 
@@ -77,7 +78,7 @@ const canMake = computed(
     loaded.value &&
     sections.value.length > 0 &&
     (selection.value.wholeBook || selection.value.sectionIds.length > 0) &&
-    !generating.value,
+    !noteJobs.all.value.some((job) => job.bookId === props.bookId),
 );
 
 async function loadNotes() {
@@ -126,21 +127,18 @@ watch(
 );
 
 watch(
-  () =>
-    noteJobs.all.value
-      .filter((job) => job.bookId === props.bookId)
-      .map((job) => `${job.id}:${job.status}`)
-      .join("|"),
-  (next, previous) => {
-    if (!previous) return;
-    const before = new Map(
-      previous.split("|").map((entry) => entry.split(":") as [string, string]),
-    );
-    const finished = next.split("|").some((entry) => {
-      const [id, status] = entry.split(":");
-      return before.get(id) === "generating" && status !== "generating";
-    });
-    if (finished) void loadNotes();
+  noteJobs.finished,
+  (note) => {
+    if (note?.bookId !== props.bookId) return;
+    notes.value = [note, ...notes.value.filter((n) => n.id !== note.id)];
+  },
+  { flush: "sync" },
+);
+watch(
+  () => notes.value.length,
+  (count) => {
+    const book = books.value.find((b) => b.id === props.bookId);
+    if (book) book.noteCount = count;
   },
 );
 
@@ -171,19 +169,18 @@ function stopNotes() {
 }
 
 function onSaved(id: string, title: string, content: string) {
-  noteJobs.forget(id);
   const note = notes.value.find((item) => item.id === id);
   if (note) {
     note.title = title;
     note.content = content;
     note.updatedAt = Date.now();
-  } else if (activeNote.value) {
-    notes.value.push({ ...activeNote.value, title, content });
+    note.status = "done";
+    note.error = null;
+    note.resumable = false;
   }
 }
 
 function onDeleted(id: string) {
-  noteJobs.forget(id);
   notes.value = notes.value.filter((note) => note.id !== id);
   if (activeNoteId.value === id) activeNoteId.value = null;
 }

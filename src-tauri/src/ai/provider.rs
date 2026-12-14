@@ -40,7 +40,30 @@ pub struct Connection {
     pub api_key: Option<String>,
 }
 
+fn spec(kind: ProviderKind, model: &str) -> Option<&'static rig::catalog::ModelSpec> {
+    Catalog::builtin()
+        .get(ProviderId::catalog(kind.vendor()?)?, model)
+        .map(|m| m.spec)
+}
+
+pub fn chat_model(kind: ProviderKind, model: &str) -> bool {
+    spec(kind, model).is_none_or(|s| {
+        s.input.text && s.details.kind.is_none() && s.details.output.is_none_or(|out| out.text)
+    })
+}
+
+/// Conservative UTF-8 byte budget. Leave room for instructions, tools and output.
+pub fn input_budget(kind: ProviderKind, model: &str) -> usize {
+    let window = spec(kind, model)
+        .and_then(|s| s.input_limit())
+        .unwrap_or(8192) as usize;
+    window.saturating_sub((window / 3).min(8192) + 512)
+}
+
 pub fn connect(connection: &Connection, model: &str) -> AppResult<DynModel<Completion>> {
+    if !chat_model(connection.kind, model) {
+        return Err(AppError::Invalid("Choose a text generation model.".into()));
+    }
     match connection.kind {
         ProviderKind::OpenaiCompatible => Ok(openai_compatible(connection)?
             .with_route(Route::Chat)
@@ -122,6 +145,12 @@ fn required_key(connection: &Connection) -> AppResult<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_rejects_embeddings_but_allows_custom_models() {
+        assert!(!chat_model(ProviderKind::Openai, "text-embedding-3-small"));
+        assert!(chat_model(ProviderKind::OpenaiCompatible, "custom"));
+    }
 
     #[test]
     fn kinds_round_trip_on_the_wire_and_reach_rig() {

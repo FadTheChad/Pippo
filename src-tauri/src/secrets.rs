@@ -3,6 +3,7 @@
 use crate::error::{AppError, AppResult};
 use keyring_core::Entry;
 
+#[derive(Clone)]
 pub struct Secrets {
     service: String,
     #[cfg(test)]
@@ -10,6 +11,15 @@ pub struct Secrets {
 }
 
 impl Secrets {
+    pub async fn blocking<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Secrets) -> AppResult<T> + Send + 'static,
+    ) -> AppResult<T> {
+        let store = self.clone();
+        tokio::task::spawn_blocking(move || work(&store))
+            .await
+            .map_err(|e| AppError::Keychain(e.to_string()))?
+    }
     /// Called once, during Tauri setup, before any IPC commands are registered.
     pub fn keychain(service: &str) -> AppResult<Self> {
         #[cfg(windows)]

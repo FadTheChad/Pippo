@@ -15,7 +15,7 @@ const { providers, loaded } = useProviders();
 const { lists, listModels } = useModels();
 const { start: connect } = useConnectWizard();
 const { openProviderSettings } = useSettings();
-const { model, pick } = useChatModel(() => props.conversationId);
+const { model, pick, picking } = useChatModel(() => props.conversationId);
 
 const open = defineModel<boolean>("open", { default: false });
 const search = ref("");
@@ -92,13 +92,14 @@ const groups = computed(() =>
       size="xs"
       trailing-icon="i-lucide-chevrons-up-down"
       :aria-label="`${conversationId ? 'Model' : 'Default model'}: ${label}${provider ? ` (${provider.name})` : ''}. Change model`"
+      :loading="picking"
       class="max-w-64 min-w-0"
       :ui="{ trailingIcon: 'size-3.5 text-dimmed' }"
     >
       <span class="truncate" :class="model?.model ? '' : 'text-muted'">
         {{ label }}
       </span>
-      <span v-if="provider" class="shrink-0 truncate text-dimmed">
+      <span v-if="provider" class="max-w-[45%] truncate text-muted">
         {{ provider.name }}
       </span>
     </UButton>

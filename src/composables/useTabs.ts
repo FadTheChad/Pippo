@@ -108,7 +108,9 @@ async function openDraft(opts: { newTab?: boolean } = {}) {
 
 /** Turns the draft tab into its new chat, without a history entry. */
 async function promoteDraft(tabId: string, conversationId: string) {
-  state.value = T.promoteDraft(state.value, tabId, conversationId);
+  const next = T.promoteDraft(state.value, tabId, conversationId);
+  if (next === state.value) return;
+  state.value = next;
   if (activeTabId.value === tabId) {
     await navigate(`/c/${conversationId}`, true);
   }

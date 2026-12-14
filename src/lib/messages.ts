@@ -24,6 +24,7 @@ function toUiPart(part: MessagePart): UIMessage["parts"][number] {
         // Unparsable arguments stay a raw string.
         input: parseJsonOr(part.arguments, part.arguments),
       };
+      if (part.result === null) return { ...base, state: "input-available" };
       return part.isError
         ? { ...base, state: "output-error", errorText: part.result ?? "" }
         : { ...base, state: "output-available", output: part.result ?? "" };

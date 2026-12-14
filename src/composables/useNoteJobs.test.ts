@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { nextTick, watch } from "vue";
+import { nextTick } from "vue";
 import type { NoteEvent } from "../bindings";
 import { commands } from "../bindings";
 import { useNoteJobs } from "./useNoteJobs";
@@ -13,7 +13,7 @@ vi.mock("./useChatModel", () => ({
     defaultModel: { value: { providerId: "p", model: "m" } },
   }),
 }));
-vi.mock("../lib/notify", () => ({ notifyError: vi.fn() }));
+vi.mock("../lib/notify", () => ({ notifyError: vi.fn(), notify: vi.fn() }));
 
 describe("note job reconciliation", () => {
   it("locks edits until terminal confirmation and publishes the persisted note once", async () => {
@@ -27,13 +27,7 @@ describe("note job reconciliation", () => {
     vi.mocked(commands.cancelNote).mockResolvedValue();
     const jobs = useNoteJobs();
     const published = vi.fn();
-    const unsubscribe = watch(
-      jobs.finished,
-      (n) => {
-        if (n) published(n);
-      },
-      { flush: "sync" },
-    );
+    const { off: unsubscribe } = jobs.onFinished(published);
     const id = jobs.start("b", []);
     if (!id) throw new Error("Expected note job");
     event({ event: "started", noteId: id, title: "Notes" });

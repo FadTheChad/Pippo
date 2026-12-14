@@ -1,17 +1,12 @@
 <script setup lang="ts">
-import { save as chooseSavePath } from "@tauri-apps/plugin-dialog";
-import type { UIMessage } from "ai";
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { commands, type NoteDto } from "../../../bindings";
 import { useNoteDraft } from "../../../composables/useNoteDraft";
 import type { NoteJob } from "../../../composables/useNoteJobs";
-import {
-  exportFileName,
-  type NoteProgress,
-  noteProgressText,
-} from "../../../lib/notes";
-import { notify, notifyError } from "../../../lib/notify";
-import ChatMessageContent from "../../ChatMessageContent.vue";
+import { exported } from "../../../lib/export";
+import { type NoteProgress, noteProgressText } from "../../../lib/notes";
+import { notifyError } from "../../../lib/notify";
+import AppMarkdown from "../../AppMarkdown.vue";
 import DeleteConfirmModal from "../../DeleteConfirmModal.vue";
 import NotePdfModal from "./NotePdfModal.vue";
 
@@ -20,10 +15,13 @@ const props = defineProps<{
   progress?: NoteProgress | null;
   phase?: NoteJob["phase"];
   reasoning?: string;
+  continuable?: boolean;
 }>();
 const emit = defineEmits<{
   saved: [id: string, title: string, content: string];
   deleted: [id: string];
+  resume: [];
+  source: [];
 }>();
 
 const {
@@ -35,6 +33,7 @@ const {
 } = useNoteDraft(() => props.note);
 const saving = ref(false);
 const exporting = ref(false);
+const discardOpen = ref(false);
 const pdfOpen = ref(false);
 const deleteOpen = ref(false);
 const deleting = ref(false);
@@ -43,22 +42,13 @@ let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 const generating = computed(() => props.note.status === "generating");
 const progressText = computed(() => noteProgressText(props.progress));
-const message = computed<UIMessage>(() => ({
-  id: props.note.id,
-  role: "assistant",
-  parts: [
-    {
-      type: "text",
-      text: props.note.content,
-      state: generating.value ? "streaming" : "done",
-    },
-  ],
-}));
 
 watch(
   () => props.note.id,
   () => {
     pdfOpen.value = false;
+    deleteOpen.value = false;
+    discardOpen.value = false;
     copied.value = false;
     clearTimeout(copyTimer);
   },
@@ -112,14 +102,9 @@ async function exportNote() {
   exporting.value = true;
   const { id } = props.note;
   try {
-    const path = await chooseSavePath({
-      defaultPath: exportFileName(props.note.title, "md"),
-      filters: [{ name: "Markdown", extensions: ["md"] }],
-    });
-    if (!path) return;
-    const result = await commands.exportNoteToFile(id, path);
+    const result = await commands.exportNoteToFile(id);
     if (result.status === "error") throw result.error;
-    notify({ title: "Notes exported", description: path, color: "success" });
+    if (result.data) exported("Notes exported", result.data);
   } catch (error) {
     notifyError("Could not export notes", error);
   } finally {
@@ -149,8 +134,17 @@ onScopeDispose(() => clearTimeout(copyTimer));
 
 <template>
   <article class="flex h-full flex-col">
-    <div class="shrink-0 px-6 pt-8 sm:px-10">
+    <div class="note-head shrink-0 px-4 pt-5">
       <header class="mx-auto w-full max-w-3xl border-b border-default pb-4">
+        <UButton
+          color="neutral"
+          variant="link"
+          size="xs"
+          icon="i-lucide-arrow-left"
+          label="Back to source"
+          class="mb-2 px-0"
+          @click="emit('source')"
+        />
         <UInput
           v-if="editing"
           v-model="editTitle"
@@ -159,7 +153,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
           class="w-full"
           :maxlength="200"
         />
-        <div v-else class="flex items-start justify-between gap-4">
+        <div v-else class="flex flex-wrap items-start justify-between gap-2">
           <div class="min-w-0">
             <h2
               class="text-xl font-light tracking-tight break-words text-highlighted"
@@ -181,7 +175,15 @@ onScopeDispose(() => clearTimeout(copyTimer));
             </p>
           </div>
 
-          <div class="flex shrink-0 items-center gap-0.5">
+          <div class="flex max-w-full flex-wrap items-center gap-0.5">
+            <UButton
+              v-if="continuable"
+              size="xs"
+              color="neutral"
+              variant="outline"
+              label="Continue notes"
+              @click="emit('resume')"
+            />
             <UButton
               color="neutral"
               variant="ghost"
@@ -229,7 +231,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
 
         <UProgress
           v-if="generating"
-          :model-value="progress ? progress.index + 1 : null"
+          :model-value="progress && progress.total>1 ? progress.index : null"
           :max="progress?.total || 100"
           size="2xs"
           class="mt-4"
@@ -260,7 +262,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
           body: 'ml-1 max-h-72 border-l border-default pl-4 text-muted',
         }"
         >
-          <p class="whitespace-pre-wrap">{{ reasoning }}</p>
+          <AppMarkdown :text="reasoning" streaming />
         </UChatReasoning>
 
         <div v-if="editing" class="flex flex-col gap-3">
@@ -281,7 +283,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
               variant="ghost"
               size="sm"
               :disabled="saving"
-              @click="discard()"
+              @click="editTitle!==note.title || editContent!==note.content ? discardOpen=true : discard()"
             />
             <UButton
               label="Save"
@@ -298,9 +300,9 @@ onScopeDispose(() => clearTimeout(copyTimer));
           text="Writing notes…"
           class="text-sm"
         />
-        <ChatMessageContent
+        <AppMarkdown
           v-else-if="note.content"
-          :message="message"
+          :text="note.content"
           :streaming="generating"
         />
         <p v-else-if="!generating" class="text-sm text-dimmed">
@@ -310,6 +312,23 @@ onScopeDispose(() => clearTimeout(copyTimer));
     </div>
 
     <NotePdfModal v-model:open="pdfOpen" :note="note" />
+    <UModal
+      v-model:open="discardOpen"
+      title="Discard unsaved edits?"
+      :ui="{footer:'justify-end'}"
+      ><template #footer
+        ><UButton
+          color="neutral"
+          variant="outline"
+          label="Keep editing"
+          @click="discardOpen=false"
+        /><UButton
+          color="error"
+          label="Discard"
+          @click="discardOpen=false;discard()"
+        /></template
+      ></UModal
+    >
     <DeleteConfirmModal
       v-model:open="deleteOpen"
       title="Delete notes?"

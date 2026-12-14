@@ -33,22 +33,21 @@ const details = [
 <template>
   <div class="space-y-8">
     <div class="py-6">
-      <div class="flex items-center gap-3">
-        <AppLogo />
-        <div>
-          <h2 class="text-3xl font-semibold tracking-tight text-highlighted">
-            Pippo
-          </h2>
-          <p class="text-xs text-muted">Version {{ version }}</p>
-        </div>
-      </div>
-      <p class="mt-3 flex items-center gap-2 text-sm text-highlighted">
-        <UIcon name="i-lucide-heart" class="size-4 text-primary" />
-        Made with love by F.
+      <AppLogo size="lg" />
+      <p class="mt-3 text-xs text-muted">Pippo · Version {{ version }}</p>
+      <p class="mt-3 text-sm text-muted">
+        A local workspace for reading, writing and chat.
       </p>
+      <a
+        class="mt-2 inline-block text-sm text-primary underline"
+        href="https://github.com/FadTheChad/Pippo"
+        >Project repository</a
+      >
     </div>
-    <section>
-      <h3 class="mb-3 text-sm font-medium text-highlighted">Device</h3>
+    <details>
+      <summary class="mb-3 text-sm font-medium text-highlighted">
+        Device diagnostics
+      </summary>
       <dl class="divide-y divide-default border-y border-default">
         <div
           v-for="detail in details"
@@ -59,6 +58,6 @@ const details = [
           <dd class="text-highlighted">{{ detail.value }}</dd>
         </div>
       </dl>
-    </section>
+    </details>
   </div>
 </template>

@@ -22,6 +22,9 @@ pub struct ChatPrompt<'a> {
     pub model: &'a str,
     pub history: Vec<Message>,
     pub prompt: String,
+    pub scope: library::LibraryScope,
+    pub tool_budget: usize,
+    pub attached: Option<serde_json::Value>,
 }
 
 /// Fold events into the partial reply before forwarding them to the frontend.
@@ -37,12 +40,35 @@ pub async fn stream_response(
         model,
         history,
         prompt,
+        scope,
+        tool_budget,
+        attached,
     } = input;
-    let has_books = repo::has_books(db).await?;
+    if let Some(source) = attached {
+        let id = repo::new_id();
+        for event in [
+            StreamEvent::ToolCall {
+                id: id.clone(),
+                name: "selected_source".into(),
+                arguments: "{}".into(),
+            },
+            StreamEvent::ToolResult {
+                id,
+                result: source.to_string(),
+                is_error: false,
+            },
+        ] {
+            record.push(&event);
+            channel.send(event).map_err(|_| AppError::ChannelClosed)?;
+        }
+    }
+    let has_books = scope != library::LibraryScope::Off
+        && provider::supports_tools(connection.kind, model)
+        && repo::has_books(db).await?;
     let mut builder = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(preamble(now_ms(), has_books));
     if has_books {
-        builder = library::add_tools(builder, db.clone());
+        builder = library::add_tools(builder, db.clone(), scope, tool_budget);
     }
     let agent = builder.build();
 

@@ -3,9 +3,12 @@
 Pippo is a local-first desktop AI chat app with a PDF library and notes. Chats, books and notes are stored on your machine. Provider calls are made from the Rust backend, not the webview.
 
 - **Chat** with streaming responses, reasoning, tool calls and LaTeX math. A new chat opens as soon as the app starts. Type `/` for commands such as `/connect`, `/model`, `/rename` and `/export`.
-- **Library** of PDFs, split into chapters locally. Generate notes per section, and let chats read the books you have added.
+- **Library** of PDFs, split into chapters locally. Ask about a section or a saved note, open cited passages in the reader, and continue interrupted notes from their last completed part. The reader remembers page, offset and zoom.
+- **Source access** is off by default. Each chat can use selected books or the whole library. Reading and importing PDFs are local; asking about a source and generating notes send the relevant text to your chosen model.
 - **Providers**: OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, Ollama and OpenAI-compatible servers. API keys stay in the OS keychain.
 - **Themes** in light and dark: Paper, Ocean, Forest, Retro and Carbon.
+
+`Ctrl/Cmd+K` searches chats, books, notes and actions. On the chapter tree, Enter opens a section and Space selects it for notes. On the tab strip, Alt+Left/Right reorders a focused tab. The interface respects the system reduced-motion setting.
 
 ## Stack
 
@@ -14,6 +17,8 @@ Pippo is a local-first desktop AI chat app with a PDF library and notes. Chats, 
 - Tooling: Bun, Biome, Vitest
 
 ## Development
+
+The desktop UI targets WebKit/Safari 16.4+ and Chromium/WebView2 111+ (Tailwind 4). PDF export uses bundled book typefaces and Noto CJK, plus installed offline script fallbacks. When a character cannot be typeset the preview reports it before saving. Regenerated replies can be switched back using **Reply versions** on the latest answer.
 
 Install dependencies:
 

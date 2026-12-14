@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useSettings } from "../composables/useSettings";
+import ModelPicker from "./ModelPicker.vue";
 
 const { restoreTabs } = useSettings();
 </script>
@@ -9,9 +10,11 @@ const { restoreTabs } = useSettings();
     <USwitch
       v-model="restoreTabs"
       label="Reopen tabs on launch"
-      description="Pick up with the chats you had open."
       class="flex-row-reverse justify-between gap-4 py-4"
       :ui="{ wrapper: 'ms-0' }"
     />
+    <div class="flex items-center justify-between gap-4 py-4">
+      <span class="text-sm">Default model</span><ModelPicker />
+    </div>
   </div>
 </template>

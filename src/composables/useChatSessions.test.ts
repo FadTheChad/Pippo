@@ -15,6 +15,7 @@ vi.mock("../bindings", () => ({
     getMessages: vi.fn(),
     sendMessage: vi.fn(),
     cancelMessage: vi.fn(),
+    replyVersions: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
   },
 }));
 
@@ -26,15 +27,7 @@ const conversations = vi.hoisted(() => ({
   setModel: vi.fn(),
 }));
 
-vi.mock("./useConversations", () => ({
-  useConversations: () => ({
-    ...conversations,
-    conversations: ref([
-      { id: "c1", model: null },
-      { id: "c2", model: null },
-    ]),
-  }),
-}));
+vi.mock("./conversationState", () => conversations);
 
 vi.mock("./useProviders", () => ({
   useProviders: () => ({ providers: ref([{ id: "p1" }]) }),
@@ -150,5 +143,43 @@ describe("useChatSessions", () => {
     expect(s.isStreaming("c2")).toBe(false);
     await until(() => cancelMessage.mock.calls.length === 1);
     expect(s.session("c2")).not.toBe(live);
+  });
+  it("keeps the original exchange after a failed regeneration", async () => {
+    const user = {
+      id: "u",
+      role: "user" as const,
+      conversationId: "c1",
+      createdAt: 1,
+      parts: [{ type: "text" as const, text: "question" }],
+    };
+    const assistant = {
+      ...user,
+      id: "a",
+      role: "assistant" as const,
+      parts: [{ type: "text" as const, text: "original" }],
+    };
+    getMessages.mockResolvedValue({ status: "ok", data: [user, assistant] });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.regenerate();
+    await until(() => !!channel);
+    expect(sendMessage.mock.calls[0][0]).toMatchObject({
+      replace: true,
+      userMessageId: "u",
+    });
+    channel?.onmessage({ event: "textDelta", text: "unfinished" });
+    channel?.onmessage({
+      event: "error",
+      kind: "provider",
+      message: "offline",
+    });
+    finishSend?.({
+      status: "error",
+      error: { kind: "provider", message: "offline" },
+    });
+    await pending;
+    expect(session.messages.value.at(-1)?.parts).toEqual(assistant.parts);
+    expect(session.locked.value).toBe(false);
   });
 });

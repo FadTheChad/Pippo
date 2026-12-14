@@ -108,6 +108,21 @@ pub struct Message {
     pub sequence: Option<i64>,
 }
 
+/// Inactive versions of the latest exchange. A swap changes both prompt and answer.
+#[derive(Debug, Clone, PartialEq, toasty::Model)]
+pub struct ReplyVariant {
+    #[key]
+    pub id: String,
+    #[index]
+    pub conversation_id: String,
+    #[index]
+    pub user_id: String,
+    pub user_text: String,
+    #[column(type=text)]
+    pub parts: toasty::Json<Vec<MessagePart>>,
+    pub created_at: i64,
+}
+
 /// An imported PDF book; the file itself is kept at `<app_data>/books/<id>.pdf`.
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
 pub struct Book {
@@ -123,6 +138,9 @@ pub struct Book {
     /// Bumped when the book is opened, for "recent".
     pub updated_at: i64,
 }
+
+/// Byte offsets and 1-based PDF page numbers.
+pub type PageStarts = Vec<(usize, usize)>;
 
 /// A chapter (depth 0) or subsection (depth 1) of a [`Book`].
 #[derive(Debug, Clone, PartialEq, toasty::Model)]
@@ -143,6 +161,8 @@ pub struct BookSection {
     /// Only the section's own text; a parent's own text is the pages before its first child.
     pub text: String,
     pub char_count: i64,
+    #[column(type=text)]
+    pub page_starts: Option<toasty::Json<PageStarts>>,
 }
 
 /// AI-written study notes for a [`Book`].

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { NoteDto } from "../../../bindings";
+import type { NoteSummary as NoteDto } from "../../../bindings";
 
 const props = defineProps<{
   notes: NoteDto[];
@@ -8,7 +8,7 @@ const props = defineProps<{
 const emit = defineEmits<{ open: [noteId: string] }>();
 
 function stamp(note: NoteDto) {
-  return note.updatedAt ?? note.createdAt ?? 0;
+  return note.updatedAt;
 }
 
 function date(note: NoteDto) {
@@ -52,9 +52,7 @@ function status(note: NoteDto) {
           <span class="block truncate text-xs font-medium">
             {{ note.title || "Untitled notes" }}
           </span>
-          <span
-            class="mt-0.5 flex items-center gap-1.5 text-[11px] text-dimmed"
-          >
+          <span class="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
             <UIcon
               v-if="note.status === 'generating'"
               name="i-lucide-loader-circle"

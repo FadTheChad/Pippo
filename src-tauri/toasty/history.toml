@@ -14,3 +14,13 @@ snapshot_name = "0001_snapshot.toml"
 id = 3620753666042891626
 name = "0002_durable_runs.sql"
 snapshot_name = "0002_snapshot.toml"
+
+[[migrations]]
+id = 2862839124636462117
+name = "0003_reply_versions.sql"
+snapshot_name = "0003_snapshot.toml"
+
+[[migrations]]
+id = 3759749910204018658
+name = "0004_source_pages.sql"
+snapshot_name = "0004_snapshot.toml"

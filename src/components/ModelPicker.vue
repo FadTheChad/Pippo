@@ -9,7 +9,11 @@ import { useSettings } from "../composables/useSettings";
 import { buildPickerGroups, modelLabel } from "../lib/models";
 
 // Without a chat, the picker shows and sets the default for new chats.
-const props = defineProps<{ conversationId?: string }>();
+const props = defineProps<{
+  conversationId?: string;
+  hideConnect?: boolean;
+  disabled?: boolean;
+}>();
 
 const { providers, loaded } = useProviders();
 const { lists, listModels } = useModels();
@@ -72,7 +76,7 @@ const groups = computed(() =>
 
 <template>
   <UButton
-    v-if="loaded && !providers.length"
+    v-if="loaded && !providers.length && !hideConnect"
     color="warning"
     variant="soft"
     size="xs"
@@ -81,7 +85,7 @@ const groups = computed(() =>
     @click="connect(conversationId)"
   />
   <UPopover
-    v-else-if="loaded"
+    v-else-if="loaded && providers.length"
     v-model:open="open"
     :content="{ side: 'top', align: 'start', sideOffset: 6 }"
     :ui="{ content: 'w-80 max-w-[calc(100vw-2rem)]' }"
@@ -93,6 +97,7 @@ const groups = computed(() =>
       trailing-icon="i-lucide-chevrons-up-down"
       :aria-label="`${conversationId ? 'Model' : 'Default model'}: ${label}${provider ? ` (${provider.name})` : ''}. Change model`"
       :loading="picking"
+      :disabled="disabled"
       class="max-w-64 min-w-0"
       :ui="{ trailingIcon: 'size-3.5 text-dimmed' }"
     >

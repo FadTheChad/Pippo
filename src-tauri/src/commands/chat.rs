@@ -30,6 +30,16 @@ pub struct SendMessage {
     pub assistant_message_id: String,
     pub model: ModelRef,
     pub replace: bool,
+    pub library: crate::ai::library::LibraryScope,
+    /// A note or chapter explicitly attached from its reader.
+    pub source: Option<StudySource>,
+}
+
+#[derive(Debug, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum StudySource {
+    Section { id: String },
+    Note { id: String },
 }
 
 /// Persists the user message, streams the reply and persists it too.
@@ -82,6 +92,8 @@ async fn run(
         assistant_message_id,
         model,
         replace,
+        library,
+        source,
         ..
     } = request;
     let conversation_id = conversation_id.as_str();
@@ -93,7 +105,57 @@ async fn run(
     let conv = repo::get_conversation(db, conversation_id).await?;
     repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
+    let mut prompt = text.clone();
+    let mut attached = None;
+    let window = crate::ai::provider::input_budget(connection.kind, &model.model);
+    if let Some(source) = source {
+        let (owner, title, content) = match source {
+            StudySource::Note { id } => {
+                let n = repo::get_note(db, &id).await?;
+                attached =
+                    Some(serde_json::json!({"bookId":n.book_id,"noteId":n.id,"title":n.title}));
+                (n.book_id, n.title, n.content)
+            }
+            StudySource::Section { id } => {
+                let s = repo::get_section(db, &id).await?;
+                attached = Some(
+                    serde_json::json!({"bookId":s.book_id,"sectionId":s.id,"title":s.title,"startPage":s.start_page,"endPage":s.end_page}),
+                );
+                let content = crate::ai::notes::select_units(
+                    &repo::list_sections(db, &s.book_id).await?,
+                    std::slice::from_ref(&id),
+                )?
+                .remove(0)
+                .text;
+                (
+                    s.book_id,
+                    format!("{} (pp. {}–{})", s.title, s.start_page, s.end_page),
+                    content,
+                )
+            }
+        };
+        if !library.allows(&owner) {
+            return Err(AppError::Invalid(
+                "Selected source is outside the chat scope.".into(),
+            ));
+        }
+        let book = repo::get_book(db, &owner).await?;
+        let excerpt: String = content
+            .chars()
+            .take(window.saturating_sub(text.len() + 512) / 8)
+            .collect();
+        prompt = format!(
+            "Selected source: {} · {title}\n<source>\n{excerpt}\n</source>\n\n{text}",
+            book.title
+        );
+    }
     let mut messages = repo::list_messages(db, conversation_id).await?;
+    // Historical tool payloads can contain passages from a previous, wider scope.
+    if library != crate::ai::library::LibraryScope::All {
+        for m in &mut messages {
+            m.parts.0.retain(|p| !matches!(p, MessagePart::Tool { .. }));
+        }
+    }
     // An initial send rejected before persistence can still be retried.
     let replacing = replace && messages.iter().any(|m| m.id == user_message_id);
     if replacing {
@@ -105,8 +167,15 @@ async fn run(
         messages.truncate(index);
     }
     let is_first = messages.is_empty();
-    let mut budget = crate::ai::provider::input_budget(connection.kind, &model.model)
-        .checked_sub(text.len())
+    let tool_budget = if library != crate::ai::library::LibraryScope::Off
+        && crate::ai::provider::supports_tools(connection.kind, &model.model)
+    {
+        window / 3
+    } else {
+        0
+    };
+    let mut budget = (window - tool_budget)
+        .checked_sub(prompt.len())
         .ok_or_else(|| {
             AppError::Invalid(
                 "Message too long for this model. Shorten it or choose another model.".into(),
@@ -148,7 +217,10 @@ async fn run(
             connection: &connection,
             model: &model.model,
             history,
-            prompt: text.clone(),
+            prompt,
+            scope: library,
+            tool_budget,
+            attached,
         },
         &cancel,
         channel,
@@ -250,6 +322,9 @@ fn assistant_history(parts: Vec<MessagePart>) -> Vec<RigMessage> {
                 result: Some(text),
                 is_error,
             } => {
+                if name == "selected_source" {
+                    continue;
+                }
                 let Ok(name) = ToolName::new(name) else {
                     continue;
                 };

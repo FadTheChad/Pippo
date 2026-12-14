@@ -2,8 +2,8 @@ import { computed, type MaybeRefOrGetter, toValue } from "vue";
 import { commands, type ModelRef } from "../bindings";
 import { isUsable, resolveModel } from "../lib/models";
 import { notifyError } from "../lib/notify";
+import { conversations, setModel } from "./conversationState";
 import { defaultModel, picking } from "./modelState";
-import { useConversations } from "./useConversations";
 import { useProviders } from "./useProviders";
 
 async function loadDefault() {
@@ -18,7 +18,7 @@ async function loadDefault() {
 /** Mirrors what the backend stores whenever a model is used or picked. */
 function remember(conversationId: string | null, model: ModelRef) {
   defaultModel.value = model;
-  if (conversationId) useConversations().setModel(conversationId, model);
+  if (conversationId) setModel(conversationId, model);
 }
 
 /** Sets the chat's model, or the default for new chats without an id. */
@@ -47,7 +47,6 @@ async function pick(conversationId: string | null, model: ModelRef) {
 export function useChatModel(
   conversationId: MaybeRefOrGetter<string | null | undefined>,
 ) {
-  const { conversations } = useConversations();
   const { providers } = useProviders();
   const id = () => toValue(conversationId) ?? null;
 

@@ -2,21 +2,26 @@ import { computed, ref, watch } from "vue";
 import {
   type ConversationDto_Serialize as ConversationDto,
   commands,
-  type ModelRef,
 } from "../bindings";
-import { notify, notifyError } from "../lib/notify";
+import { exported } from "../lib/export";
+import { notifyError } from "../lib/notify";
 import { router } from "../router";
 import { errorText } from "../transport";
+import {
+  conversations,
+  patch,
+  searchResults,
+  sortList,
+} from "./conversationState";
 import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
 import { useShell } from "./useShell";
+import { forgetContext } from "./useStudyState";
 import { useTabs } from "./useTabs";
 
 export type { ConversationDto };
 
-const conversations = ref<ConversationDto[]>([]);
 const search = ref("");
-const searchResults = ref<ConversationDto[] | null>(null);
 const searching = ref(false);
 const searchError = ref("");
 const searchAttempt = ref(0);
@@ -32,14 +37,6 @@ const activeId = computed(() => {
 const activeConversation = computed(
   () => conversations.value.find((c) => c.id === activeId.value) ?? null,
 );
-
-function sortList() {
-  conversations.value = [...conversations.value].sort(
-    (a, b) =>
-      Number(b.pinned) - Number(a.pinned) ||
-      (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
-  );
-}
 
 const visibleConversations = computed(() =>
   search.value.trim() ? (searchResults.value ?? []) : conversations.value,
@@ -77,12 +74,6 @@ watch([search, searchAttempt], ([q], _, onCleanup) => {
   });
 });
 
-function patch(id: string, p: Partial<ConversationDto>) {
-  const apply = (c: ConversationDto) => (c.id === id ? { ...c, ...p } : c);
-  conversations.value = conversations.value.map(apply);
-  if (searchResults.value) searchResults.value = searchResults.value.map(apply);
-}
-
 /**
  * Opens a draft chat; no row exists until its first message.
  * `newTab: false` replaces the current chat tab (see `openDraft` in tabs).
@@ -106,15 +97,17 @@ async function createConversation() {
 
 async function load() {
   loadError.value = false;
-  const r = await commands.listConversations();
-  if (r.status === "error") {
+  try {
+    const r = await commands.listConversations();
+    if (r.status === "error") throw r.error;
+    conversations.value = r.data;
+    loaded.value = true;
+    return true;
+  } catch (error) {
     loadError.value = true;
-    notifyError("Could not load chats", r.error);
+    notifyError("Could not load chats", error);
     return false;
   }
-  conversations.value = r.data;
-  loaded.value = true;
-  return true;
 }
 
 async function select(id: string, opts: OpenOptions = {}) {
@@ -156,6 +149,7 @@ async function remove(id: string) {
   if (searchResults.value)
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
   useDrafts().set(id, "");
+  forgetContext(id);
 }
 
 async function exportMarkdown(id: string) {
@@ -165,21 +159,8 @@ async function exportMarkdown(id: string) {
     return;
   }
   if (r.data) {
-    notify({ title: "Chat exported", description: r.data, color: "success" });
+    exported("Chat exported", r.data);
   }
-}
-
-function applyTitle(id: string, title: string) {
-  patch(id, { title });
-}
-
-function touch(id: string) {
-  patch(id, { updatedAt: Date.now() });
-  sortList();
-}
-
-function setModel(id: string, model: ModelRef) {
-  patch(id, { model });
 }
 
 export function useConversations() {
@@ -202,8 +183,5 @@ export function useConversations() {
     togglePin,
     remove,
     exportMarkdown,
-    applyTitle,
-    touch,
-    setModel,
   };
 }

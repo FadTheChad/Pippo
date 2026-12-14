@@ -4,6 +4,7 @@ use rig::agent::AgentBuilder;
 use rig::tool::{Tool, ToolContext};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use specta::Type;
 use toasty::Db;
 
 use crate::db::repo;
@@ -14,20 +15,87 @@ const SEARCH_LIMIT: usize = 10;
 const SNIPPET_BEFORE_CHARS: usize = 80;
 const SNIPPET_AFTER_CHARS: usize = 160;
 
-pub fn add_tools(builder: AgentBuilder, db: Db) -> AgentBuilder {
+/// Shared by all tools in a run; later calls cannot silently exceed the space
+/// reserved for sources in the next provider turn.
+#[derive(Clone)]
+struct ToolBudget(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+impl ToolBudget {
+    fn new(bytes: usize) -> Self {
+        Self(std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
+            bytes,
+        )))
+    }
+    fn deliver(&self, value: Value) -> AppResult<Value> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let cost = value.to_string().len() + 32;
+        self.0
+            .fetch_update(Relaxed, Relaxed, |left| left.checked_sub(cost))
+            .map_err(|_| {
+                AppError::Invalid(
+                    "Source budget reached. Answer from the available passages.".into(),
+                )
+            })?;
+        Ok(value)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Type, PartialEq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum LibraryScope {
+    Off,
+    All,
+    Selected { books: Vec<String> },
+}
+impl LibraryScope {
+    pub fn allows(&self, id: &str) -> bool {
+        match self {
+            Self::Off => false,
+            Self::All => true,
+            Self::Selected { books } => books.iter().any(|b| b == id),
+        }
+    }
+    fn check(&self, id: &str) -> AppResult<()> {
+        if self.allows(id) {
+            Ok(())
+        } else {
+            Err(AppError::Invalid(
+                "Book is outside this chat’s library selection.".into(),
+            ))
+        }
+    }
+}
+
+pub fn add_tools(builder: AgentBuilder, db: Db, scope: LibraryScope, limit: usize) -> AgentBuilder {
+    let budget = ToolBudget::new(limit);
     builder
-        .tool(ListBooks { db: db.clone() })
-        .tool(BookOutline { db: db.clone() })
-        .tool(ReadSection { db: db.clone() })
-        .tool(SearchBooks { db })
+        .tool(ListBooks {
+            budget: budget.clone(),
+            db: db.clone(),
+            scope: scope.clone(),
+        })
+        .tool(BookOutline {
+            budget: budget.clone(),
+            db: db.clone(),
+            scope: scope.clone(),
+        })
+        .tool(ReadSection {
+            budget: budget.clone(),
+            db: db.clone(),
+            scope: scope.clone(),
+            limit: (limit.saturating_sub(256) / 4).clamp(1, READ_MAX_CHARS),
+        })
+        .tool(SearchBooks { db, scope, budget })
 }
 
 #[derive(Deserialize)]
-struct NoArgs {}
+struct ListArgs {
+    offset: Option<usize>,
+}
 
 #[derive(Deserialize)]
 struct BookArgs {
     book_id: String,
+    offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -43,12 +111,14 @@ struct SearchArgs {
 }
 
 struct ListBooks {
+    budget: ToolBudget,
     db: Db,
+    scope: LibraryScope,
 }
 
 impl Tool for ListBooks {
     const NAME: &'static str = "list_books";
-    type Args = NoArgs;
+    type Args = ListArgs;
     type Output = Value;
     type Error = AppError;
 
@@ -58,25 +128,31 @@ impl Tool for ListBooks {
     }
 
     fn parameters(&self) -> Value {
-        json!({"type": "object", "properties": {}, "additionalProperties": false})
+        json!({"type": "object", "properties": {"offset":{"type":"integer","minimum":0}}, "additionalProperties": false})
     }
 
-    async fn call(&self, _: &mut ToolContext, _: Self::Args) -> AppResult<Self::Output> {
+    async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
         let books = repo::list_books(&self.db).await?;
-        Ok(json!(books
+        let visible = books
             .into_iter()
-            .map(|book| json!({
+            .filter(|b| self.scope.allows(&b.id))
+            .collect::<Vec<_>>();
+        let offset = args.offset.unwrap_or(0);
+        let count = visible.len();
+        self.budget.deliver(json!({"nextOffset":(count.saturating_sub(offset)>8).then(||offset+8),"books":visible.into_iter().skip(offset).take(8).map(|book| json!({
                 "id": book.id,
                 "title": book.title,
                 "author": book.author,
                 "pageCount": book.page_count,
             }))
-            .collect::<Vec<_>>()))
+            .collect::<Vec<_>>()}))
     }
 }
 
 struct BookOutline {
+    budget: ToolBudget,
     db: Db,
+    scope: LibraryScope,
 }
 
 impl Tool for BookOutline {
@@ -92,19 +168,22 @@ impl Tool for BookOutline {
     fn parameters(&self) -> Value {
         json!({
             "type": "object",
-            "properties": {"book_id": {"type": "string", "description": "Book id from list_books"}},
+            "properties": {"book_id": {"type": "string", "description": "Book id from list_books"},"offset":{"type":"integer","minimum":0}},
             "required": ["book_id"],
             "additionalProperties": false
         })
     }
 
     async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
+        self.scope.check(&args.book_id)?;
         let book = repo::get_book(&self.db, &args.book_id).await?;
         let sections = repo::section_outline(&self.db, &args.book_id).await?;
-        Ok(json!({
+        let offset = args.offset.unwrap_or(0);
+        self.budget.deliver(json!({
             "bookId": book.id,
             "title": book.title,
-            "sections": sections.into_iter().map(|section| json!({
+            "nextOffset":(sections.len().saturating_sub(offset)>8).then(||offset+8),
+            "sections": sections.into_iter().skip(offset).take(8).map(|section| json!({
                 "id": section.0,
                 "parentId": section.1,
                 "depth": section.3,
@@ -117,7 +196,10 @@ impl Tool for BookOutline {
 }
 
 struct ReadSection {
+    budget: ToolBudget,
     db: Db,
+    scope: LibraryScope,
+    limit: usize,
 }
 
 impl Tool for ReadSection {
@@ -127,8 +209,10 @@ impl Tool for ReadSection {
     type Error = AppError;
 
     fn description(&self) -> String {
-        "Read up to 20,000 characters of one section. Pass next_offset as offset to continue."
-            .into()
+        format!(
+            "Read up to {} characters of one section. Pass nextOffset as offset to continue.",
+            self.limit
+        )
     }
 
     fn parameters(&self) -> Value {
@@ -145,24 +229,38 @@ impl Tool for ReadSection {
 
     async fn call(&self, _: &mut ToolContext, args: Self::Args) -> AppResult<Self::Output> {
         let section = repo::get_section(&self.db, &args.section_id).await?;
+        self.scope.check(&section.book_id)?;
         let offset = args.offset.unwrap_or(0);
-        let text = if section.depth == 0 {
-            super::notes::select_units(
-                &repo::list_sections(&self.db, &section.book_id).await?,
-                std::slice::from_ref(&section.id),
-            )?
-            .remove(0)
-            .text
-        } else {
-            section.text
-        };
-        let chunk = read_chunk(&text, offset, READ_MAX_CHARS)?;
-        Ok(json!({
+        let mut spans = section.page_starts.map(|v| v.0).unwrap_or_default();
+        let mut text = section.text;
+        if section.depth == 0 {
+            for child in repo::child_sections(&self.db, &section.book_id, &section.id).await? {
+                if child.text.is_empty() {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                if let Some(map) = child.page_starts {
+                    spans.extend(map.0.iter().map(|(at, page)| (at + text.len(), *page)));
+                }
+                text.push_str(&child.text);
+            }
+        }
+        let chunk = read_chunk(&text, offset, self.limit)?;
+        let at = char_boundary(&text, offset).unwrap_or(0);
+        let (first, last) = page_range(
+            &spans,
+            at,
+            at + chunk.text.len(),
+            (section.start_page, section.end_page),
+        );
+        self.budget.deliver(json!({
             "sectionId": section.id,
             "bookId": section.book_id,
             "title": section.title,
-            "startPage": section.start_page,
-            "endPage": section.end_page,
+            "startPage": first,
+            "endPage": last,
             "offset": offset,
             "text": chunk.text,
             "nextOffset": chunk.next_offset,
@@ -171,7 +269,9 @@ impl Tool for ReadSection {
 }
 
 struct SearchBooks {
+    budget: ToolBudget,
     db: Db,
+    scope: LibraryScope,
 }
 
 impl Tool for SearchBooks {
@@ -201,18 +301,54 @@ impl Tool for SearchBooks {
         if query.is_empty() {
             return Err(AppError::Invalid("search query cannot be empty".into()));
         }
-        let sections =
-            repo::search_sections(&self.db, query, args.book_id.as_deref(), SEARCH_LIMIT).await?;
-        Ok(json!(sections
+        let sections = if let Some(id) = args.book_id {
+            self.scope.check(&id)?;
+            repo::search_sections(&self.db, query, Some(&id), SEARCH_LIMIT).await?
+        } else {
+            match &self.scope {
+                LibraryScope::Off => vec![],
+                LibraryScope::All => {
+                    repo::search_sections(&self.db, query, None, SEARCH_LIMIT).await?
+                }
+                LibraryScope::Selected { books } => {
+                    let mut sections = Vec::new();
+                    for id in books {
+                        if sections.len() >= SEARCH_LIMIT {
+                            break;
+                        }
+                        sections.extend(
+                            repo::search_sections(
+                                &self.db,
+                                query,
+                                Some(id),
+                                SEARCH_LIMIT - sections.len(),
+                            )
+                            .await?,
+                        );
+                    }
+                    sections
+                }
+            }
+        };
+        self.budget.deliver(json!(sections
             .into_iter()
             .filter_map(|section| {
-                search_snippet(&section.text, query).map(|snippet| {
+                snippet_span(&section.text, query).map(|(snippet, at, end)| {
+                    let (first, last) = page_range(
+                        section
+                            .page_starts
+                            .as_ref()
+                            .map_or(&[][..], |v| v.0.as_slice()),
+                        at,
+                        end,
+                        (section.start_page, section.end_page),
+                    );
                     json!({
                         "sectionId": section.id,
                         "bookId": section.book_id,
                         "title": section.title,
-                        "startPage": section.start_page,
-                        "endPage": section.end_page,
+                        "startPage": first,
+                        "endPage": last,
                         "snippet": snippet,
                     })
                 })
@@ -253,7 +389,28 @@ fn char_boundary(text: &str, offset: usize) -> Option<usize> {
         .nth(offset)
 }
 
+fn page_range(
+    spans: &[(usize, usize)],
+    start: usize,
+    end: usize,
+    fallback: (i64, i64),
+) -> (i64, i64) {
+    let page = |at| {
+        spans
+            .partition_point(|(offset, _)| *offset <= at)
+            .checked_sub(1)
+            .map(|i| spans[i].1 as i64)
+    };
+    page(start)
+        .zip(page(end.saturating_sub(1).max(start)))
+        .unwrap_or(fallback)
+}
+
+#[cfg(test)]
 fn search_snippet(text: &str, query: &str) -> Option<String> {
+    snippet_span(text, query).map(|v| v.0)
+}
+fn snippet_span(text: &str, query: &str) -> Option<(String, usize, usize)> {
     let folded = text.to_lowercase();
     let query_folded = query.to_lowercase();
     let match_byte = folded.find(&query_folded)?;
@@ -281,12 +438,31 @@ fn search_snippet(text: &str, query: &str) -> Option<String> {
     if end < total_chars {
         snippet.push('…');
     }
-    Some(snippet)
+    Some((
+        snippet,
+        char_boundary(text, match_char)?,
+        char_boundary(text, (match_char + query.chars().count()).min(total_chars))?,
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn selected_scope_filters_books_and_unicode_snippets_retain_match() {
+        assert_eq!(
+            page_range(&[(0, 1), (12, 3), (24, 4)], 12, 24, (1, 4)),
+            (3, 3)
+        );
+        let scope = LibraryScope::Selected {
+            books: vec!["allowed".into()],
+        };
+        assert!(scope.check("allowed").is_ok());
+        assert!(scope.check("other").is_err());
+        assert!(search_snippet(&format!("{}x", "İ".repeat(82)), "x")
+            .unwrap()
+            .ends_with('x'));
+    }
 
     #[test]
     fn section_reads_use_character_offsets_and_boundaries() {

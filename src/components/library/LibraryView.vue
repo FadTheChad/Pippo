@@ -2,7 +2,7 @@
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted } from "vue";
 import { type BookDto, useLibrary } from "../../composables/useLibrary";
 import { useWindowState } from "../../composables/useWindowState";
 import { notify, notifyError } from "../../lib/notify";
@@ -10,6 +10,7 @@ import { notify, notifyError } from "../../lib/notify";
 const {
   books,
   importing,
+  rowKey,
   loaded,
   loadError,
   load,
@@ -22,6 +23,10 @@ const {
 const { isTauri } = useWindowState();
 const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const rows = computed(() => [
+  ...importing.value.map((p) => ({ key: p.id, pending: p, book: null })),
+  ...books.value.map((book) => ({ key: rowKey(book.id), pending: null, book })),
+]);
 
 function relativeDate(timestamp: number) {
   const delta = (timestamp - now.value.getTime()) / 1000;
@@ -49,7 +54,7 @@ function metadata(book: BookDto) {
       : `${book.pageCount} ${book.pageCount === 1 ? "page" : "pages"}`,
     book.sectionCount === null
       ? null
-      : `${book.sectionCount} ${book.sectionCount === 1 ? "chapter" : "chapters"}`,
+      : `${book.sectionCount} ${book.sectionCount === 1 ? "section" : "sections"}`,
     book.noteCount === null
       ? null
       : `${book.noteCount} ${book.noteCount === 1 ? "note" : "notes"}`,
@@ -162,48 +167,92 @@ onBeforeUnmount(() => {
             @click="pickAndImport"
           />
         </p>
-        <ul v-else class="divide-y divide-default">
-          <li
-            v-for="item in importing"
-            :key="item.id"
-            class="flex items-center gap-3 py-3 text-sm text-muted"
-            role="status"
-          >
-            <UIcon
-              name="i-lucide-loader-circle"
-              class="size-4 shrink-0 animate-spin"
-            />
-            <span class="min-w-0 flex-1 truncate">{{ item.fileName }}</span>
-            <span class="shrink-0 text-xs">Importing</span>
-          </li>
-          <li v-for="book in books" :key="book.id" class="group relative">
-            <button
-              type="button"
-              class="flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-3 pr-10 text-left transition-colors hover:bg-elevated/60"
-              @click="openBookView(book, $event)"
-              @auxclick.prevent="$event.button === 1 && openBookView(book, $event)"
-              @mousedown.middle.prevent
+        <TransitionGroup
+          v-else
+          name="shelf"
+          tag="ul"
+          class="relative divide-y divide-default"
+        >
+          <li v-for="row in rows" :key="row.key" class="group relative">
+            <div
+              v-if="row.pending"
+              class="flex items-center gap-3 py-3 text-sm text-muted"
+              role="status"
             >
-              <span class="truncate text-sm font-medium text-highlighted">{{
-                book.title
-              }}</span>
-              <span class="truncate text-xs text-muted">{{
-                metadata(book)
-              }}</span>
-            </button>
-            <UDropdownMenu :items="menu(book)" :content="{ align: 'end' }">
-              <UButton
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                icon="i-lucide-ellipsis"
-                aria-label="Book actions"
-                class="absolute top-1/2 right-1 -translate-y-1/2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
+              <UIcon
+                v-if="row.pending.status==='Importing'"
+                name="i-lucide-loader-circle"
+                class="size-4 shrink-0 motion-safe:animate-spin"
               />
-            </UDropdownMenu>
+              <span class="min-w-0 flex-1 truncate">{{
+                row.pending.fileName
+              }}</span>
+              <span class="shrink-0 text-xs">{{ row.pending.status }}</span>
+            </div>
+            <template v-else-if="row.book">
+              <button
+                type="button"
+                class="flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-3 pr-10 text-left transition-colors hover:bg-elevated/60"
+                :class="{'shelf-arrival':typeof row.key==='number'}"
+                @click="openBookView(row.book, $event)"
+                @auxclick.prevent="$event.button === 1 && openBookView(row.book, $event)"
+                @mousedown.middle.prevent
+              >
+                <span class="truncate text-sm font-medium text-highlighted">{{
+                  row.book.title
+                }}</span>
+                <span class="truncate text-xs text-muted">{{
+                  metadata(row.book)
+                }}</span>
+              </button>
+              <UDropdownMenu
+                :items="menu(row.book)"
+                :content="{ align: 'end' }"
+              >
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-ellipsis"
+                  aria-label="Book actions"
+                  class="absolute top-1/2 right-1 -translate-y-1/2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
+                />
+              </UDropdownMenu>
+            </template>
           </li>
-        </ul>
+        </TransitionGroup>
       </div>
     </template>
   </UDashboardPanel>
 </template>
+
+<style scoped>
+.shelf-move,
+.shelf-enter-active,
+.shelf-leave-active {
+  transition:
+    opacity var(--motion-normal),
+    transform var(--motion-layout) var(--ease-soft);
+}
+.shelf-enter-from,
+.shelf-leave-to {
+  opacity: 0;
+  transform: translateY(3px);
+}
+.shelf-leave-active {
+  position: absolute;
+  width: 100%;
+  pointer-events: none;
+}
+.shelf-arrival {
+  animation: received var(--motion-dock) var(--ease-soft);
+}
+@keyframes received {
+  from {
+    background: color-mix(in srgb, var(--ui-primary) 12%, transparent);
+  }
+  to {
+    background: transparent;
+  }
+}
+</style>

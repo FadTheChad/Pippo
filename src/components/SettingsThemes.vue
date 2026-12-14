@@ -7,7 +7,7 @@ const { theme } = useAppearance();
 <template>
   <div class="space-y-8">
     <div class="flex flex-wrap items-center justify-between gap-4">
-      <h2 class="text-sm font-medium text-highlighted">Appearance</h2>
+      <h2 class="text-sm font-medium text-highlighted">Color mode</h2>
       <UColorModeSelect aria-label="Appearance" class="w-36" />
     </div>
     <URadioGroup
@@ -32,7 +32,7 @@ const { theme } = useAppearance();
           <UIcon
             v-if="theme === item.value"
             name="i-lucide-check"
-            class="size-4 text-primary"
+            class="pippo-rise size-4 text-primary"
           />
         </span>
       </template>
@@ -45,7 +45,7 @@ const { theme } = useAppearance();
   display: flex;
   height: 112px;
   overflow: hidden;
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   background: var(--surface-canvas);
   color: var(--surface-accent);
 }
@@ -79,7 +79,7 @@ const { theme } = useAppearance();
   height: 12px;
   align-self: flex-end;
   background: var(--surface-sidebar);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
   margin-bottom: 12px;
 }
 .preview-line {
@@ -99,12 +99,12 @@ const { theme } = useAppearance();
   margin-top: auto;
   padding: 5px;
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
 }
 .preview-prompt i {
   width: 8px;
   height: 8px;
-  border-radius: 2px;
+  border-radius: var(--radius-sm);
   background: currentColor;
 }
 </style>

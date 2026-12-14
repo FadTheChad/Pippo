@@ -8,21 +8,23 @@ export const commands = {
 	 *  Persists the user message, streams the reply and persists it too.
 	 *  Failures are also delivered as a final `error` event on the channel.
 	 */
-	sendMessage: (request: SendMessage, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
+	sendMessage: (request: SendMessage_Deserialize, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
 	listBooks: () => typedError<BookDto_Serialize[], AppError>(__TAURI_INVOKE("list_books")),
+	bookNoteCount: (id: string) => typedError<number, AppError>(__TAURI_INVOKE("book_note_count", { id })),
 	importBook: (path: string) => typedError<BookDto_Serialize, AppError>(__TAURI_INVOKE("import_book", { path })),
 	getBook: (id: string) => typedError<BookDetailDto_Serialize, AppError>(__TAURI_INVOKE("get_book", { id })),
 	renameBook: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_book", { id, title })),
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
-	listNotes: (bookId: string) => typedError<NoteDto_Serialize[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
+	listNotes: (bookId: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
+	searchNotes: (query: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("search_notes", { query })),
 	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
 	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
-	exportNoteToFile: (id: string, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_to_file", { id, path })),
+	exportNoteToFile: (id: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_note_to_file", { id })),
 	previewNotePdf: (id: string, options: PdfOptions) => typedError<PdfPreview, AppError>(__TAURI_INVOKE("preview_note_pdf", { id, options })),
-	exportNotePdf: (id: string, options: PdfOptions, path: string) => typedError<null, AppError>(__TAURI_INVOKE("export_note_pdf", { id, options, path })),
+	exportNotePdf: (id: string, options: PdfOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("export_note_pdf", { id, options })),
 	notePdfThemes: () => typedError<PdfThemeInfo[], AppError>(__TAURI_INVOKE("note_pdf_themes")),
 	/**  Creates the row, streams its Markdown and retains partial output on stop/error. */
 	generateNote: (request: GenerateNote_Deserialize, channel: Channel<NoteEvent>) => typedError<null, AppError>(__TAURI_INVOKE("generate_note", { request, channel })),
@@ -35,6 +37,8 @@ export const commands = {
 	getMessages: (conversationId: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("get_messages", { conversationId })),
 	/**  Case-insensitive match on title or any message content. */
 	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
+	replyVersions: (chat: string, user: string) => typedError<string[], AppError>(__TAURI_INVOKE("reply_versions", { chat, user })),
+	restoreReply: (chat: string, user: string, id: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("restore_reply", { chat, user, id })),
 	/**
 	 *  Asks the user where to save, then writes the Markdown transcript there.
 	 *  Returns the chosen path, or `None` when the dialog was dismissed.
@@ -157,6 +161,8 @@ export type GenerateNote_Serialize = {
 	resume: boolean,
 };
 
+export type LibraryScope = { mode: "off" } | { mode: "all" } | { mode: "selected"; books: string[] };
+
 /**  A persisted message; `parts` keep the order in which they were streamed. */
 export type MessageDto = MessageDto_Serialize | MessageDto_Deserialize;
 
@@ -247,6 +253,14 @@ export type NoteEvent = ({ event: "started"; noteId: string; title: string }) & 
 ({ event: "sectionStarted"; sectionId: string; title: string; index: number; total: number }) & { noteId?: never; text?: never } | ({ event: "textDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | ({ event: "reasoningDelta"; text: string }) & { index?: never; noteId?: never; sectionId?: never; title?: never; total?: never } | FinalEvent;
 
 export type NoteStatus = "generating" | "done" | "cancelled" | "failed";
+
+export type NoteSummary = {
+	id: string,
+	bookId: string,
+	title: string,
+	status: NoteStatus,
+	updatedAt: number,
+};
 
 export type PdfColor = {
 	/**  CSS variable suffix: `--pdf-<token>`. */
@@ -372,7 +386,9 @@ export type SectionDto_Serialize = {
 	charCount: number | null,
 };
 
-export type SendMessage = {
+export type SendMessage = SendMessage_Serialize | SendMessage_Deserialize;
+
+export type SendMessage_Deserialize = {
 	requestId: string,
 	conversationId: string,
 	text: string,
@@ -381,6 +397,23 @@ export type SendMessage = {
 	assistantMessageId: string,
 	model: ModelRef,
 	replace: boolean,
+	library: LibraryScope,
+	/**  A note or chapter explicitly attached from its reader. */
+	source?: StudySource | null,
+};
+
+export type SendMessage_Serialize = {
+	requestId: string,
+	conversationId: string,
+	text: string,
+	/**  Ids chosen by the frontend so its local state matches the database without a refetch. */
+	userMessageId: string,
+	assistantMessageId: string,
+	model: ModelRef,
+	replace: boolean,
+	library: LibraryScope,
+	/**  A note or chapter explicitly attached from its reader. */
+	source: StudySource | null,
 };
 
 /**  A single chunk streamed from the AI backend to the frontend. */
@@ -389,6 +422,8 @@ export type StreamEvent = ({ event: "textDelta"; text: string }) & { arguments?:
 ({ event: "toolCall"; id: string; name: string; arguments: string }) & { isError?: never; result?: never; text?: never; title?: never } | ({ event: "toolResult"; id: string; result: string; isError: boolean }) & { arguments?: never; name?: never; text?: never; title?: never } | 
 /**  The conversation was auto-titled from the first message. */
 ({ event: "titleUpdated"; title: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; text?: never } | FinalEvent;
+
+export type StudySource = { kind: "section"; id: string } | { kind: "note"; id: string };
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

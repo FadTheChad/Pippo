@@ -11,5 +11,7 @@ const app = createApp(App);
 app.use(router);
 app.use(ui);
 
-app.mount("#app");
-installExternalLinkHandler();
+void router.isReady().then(() => {
+  app.mount("#app");
+  installExternalLinkHandler();
+});

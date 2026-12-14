@@ -106,6 +106,10 @@ async fn replace_exchange_changes_only_last_turn() {
         .unwrap();
 
     assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "reply"]);
+    assert_eq!(reply_variants(&db, "c1", "m2").await.unwrap(), ["m3"]);
+    restore_variant(&db, "c1", "m2", "m3").await.unwrap();
+    assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
+    assert_eq!(reply_variants(&db, "c1", "m2").await.unwrap(), ["reply"]);
     assert_eq!(message_ids(&db, "c2").await, ["other"]);
 }
 
@@ -263,6 +267,42 @@ fn note(id: &str, book_id: &str, status: NoteStatus) -> Create<Note> {
 }
 
 #[tokio::test]
+async fn resumable_parts_survive_stop_and_release_on_commit() {
+    let db = test_db().await;
+    insert_book(&db, book("b"), vec![]).await.unwrap();
+    insert_note(
+        &db,
+        note("n", "b", NoteStatus::Generating).part_limit(Some(128)),
+    )
+    .await
+    .unwrap();
+    checkpoint(&db, "n", 0, "first").await.unwrap();
+    update_note_content(
+        &db,
+        "n",
+        "first + partial".into(),
+        NoteStatus::Cancelled,
+        None,
+    )
+    .await
+    .unwrap();
+    let (n, skip) = resume_note(&db, "n", "b").await.unwrap();
+    assert_eq!((n.content.as_str(), skip), ("first", 1));
+    checkpoint(&db, "n", 1, " second").await.unwrap();
+    update_note_content(&db, "n", "first second".into(), NoteStatus::Done, None)
+        .await
+        .unwrap();
+    assert!(resume_note(&db, "n", "b").await.is_err());
+    assert_eq!(get_note(&db, "n").await.unwrap().content, "first second");
+    delete_book(&db, "b").await.unwrap();
+    assert!(
+        insert_note(&db, note("orphan", "b", NoteStatus::Generating))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn inserts_books_with_sections_and_deletes_all_owned_rows() {
     let db = test_db().await;
     insert_book(
@@ -297,7 +337,7 @@ async fn inserts_books_with_sections_and_deletes_all_owned_rows() {
 
     assert!(get_book(&db, "b1").await.is_err());
     assert!(list_sections(&db, "b1").await.unwrap().is_empty());
-    assert!(list_notes(&db, "b1").await.unwrap().is_empty());
+    assert!(note_outline(&db, "b1").await.unwrap().is_empty());
     assert_eq!(library_counts(&db).await.unwrap()["b2"], (1, 1));
 }
 

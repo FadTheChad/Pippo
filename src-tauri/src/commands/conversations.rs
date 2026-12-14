@@ -8,7 +8,7 @@ use toasty::Db;
 use super::providers::ModelRef;
 use crate::db::models::{Conversation, Message, MessagePart, MessageRole};
 use crate::db::repo;
-use crate::error::{AppError, AppResult};
+use crate::error::AppResult;
 use crate::text::clean_title;
 
 /// A conversation as shown in the chat list.
@@ -127,6 +127,34 @@ pub async fn search_conversations(
     Ok(list.into_iter().map(Into::into).collect())
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn reply_versions(
+    chat: String,
+    user: String,
+    db: State<'_, Db>,
+) -> AppResult<Vec<String>> {
+    repo::reply_variants(&db, &chat, &user).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_reply(
+    chat: String,
+    user: String,
+    id: String,
+    db: State<'_, Db>,
+    registry: State<'_, crate::runs::CancelRegistry>,
+) -> AppResult<Vec<MessageDto>> {
+    let _lock = registry.register(&repo::new_id(), &chat)?;
+    repo::restore_variant(&db, &chat, &user, &id).await?;
+    Ok(repo::list_messages(&db, &chat)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
 /// Asks the user where to save, then writes the Markdown transcript there.
 /// Returns the chosen path, or `None` when the dialog was dismissed.
 #[tauri::command]
@@ -136,24 +164,12 @@ pub async fn export_conversation_to_file(
     app: tauri::AppHandle,
     db: State<'_, Db>,
 ) -> AppResult<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
-
     let conv = repo::get_conversation(&db, &id).await?;
     let markdown = transcript(&conv, &repo::list_messages(&db, &id).await?);
 
-    // The callback form keeps the async runtime free while the dialog is open.
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_file_name(format!("{}.md", slugify(&conv.title)))
-        .add_filter("Markdown", &["md"])
-        .save_file(move |path| {
-            let _ = tx.send(path);
-        });
-    let Some(path) = rx.await.ok().flatten() else {
+    let Some(path) = super::export::destination(&app, &conv.title, "md").await? else {
         return Ok(None);
     };
-    let path = path.into_path().map_err(|e| AppError::Io(e.to_string()))?;
     tokio::fs::write(&path, markdown).await?;
     Ok(Some(path.display().to_string()))
 }
@@ -187,6 +203,16 @@ fn transcript(conv: &Conversation, messages: &[Message]) -> String {
                     is_error,
                     ..
                 } => {
+                    if name == "selected_source" {
+                        if let Some(title) = result
+                            .as_deref()
+                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                            .and_then(|v| v["title"].as_str().map(str::to_owned))
+                        {
+                            out.push_str(&format!("> Source: {title}\n\n"));
+                        }
+                        continue;
+                    }
                     let status = match (result, is_error) {
                         (None, _) => "interrupted",
                         (Some(_), true) => "failed",
@@ -201,22 +227,6 @@ fn transcript(conv: &Conversation, messages: &[Message]) -> String {
         out.push('\n');
     }
     out
-}
-
-fn slugify(s: &str) -> String {
-    let slug = s
-        .to_lowercase()
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
-    let slug: String = slug.chars().take(60).collect();
-    let slug = slug.trim_end_matches('-');
-    if slug.is_empty() {
-        "chat".into()
-    } else {
-        slug.into()
-    }
 }
 
 #[cfg(test)]
@@ -283,12 +293,5 @@ mod tests {
         assert_eq!(clean_title("  a \n b ").unwrap(), "a b");
         assert!(clean_title(" \t ").is_err());
         assert_eq!(clean_title(&"x".repeat(500)).unwrap().len(), 200);
-    }
-
-    #[test]
-    fn slugs_are_safe_file_names() {
-        assert_eq!(slugify("Hello, World!"), "hello-world");
-        assert_eq!(slugify("???"), "chat");
-        assert_eq!(slugify(&format!("{}-b", "a".repeat(59))), "a".repeat(59));
     }
 }

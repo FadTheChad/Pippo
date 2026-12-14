@@ -1,24 +1,17 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import {
-  type NotePhase,
-  type NoteProgress,
-  noteProgressText,
-} from "../../../lib/notes";
+import { useMediaQuery } from "@vueuse/core";
 import ModelPicker from "../../ModelPicker.vue";
+
+const short = useMediaQuery("(max-height:600px)");
 
 const props = defineProps<{
   disabled?: boolean;
   generating?: boolean;
-  progress?: NoteProgress | null;
-  phase?: NotePhase;
+  stopping?: boolean;
+  label: string;
 }>();
 const emit = defineEmits<{ make: []; stop: [] }>();
 const instructions = defineModel<string>("instructions", { required: true });
-
-const progressText = computed(() =>
-  noteProgressText(props.progress, props.phase),
-);
 
 function submit() {
   if (!props.disabled && !props.generating) emit("make");
@@ -34,7 +27,7 @@ function submit() {
       :disabled="generating"
       variant="naked"
       :rows="1"
-      :maxrows="4"
+      :maxrows="short?2:4"
       aria-label="Optional note instructions"
       placeholder="Instructions for these notes (optional)"
       class="prompt-surface"
@@ -46,10 +39,11 @@ function submit() {
       @submit="submit"
     >
       <template #footer>
-        <ModelPicker />
+        <ModelPicker :disabled="generating" />
         <UButton
           v-if="generating"
-          label="Stop"
+          :label="stopping?'Stopping…':'Stop'"
+          :disabled="stopping"
           icon="i-lucide-square"
           color="neutral"
           variant="outline"
@@ -59,33 +53,15 @@ function submit() {
         />
         <UButton
           v-else
-          label="Make notes"
-          icon="i-lucide-sparkles"
+          :label="label"
+          :title="label"
+          :ui="{label:'truncate'}"
           size="sm"
-          class="rounded-xl"
+          class="min-w-0 max-w-[65%] rounded-xl"
           :disabled="disabled"
           @click="submit"
         />
       </template>
     </UChatPrompt>
-
-    <div v-if="generating" class="mt-2 flex items-center gap-3 px-3">
-      <UProgress
-        :model-value="progress ? progress.index + 1 : null"
-        :max="progress?.total || 100"
-        size="2xs"
-        class="min-w-0 flex-1"
-        :get-value-text="() => progressText"
-      />
-      <span class="shrink-0 text-xs text-dimmed tabular-nums">
-        {{ progressText }}
-      </span>
-      <span
-        v-if="progress?.title"
-        class="min-w-0 flex-1 truncate text-xs text-muted"
-      >
-        {{ progress.title }}
-      </span>
-    </div>
   </div>
 </template>

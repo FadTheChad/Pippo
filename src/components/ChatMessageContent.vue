@@ -1,24 +1,27 @@
-<script lang="ts">
-import { Math as ComarkMath } from "@comark/plugin-katex/vue";
-import { caret } from "comark/effects";
-
-const markdownComponents = { math: ComarkMath };
-const assistantEffects = [caret()];
-</script>
-
 <script setup lang="ts">
-import { Markdown } from "@comark/vue";
 import { isPartStreaming, isToolStreaming } from "@nuxt/ui/utils/ai";
 import {
+  getToolName,
   isReasoningUIPart,
   isTextUIPart,
   isToolUIPart,
   type UIMessage,
 } from "ai";
-import { markdownPlugins } from "../lib/markdown";
+import { computed } from "vue";
+import { citationKey, citations } from "../lib/sources";
 import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
+import AppMarkdown from "./AppMarkdown.vue";
+import StudyCitations from "./chat/StudyCitations.vue";
 
-defineProps<{ message: UIMessage; streaming?: boolean }>();
+const props = defineProps<{ message: UIMessage; streaming?: boolean }>();
+const sources = computed(() => [
+  ...new Map(
+    props.message.parts
+      .filter(isToolUIPart)
+      .flatMap(citations)
+      .map((c) => [citationKey(c), c]),
+  ).values(),
+]);
 </script>
 
 <template>
@@ -37,22 +40,14 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
           body: 'ml-1 max-h-72 border-l border-default pl-4 text-muted',
         }"
       >
-        <Suspense>
-          <Markdown
-            :value="part.text"
-            :streaming="streaming && isPartStreaming(part)"
-            :plugins="markdownPlugins"
-            :components="markdownComponents"
-            class="prose max-w-none *:first:mt-0 *:last:mb-0"
-          />
-          <template #fallback>
-            <p class="whitespace-pre-wrap">{{ part.text }}</p>
-          </template>
-        </Suspense>
+        <AppMarkdown
+          :text="part.text"
+          :streaming="streaming && isPartStreaming(part)"
+        />
       </UChatReasoning>
 
       <UChatTool
-        v-else-if="isToolUIPart(part)"
+        v-else-if="isToolUIPart(part) && getToolName(part)!=='selected_source'"
         :text="toolStatusText(part, streaming)"
         :suffix="toolSuffix(part)"
         :icon="part.state === 'output-error' ? 'i-lucide-circle-x' : 'i-lucide-wrench'"
@@ -76,25 +71,14 @@ defineProps<{ message: UIMessage; streaming?: boolean }>();
       </UChatTool>
 
       <template v-else-if="isTextUIPart(part)">
-        <Suspense v-if="message.role === 'assistant'">
-          <Markdown
-            :value="part.text"
-            :streaming="streaming && isPartStreaming(part)"
-            :plugins="markdownPlugins"
-            :components="markdownComponents"
-            class="prose max-w-none *:first:mt-0 *:last:mb-0"
-            :effects="assistantEffects"
-          />
-          <template #fallback>
-            <div class="flex w-full flex-col gap-2">
-              <USkeleton class="h-4 w-3/4" />
-              <USkeleton class="h-4 w-1/2" />
-              <USkeleton class="h-4 w-5/6" />
-            </div>
-          </template>
-        </Suspense>
+        <AppMarkdown
+          v-if="message.role==='assistant'"
+          :text="part.text"
+          :streaming="streaming && isPartStreaming(part)"
+        />
         <p v-else class="whitespace-pre-wrap">{{ part.text }}</p>
       </template>
     </template>
+    <StudyCitations v-if="sources.length" :items="sources" />
   </div>
 </template>

@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
   effectiveSectionIds,
-  exportFileName,
   type NoteSelection,
   noteProgressText,
   noteRequestSectionIds,
   selectionCount,
-  toggleSection,
   toggleWholeBook,
 } from "./notes";
 
@@ -17,21 +15,6 @@ const sections = [
   { id: "c2", parentId: null, position: 3 },
 ];
 const empty: NoteSelection = { wholeBook: false, sectionIds: [] };
-
-describe("exportFileName", () => {
-  it("replaces illegal filename characters", () => {
-    expect(exportFileName('a<>:"/\\|?*b', "pdf")).toBe("a---------b.pdf");
-  });
-
-  it("uses notes for empty or whitespace-only titles", () => {
-    expect(exportFileName("", "md")).toBe("notes.md");
-    expect(exportFileName("   ", "pdf")).toBe("notes.pdf");
-  });
-
-  it("trims the title before adding the extension", () => {
-    expect(exportFileName("  Close reading  ", "md")).toBe("Close reading.md");
-  });
-});
 
 describe("whole-book selection", () => {
   it("sends an empty id list and checks every section", () => {
@@ -47,40 +30,13 @@ describe("whole-book selection", () => {
   });
 
   it("restores the previous section selection when switched off", () => {
-    const picked = toggleSection(sections, empty, "c1a", true);
+    const picked = { wholeBook: false, sectionIds: ["c1a"] };
     const whole = toggleWholeBook(picked, true);
     expect(toggleWholeBook(whole, false)).toEqual(picked);
   });
 });
 
 describe("parent and child selection", () => {
-  it("checking a parent checks all of its children", () => {
-    expect(toggleSection(sections, empty, "c1", true).sectionIds).toEqual([
-      "c1",
-      "c1a",
-      "c1b",
-    ]);
-  });
-
-  it("unchecking a parent clears its children", () => {
-    const picked = toggleSection(sections, empty, "c1", true);
-    expect(toggleSection(sections, picked, "c1", false).sectionIds).toEqual([]);
-  });
-
-  it("checking every child checks the parent", () => {
-    const one = toggleSection(sections, empty, "c1a", true);
-    expect(one.sectionIds).toEqual(["c1a"]);
-    const all = toggleSection(sections, one, "c1b", true);
-    expect(all.sectionIds).toEqual(["c1", "c1a", "c1b"]);
-  });
-
-  it("unchecking a child unchecks its parent but keeps its siblings", () => {
-    const picked = toggleSection(sections, empty, "c1", true);
-    expect(toggleSection(sections, picked, "c1a", false).sectionIds).toEqual([
-      "c1b",
-    ]);
-  });
-
   it("returns request ids in reading order and ignores unknown ids", () => {
     const selection = {
       wholeBook: false,

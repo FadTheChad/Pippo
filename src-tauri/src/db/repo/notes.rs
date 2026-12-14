@@ -19,6 +19,37 @@ pub async fn insert_note(db: &Db, note: Create<Note>) -> AppResult<Note> {
     .await
 }
 
+pub struct NewStudyNote<'a> {
+    pub id: &'a str,
+    pub book_id: String,
+    pub title: &'a str,
+    pub part_limit: usize,
+    pub instructions: Option<String>,
+    pub sections: Vec<String>,
+    pub provider: String,
+    pub model: &'a str,
+}
+pub async fn start_note(db: &Db, note: NewStudyNote<'_>) -> AppResult<Note> {
+    let now = now_ms();
+    insert_note(
+        db,
+        Note::create()
+            .id(note.id)
+            .book_id(note.book_id)
+            .title(note.title)
+            .content("")
+            .part_limit(Some(note.part_limit as i64))
+            .instructions(note.instructions)
+            .section_ids(toasty::Json(note.sections))
+            .status(NoteStatus::Generating)
+            .model_provider_id(note.provider)
+            .model(note.model)
+            .created_at(now)
+            .updated_at(now),
+    )
+    .await
+}
+
 pub async fn checkpoint(db: &Db, id: &str, position: i64, content: &str) -> AppResult<()> {
     super::transaction(db, async move |tx| {
         require_running(tx, id).await?;
@@ -75,12 +106,56 @@ pub async fn get_note(db: &Db, id: &str) -> AppResult<Note> {
     required(db, Note::filter_by_id(id).first(), "note").await
 }
 
-pub async fn list_notes(db: &Db, book_id: &str) -> AppResult<Vec<Note>> {
+pub type NoteOutline = (String, String, String, NoteStatus, i64);
+pub async fn note_outline(db: &Db, book_id: &str) -> AppResult<Vec<NoteOutline>> {
+    let f = Note::fields();
     run(
         db,
-        Note::filter_by_book_id(book_id).order_by(Note::fields().updated_at().desc()),
+        Note::filter_by_book_id(book_id)
+            .order_by(f.updated_at().desc())
+            .select((f.id(), f.book_id(), f.title(), f.status(), f.updated_at())),
     )
     .await
+}
+
+pub async fn find_notes(db: &Db, query: &str) -> AppResult<Vec<NoteOutline>> {
+    let query = query.to_lowercase();
+    let f = Note::fields();
+    let mut offset = 0;
+    let mut matches = Vec::new();
+    while matches.len() < 25 {
+        let rows = run(
+            db,
+            Note::all()
+                .order_by((f.updated_at().desc(), f.id().asc()))
+                .limit(64)
+                .offset(offset)
+                .select((
+                    f.id(),
+                    f.book_id(),
+                    f.title(),
+                    f.status(),
+                    f.updated_at(),
+                    f.content(),
+                )),
+        )
+        .await?;
+        let count = rows.len();
+        matches.extend(
+            rows.into_iter()
+                .filter_map(|(id, book, title, status, updated, content)| {
+                    (title.to_lowercase().contains(&query)
+                        || content.to_lowercase().contains(&query))
+                    .then_some((id, book, title, status, updated))
+                })
+                .take(25 - matches.len()),
+        );
+        if count < 64 {
+            break;
+        }
+        offset += count;
+    }
+    Ok(matches)
 }
 
 pub async fn update_note_content(

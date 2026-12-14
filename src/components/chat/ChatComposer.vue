@@ -1,0 +1,132 @@
+<script setup lang="ts">
+import type { ChatStatus } from "ai";
+import { computed, useTemplateRef } from "vue";
+import { useChatCommands } from "../../composables/useChatCommands";
+import { chatContext, setContext } from "../../composables/useStudyState";
+import type { CommandContext, CommandId } from "../../lib/commands";
+import ModelPicker from "../ModelPicker.vue";
+import SlashCommandMenu from "../SlashCommandMenu.vue";
+import LibraryScopePicker from "./LibraryScopePicker.vue";
+
+const props = defineProps<{
+  conversationId: string | null;
+  contextKey: string;
+  commandContext: CommandContext;
+  status: ChatStatus;
+  ready: boolean;
+  locked: boolean;
+  hasModel: boolean;
+  starting: boolean;
+  empty: boolean;
+  autofocusPrompt: boolean;
+  execute: (id: CommandId) => Promise<void>;
+}>();
+const input = defineModel<string>({ required: true });
+const modelOpen = defineModel<boolean>("modelOpen", { required: true });
+const emit = defineEmits<{ submit: []; stop: []; reload: [] }>();
+const prompt = useTemplateRef<{ textareaRef?: HTMLTextAreaElement | null }>(
+  "prompt",
+);
+const context = computed(() => chatContext(props.contextKey));
+const {
+  listId,
+  promptFocused,
+  activeCommand,
+  query,
+  matches,
+  menuOpen,
+  selectCommand,
+  onCommandKey,
+} = useChatCommands(input, () => props.commandContext, props.execute);
+function submit() {
+  const command = matches.value.find((m) => m.id === query.value);
+  if (command) {
+    input.value = "";
+    void props.execute(command.id);
+  } else emit("submit");
+}
+function focus(end = false) {
+  const el = prompt.value?.textareaRef;
+  el?.focus();
+  if (el && end) el.setSelectionRange(el.value.length, el.value.length);
+}
+defineExpose({ focus });
+</script>
+<template
+  ><UPopover
+    v-model:open="menuOpen"
+    :modal="false"
+    :dismissible="false"
+    :content="{side:'top',align:'start',sideOffset:6,onOpenAutoFocus:e=>e.preventDefault(),onCloseAutoFocus:e=>e.preventDefault()}"
+    :ui="{content:'w-96 max-w-[calc(100vw-2rem)]'}"
+    ><template #anchor>
+      <!-- biome-ignore lint/a11y/noStaticElementInteractions: Capture keys from the focused prompt before its Enter handler. -->
+      <div @keydown.capture="onCommandKey">
+        <UChatPrompt
+          ref="prompt"
+          v-model="input"
+          v-bind="{autofocus:autofocusPrompt}"
+          :disabled="!ready"
+          variant="naked"
+          :rows="1"
+          :maxrows="8"
+          placeholder="Message Pippo…"
+          aria-label="Message Pippo"
+          aria-autocomplete="list"
+          tabindex="0"
+          :aria-controls="menuOpen?listId:undefined"
+          :aria-activedescendant="menuOpen?`${listId}-${activeCommand}`:undefined"
+          @focus="promptFocused=true"
+          @blur="promptFocused=false"
+          class="prompt-surface"
+          :ui="{body:'items-center gap-2 px-1',base:'px-2 py-1.5 text-base/6',footer:'flex items-center justify-between gap-2 px-1 pt-1'}"
+          @submit="submit"
+        >
+          <template v-if="context.attachment" #header
+            ><UButton
+              size="xs"
+              variant="ghost"
+              color="neutral"
+              icon="i-lucide-bookmark"
+              trailing-icon="i-lucide-x"
+              :aria-label="`Remove source: ${context.attachment.label}`"
+              class="max-w-full"
+              @click="setContext(contextKey,{library:context.library})"
+              ><span class="truncate">{{
+                context.attachment.label
+              }}</span></UButton
+            ></template
+          >
+          <template #footer
+            ><div class="flex min-w-0 items-center gap-1">
+              <ModelPicker
+                v-model:open="modelOpen"
+                :hide-connect="empty"
+                :disabled="locked"
+                :conversation-id="conversationId??undefined"
+              /><LibraryScopePicker
+                :context-id="contextKey"
+                :disabled="locked"
+              />
+            </div>
+            <UChatPromptSubmit
+              :status="(status==='error' && input.trim()) || starting ? 'ready' : status"
+              :disabled="!ready || locked || !input.trim() || !hasModel"
+              class="rounded-xl"
+              @stop="emit('stop')"
+              @reload="emit('reload')"
+            /></template
+          >
+        </UChatPrompt>
+      </div></template
+    ><template #content
+      ><SlashCommandMenu
+        :items="matches"
+        :active="activeCommand"
+        :list-id="listId"
+        @hover="activeCommand=$event"
+        @select="selectCommand"
+      /></template
+    ></UPopover
+  ></template
+>

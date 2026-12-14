@@ -52,6 +52,10 @@ pub fn chat_model(kind: ProviderKind, model: &str) -> bool {
     })
 }
 
+pub fn supports_tools(kind: ProviderKind, model: &str) -> bool {
+    spec(kind, model).is_none_or(|s| s.tools)
+}
+
 /// Conservative UTF-8 byte budget. Leave room for instructions, tools and output.
 pub fn input_budget(kind: ProviderKind, model: &str) -> usize {
     let window = spec(kind, model)

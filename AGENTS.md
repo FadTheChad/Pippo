@@ -6,7 +6,7 @@
 - Prefer builds and finite checks. Do not launch dev servers, previews, the desktop app, or `cargo run` unless explicitly requested; avoid `run` command invocations.
 - Frontend build from the repository root: `bunx --no-install vite build`, then `bunx --no-install vue-tsc --noEmit`. Vite generates the declarations needed by a clean checkout. These reproduce the `build` script in order; `bun build` invokes Bun's bundler instead of that script.
 - Lint: `bunx --no-install biome check`. Do not manually reformat code; use `bunx --no-install biome check --write <changed-files>` for supported files and `cargo fmt` from `src-tauri` for Rust. Biome handles Vue and Tailwind CSS here.
-- Tests use Vitest's Node environment, not Bun's test runner: `bunx --no-install vitest --watch=false`; focus with `bunx --no-install vitest --watch=false src/transport.test.ts` (optionally `-t "test name"`). Discovery is limited to `src/**/*.test.ts`.
+- Tests use Vitest (Node by default; mounted Vue interaction tests opt into happy-dom), not Bun's test runner: `bunx --no-install vitest --watch=false`; focus with `bunx --no-install vitest --watch=false src/transport.test.ts` (optionally `-t "test name"`). Discovery is limited to `src/**/*.test.ts`.
 - Rust commands run from `src-tauri`: `cargo build` and `cargo test --lib`. Frontend builds do not validate Rust. For desktop packaging use `bun tauri build`; its configured hook invokes `bun run build` internally.
 
 ## Documentation and component selection
@@ -38,17 +38,17 @@
 - Tabs (`src/lib/tabs.ts` pure rules, `src/composables/useTabs.ts` route sync) support draft, chat, library and book kinds; there is no dashboard or pinned home tab. Routes are `/`, `/new/:draftId`, `/c/:id`, `/library`, `/books/:id`; `/` immediately becomes an empty chat draft, and closing the last tab leaves one. The tab bar's "+" opens a new chat. Draft chats have no DB row until their first message. Chat sessions (`useChatSessions.ts`) and note jobs (`useNoteJobs.ts`) live outside components so closing a tab never stops a stream; deleting the chat/book does. UI design rules live in `docs/DESIGN.md`.
 - Library: PDF parsing and chapter splitting are entirely in Rust (`src-tauri/src/books`, lopdf 0.44): the PDF outline wins, then "Chapter N"-style headings, then 20-page chunks; no AI involved. Books, sections and notes are Toasty models; the PDF is copied to `<app_data>/books/<id>.pdf`. `BookReader.vue` lazy-loads `@embedpdf/viewer-vue`; Tauri's asset protocol serves only `$APPDATA/books/*`, and section clicks navigate the viewer to the section's start page. Extracted text remains the source for notes and chat tools. Note generation streams over `commands.generate_note` with a `Channel<NoteEvent>` and keeps partial output on cancel/failure. When the library has books, chats get library tools (`src-tauri/src/ai/library.rs`) to list, read and search them.
 - Nuxt UI is wired through `@nuxt/ui/vite` in `vite.config.ts`, `@nuxt/ui/vue-plugin` in `src/main.ts`, and `UApp` in `src/App.vue`. Theme colors are configured in Vite; Tailwind 4 tokens and light/dark overrides live in `src/assets/main.css`. Nuxt UI components and app components are auto-imported: never import `U*` components by path.
-- Markdown (chat, reasoning and notes) renders only through `src/components/ChatMessageContent.vue`, using comark 0.10 (`@comark/vue`).
+- Markdown (chat, reasoning and notes) renders through `src/components/AppMarkdown.vue`, using comark 0.10 (`@comark/vue`). Chat-specific parts and source citations live in `ChatMessageContent.vue`. Library tools enforce the chosen chat scope in Rust; source access defaults to off.
   - Plugins live in `src/lib/markdown.ts`, in the order `@comark/plugin-shiki` → `@comark/plugin-katex` (`brackets: true`) → `security()`, which must stay last because it runs where it is listed.
   - Math also needs `:components="{ math: Math }"` on each `<Markdown>` and `@comark/plugin-katex/katex.css` in `main.ts`; KaTeX loads lazily.
   - The streaming caret is the `caret()` effect, since the old `caret` prop was removed.
   - The chat and notes prompts ask models for `$…$` / `$$…$$` LaTeX.
 - Slash commands:
   - Rules: `src/lib/commands.ts` (pure: `COMMANDS`, `parseSlash`, `matchCommands`, `when` context).
-  - Menu: `SlashCommandMenu.vue`, anchored to the prompt with a non-modal `UPopover` in `ChatView.vue`.
+  - Menu: `SlashCommandMenu.vue`, anchored to the prompt with a non-modal `UPopover` in `chat/ChatComposer.vue`.
   - A command is recognised only when the whole draft is `/word`. Unmatched text sends as a normal message.
   - UChatPrompt submits on Enter and blurs on Escape, so the menu intercepts its keys with `@keydown.capture` on a wrapper while open. `UCommandPalette` cannot be driven from the textarea, so the menu owns its active index.
-  - To add a command, add it to `COMMANDS` with a `when` rule if needed, dispatch it in `selectCommand`, and test it in `commands.test.ts`.
+  - To add a command, add it to `COMMANDS` with a `when` rule if needed, dispatch it in `executeCommand`, and test it in `commands.test.ts`. `useChatCommands.ts` manages menu matching and keyboard interaction.
 - `/connect`, the empty-chat link and the model picker's connect button all open `ConnectWizard.vue` through `useConnectWizard().start(conversationId?)`.
   - The wizard is a `UModal` + `UStepper` (kind → details → model). Each step has string `value`s and `slot`s, and the root is `disabled` so only the guarded footer buttons move between steps.
   - Provider validation is shared with Settings as `validateProvider` in `src/lib/providers.ts`.

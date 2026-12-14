@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { useElementSize, useFocusWithin } from "@vueuse/core";
+import { useElementSize, usePreferredReducedMotion } from "@vueuse/core";
 import type { UIMessage } from "ai";
 import {
   computed,
@@ -9,7 +9,6 @@ import {
   onScopeDispose,
   ref,
   shallowRef,
-  useId,
   useTemplateRef,
   watch,
 } from "vue";
@@ -25,20 +24,20 @@ import { useDrafts } from "../composables/useDrafts";
 import { useLibrary } from "../composables/useLibrary";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
-import { useTabs } from "../composables/useTabs";
 import {
-  COMMANDS,
-  type CommandId,
-  matchCommands,
-  parseSlash,
-} from "../lib/commands";
+  chatContext,
+  promoteContext,
+  setContext,
+} from "../composables/useStudyState";
+import { useTabs } from "../composables/useTabs";
+import type { CommandId } from "../lib/commands";
 import { lastWithRole, textOf } from "../lib/messages";
-import { notifyError } from "../lib/notify";
 import { ChatError, errorText } from "../transport";
 import ChatEmptyState from "./ChatEmptyState.vue";
 import ChatMessageContent from "./ChatMessageContent.vue";
-import ModelPicker from "./ModelPicker.vue";
-import SlashCommandMenu from "./SlashCommandMenu.vue";
+import ChatComposer from "./chat/ChatComposer.vue";
+import ChatMessageActions from "./chat/ChatMessageActions.vue";
+import ChatMessageEditor from "./chat/ChatMessageEditor.vue";
 
 // A draft (`draftId`, no `conversationId`) has no chat until its first send.
 const props = defineProps<{ conversationId?: string; draftId?: string }>();
@@ -46,6 +45,7 @@ const emit = defineEmits<{ promoting: [id: string] }>();
 
 const id = ref(props.conversationId ?? null);
 let draftKey = props.conversationId ?? `new:${props.draftId}`;
+const contextKey = computed(() => id.value ?? `new:${props.draftId}`);
 const { openProviderSettings, openSettings, settingsSection } = useSettings();
 const { usable: hasModel } = useChatModel(id);
 const {
@@ -94,18 +94,16 @@ const hasStarted = ref(false);
 // An open chat with messages has no centred layout to settle first.
 const ready = ref(loaded.value && messages.value.length > 0);
 const animate = ref(ready.value);
-const copiedId = ref<string | null>(null);
 const editingId = ref<string | null>(null);
-const editText = ref("");
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
+const scrollEl = useTemplateRef<HTMLElement>("scrollEl");
+const motion = usePreferredReducedMotion();
+const savedScroll = useDrafts().position(contextKey.value);
 const dockEl = useTemplateRef<HTMLElement>("dockEl");
 const heroEl = useTemplateRef<HTMLElement>("heroEl");
-const editRef = useTemplateRef<{
-  textareaRef?: HTMLTextAreaElement | null;
-}>("editRef");
 const promptRef = useTemplateRef<{
-  textareaRef?: HTMLTextAreaElement | null;
+  focus: (end?: boolean) => void;
 }>("promptRef");
 
 const { height: rootHeight } = useElementSize(rootEl);
@@ -115,7 +113,6 @@ const { height: dockHeight } = useElementSize(dockEl, undefined, {
 const { height: heroHeight } = useElementSize(heroEl, undefined, {
   box: "border-box",
 });
-const { focused: dockFocused } = useFocusWithin(dockEl);
 
 const started = computed(() => hasStarted.value || messages.value.length > 0);
 const showHero = computed(() => loaded.value && !started.value);
@@ -128,8 +125,6 @@ const dockStyle = computed(() => ({
   translate: started.value ? "0 0" : `0 ${-emptyOffset.value}px`,
 }));
 
-const hintVisible = computed(() => dockFocused.value || !!input.value);
-
 const streamingId = computed(() =>
   busy.value ? messages.value.at(-1)?.id : undefined,
 );
@@ -138,39 +133,14 @@ const lastAssistantId = computed(
 );
 const lastUserId = computed(() => lastWithRole(messages.value, "user")?.id);
 
-const listId = `chat-commands-${useId()}`;
-const promptFocused = ref(false);
-const activeCommand = ref(0);
 const modelPickerOpen = ref(false);
-const query = computed(() => parseSlash(input.value));
 const commandContext = computed(() => ({
   isDraft: !props.conversationId,
   pinned: conversations.value.find((c) => c.id === id.value)?.pinned ?? false,
   canRegenerate: !!chat.value && !locked.value && !!lastAssistantId.value,
 }));
-const matches = computed(() =>
-  query.value === null ? [] : matchCommands(query.value, commandContext.value),
-);
-// Escape keeps both the draft and textarea focus. A new edit or focus reopens it.
-const dismissed = ref(false);
-const menuOpen = computed({
-  get: () =>
-    promptFocused.value && !dismissed.value && matches.value.length > 0,
-  set: (open: boolean) => {
-    dismissed.value = !open;
-  },
-});
-watch([input, promptFocused], () => {
-  dismissed.value = false;
-});
-watch(matches, () => {
-  activeCommand.value = 0;
-});
 
-async function selectCommand(command: CommandId) {
-  if (!menuOpen.value || !matches.value.some((item) => item.id === command))
-    return;
-  input.value = "";
+async function executeCommand(command: CommandId) {
   switch (command) {
     case "connect":
       return connect(id.value ?? undefined);
@@ -208,40 +178,6 @@ async function selectCommand(command: CommandId) {
   focusPrompt();
 }
 
-function onCommandKey(event: KeyboardEvent) {
-  if (
-    !menuOpen.value ||
-    event.isComposing ||
-    event.keyCode === 229 ||
-    event.altKey ||
-    event.ctrlKey ||
-    event.metaKey ||
-    event.shiftKey
-  )
-    return;
-  const count = matches.value.length;
-  switch (event.key) {
-    case "ArrowDown":
-      activeCommand.value = (activeCommand.value + 1) % count;
-      break;
-    case "ArrowUp":
-      activeCommand.value = (activeCommand.value + count - 1) % count;
-      break;
-    case "Enter": {
-      const item = matches.value[activeCommand.value];
-      if (item) void selectCommand(item.id);
-      break;
-    }
-    case "Escape":
-      menuOpen.value = false;
-      break;
-    default:
-      return;
-  }
-  event.preventDefault();
-  event.stopPropagation();
-}
-
 const notConfigured = computed(
   () =>
     error.value instanceof ChatError && error.value.kind === "notConfigured",
@@ -255,6 +191,8 @@ onMounted(async () => {
   await load();
   await nextTick();
   requestAnimationFrame(() => {
+    if (scrollEl.value && savedScroll !== undefined)
+      scrollEl.value.scrollTop = savedScroll;
     ready.value = true;
     requestAnimationFrame(() => {
       animate.value = true;
@@ -263,16 +201,12 @@ onMounted(async () => {
 });
 
 function focusPrompt(cursorAtEnd = false) {
-  const el = promptRef.value?.textareaRef;
-  if (!el) return;
-  el.focus();
-  if (cursorAtEnd) el.setSelectionRange(el.value.length, el.value.length);
+  promptRef.value?.focus(cursorAtEnd);
 }
 
 watch(promptFocus, () => focusPrompt(true));
 
 function onSubmit() {
-  if (menuOpen.value && COMMANDS.some((cmd) => cmd.id === query.value)) return;
   if (!chat.value) {
     void startChat();
     return;
@@ -296,7 +230,9 @@ async function startChat() {
     if (!created) return;
     // Held from here on, as `attach` would; released on unmount.
     sessions.retain(created.id);
+    promoteContext(draftKey, created.id);
     if (!(await sessions.send(created.id, text))) {
+      setContext(draftKey, chatContext(created.id));
       sessions.release(created.id);
       await remove(created.id);
       return;
@@ -317,60 +253,34 @@ async function startChat() {
   }
 }
 
-function startEdit(message: UIMessage) {
-  if (locked.value) return;
-  editingId.value = message.id;
-  editText.value = textOf(message);
-  nextTick(() => editRef.value?.textareaRef?.focus());
-}
-
 function cancelEdit() {
   editingId.value = null;
   // The editor unmounts; keep keyboard focus in the chat.
   nextTick(() => focusPrompt());
 }
 
-async function saveEdit(message: UIMessage) {
-  const text = editText.value.trim();
-  if (!text) return;
+async function saveEdit(message: UIMessage, text: string) {
   cancelEdit();
   await chat.value?.resend(message, text);
-}
-
-function onEditKeydown(event: KeyboardEvent, message: UIMessage) {
-  if (event.isComposing) return;
-  if (event.key === "Escape") {
-    cancelEdit();
-  } else if (event.key === "Enter" && !event.shiftKey) {
-    event.preventDefault();
-    saveEdit(message);
-  }
-}
-
-let copyTimer: ReturnType<typeof setTimeout> | undefined;
-
-async function copy(message: UIMessage) {
-  try {
-    await navigator.clipboard.writeText(textOf(message));
-  } catch (e) {
-    notifyError("Could not copy", e);
-    return;
-  }
-  copiedId.value = message.id;
-  clearTimeout(copyTimer);
-  copyTimer = setTimeout(() => {
-    copiedId.value = null;
-  }, 1500);
 }
 
 let disposed = false;
 onScopeDispose(() => {
   disposed = true;
-  clearTimeout(copyTimer);
   if (id.value) sessions.release(id.value);
 });
 
-onBeforeUnmount(() => drafts.set(draftKey, input.value));
+onBeforeUnmount(() => {
+  drafts.set(draftKey, input.value);
+  const el = scrollEl.value;
+  if (el)
+    drafts.savePosition(
+      contextKey.value,
+      el.scrollTop + el.clientHeight < el.scrollHeight - 16
+        ? el.scrollTop
+        : undefined,
+    );
+});
 </script>
 
 <template>
@@ -380,6 +290,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
     :style="{ '--prompt-h': `${dockHeight}px` }"
   >
     <div
+      ref="scrollEl"
       class="absolute inset-0 overflow-y-auto px-4 pb-(--prompt-h) pt-6 sm:px-6"
     >
       <div class="mx-auto w-full max-w-3xl">
@@ -402,7 +313,8 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
           <div v-if="loaded && messages.length">
             <UChatMessages
               :messages="messages"
-              :status="status"
+              :status="motion==='reduce' && status==='submitted'?'streaming':status"
+              :should-scroll-to-bottom="savedScroll===undefined"
               should-auto-scroll
               :user="{
                 side: 'right',
@@ -427,7 +339,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
                     variant="outline"
                     aria-label="Scroll to latest message"
                     class="absolute bottom-[calc(var(--prompt-h)+1rem)] left-1/2 z-10 -translate-x-1/2 rounded-full shadow-sm"
-                    @click="onClick"
+                    @click="motion==='reduce' && scrollEl ? (scrollEl.scrollTop=scrollEl.scrollHeight) : onClick()"
                   />
                 </Teleport>
               </template>
@@ -437,37 +349,12 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
               </template>
 
               <template #content="{ message }">
-                <div
-                  v-if="editingId === message.id"
-                  class="flex w-[28rem] max-w-full flex-col gap-2"
-                >
-                  <UTextarea
-                    v-model="editText"
-                    ref="editRef"
-                    autoresize
-                    :rows="2"
-                    :maxrows="10"
-                    variant="none"
-                    class="w-full"
-                    aria-label="Edit message"
-                    @keydown="onEditKeydown($event, message)"
-                  />
-                  <div class="flex justify-end gap-2">
-                    <UButton
-                      label="Cancel"
-                      color="neutral"
-                      variant="ghost"
-                      size="xs"
-                      @click="cancelEdit"
-                    />
-                    <UButton
-                      label="Save & resend"
-                      size="xs"
-                      :disabled="!editText.trim()"
-                      @click="saveEdit(message)"
-                    />
-                  </div>
-                </div>
+                <ChatMessageEditor
+                  v-if="editingId===message.id"
+                  :text="textOf(message)"
+                  @cancel="cancelEdit"
+                  @save="saveEdit(message,$event)"
+                />
                 <ChatMessageContent
                   v-else
                   :message="message"
@@ -476,39 +363,25 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
               </template>
 
               <template #actions="{ message }">
-                <div
+                <ChatMessageActions
                   v-if="message.id !== streamingId && editingId !== message.id"
-                  class="flex items-center gap-0.5"
-                >
-                  <UButton
-                    :icon="copiedId === message.id ? 'i-lucide-check' : 'i-lucide-copy'"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Copy message"
-                    @click="copy(message)"
-                  />
-                  <UButton
-                    v-if="message.id === lastUserId && !locked"
-                    icon="i-lucide-pencil"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Edit and resend"
-                    @click="startEdit(message)"
-                  />
-                  <UButton
-                    v-if="message.id === lastAssistantId && !locked"
-                    icon="i-lucide-refresh-cw"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    aria-label="Regenerate response"
-                    @click="regenerate"
-                  />
-                </div>
+                  :text="textOf(message)"
+                  :editable="message.id===lastUserId&&!locked"
+                  :can-regenerate="message.id===lastAssistantId&&!locked"
+                  :versions="message.id===messages.at(-1)?.id && !locked ? chat?.versions.value??[]:[]"
+                  @restore="chat?.restoreReply($event)"
+                  @edit="editingId=message.id"
+                  @regenerate="regenerate"
+                />
               </template>
             </UChatMessages>
+            <p
+              v-if="motion==='reduce' && status==='submitted' && messages.at(-1)?.role==='user'"
+              role="status"
+              class="text-sm text-muted"
+            >
+              Thinking…
+            </p>
           </div>
         </Transition>
 
@@ -554,77 +427,25 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
           </div>
         </Transition>
 
-        <UPopover
-          v-model:open="menuOpen"
-          :modal="false"
-          :dismissible="false"
-          :content="{ side: 'top', align: 'start', sideOffset: 6, onOpenAutoFocus: e => e.preventDefault(), onCloseAutoFocus: e => e.preventDefault() }"
-          :ui="{ content: 'w-96 max-w-[calc(100vw-2rem)]' }"
-        >
-          <template #anchor>
-            <!-- biome-ignore lint/a11y/noStaticElementInteractions: Captures the focused textarea's keys before ChatPrompt handles them; this wrapper is not a control. -->
-            <div @keydown.capture="onCommandKey">
-              <UChatPrompt
-                ref="promptRef"
-                v-model="input"
-                :disabled="!loaded || starting"
-                variant="naked"
-                :rows="1"
-                :maxrows="8"
-                placeholder="Message Pippo…"
-                aria-autocomplete="list"
-                tabindex="0"
-                :aria-controls="menuOpen ? listId : undefined"
-                :aria-activedescendant="menuOpen ? `${listId}-${activeCommand}` : undefined"
-                @focus="promptFocused = true"
-                @blur="promptFocused = false"
-                class="prompt-surface"
-                :ui="{
-            body: 'items-center gap-2 px-1',
-            base: 'px-2 py-1.5 text-base/6',
-            footer: 'flex items-center justify-between gap-2 px-1 pt-1',
-          }"
-                @submit="onSubmit"
-              >
-                <template #footer>
-                  <ModelPicker
-                    v-model:open="modelPickerOpen"
-                    :conversation-id="id ?? undefined"
-                  />
-                  <UChatPromptSubmit
-                    :status="status==='error' && input.trim() || starting ? 'ready':status"
-                    :disabled="!loaded || locked || !input.trim() || !hasModel"
-                    class="rounded-xl"
-                    @stop="stop"
-                    @reload="regenerate"
-                  />
-                </template>
-              </UChatPrompt>
-            </div>
-          </template>
-          <template #content>
-            <SlashCommandMenu
-              :items="matches"
-              :active="activeCommand"
-              :list-id="listId"
-              @hover="activeCommand = $event"
-              @select="selectCommand"
-            />
-          </template>
-        </UPopover>
-
-        <p
-          class="chat-hint mt-2 flex h-4 items-center justify-center gap-1.5 text-[11px] text-dimmed"
-          :class="hintVisible ? 'opacity-100' : 'opacity-0'"
-          aria-hidden="true"
-        >
-          <UKbd value="enter" size="sm" />
-          <span>to send</span>
-          <span class="mx-1">·</span>
-          <UKbd value="shift" size="sm" />
-          <UKbd value="enter" size="sm" />
-          <span>for a new line</span>
-        </p>
+        <ChatComposer
+          ref="promptRef"
+          v-model="input"
+          v-model:model-open="modelPickerOpen"
+          :context-key="contextKey"
+          :conversation-id="id"
+          :ready="loaded"
+          :starting="starting"
+          :locked="locked"
+          :has-model="hasModel"
+          :empty="showHero"
+          :autofocus-prompt="!!props.draftId"
+          :status="status"
+          :command-context="commandContext"
+          :execute="executeCommand"
+          @submit="onSubmit"
+          @stop="stop"
+          @reload="regenerate"
+        />
       </div>
     </div>
   </div>
@@ -632,22 +453,21 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
 
 <style scoped>
 .chat-dock {
-  transition: opacity 200ms ease;
+  transition: opacity var(--motion-normal) var(--ease-soft);
 }
 .chat-dock[data-animate="true"] {
   transition:
-    opacity 200ms ease,
-    translate 450ms cubic-bezier(0.22, 1, 0.36, 1);
+    opacity var(--motion-normal) var(--ease-soft),
+    translate var(--motion-dock) var(--ease-soft);
 }
-.chat-dock-fade,
-.chat-hint {
-  transition: opacity 250ms ease;
+.chat-dock-fade {
+  transition: opacity var(--motion-layout) var(--ease-soft);
 }
 .chat-hero-enter-active,
 .chat-hero-leave-active {
   transition:
-    opacity 250ms ease,
-    transform 250ms ease;
+    opacity var(--motion-normal) var(--ease-soft),
+    transform var(--motion-normal) var(--ease-soft);
 }
 .chat-hero-enter-from,
 .chat-hero-leave-to {
@@ -655,7 +475,7 @@ onBeforeUnmount(() => drafts.set(draftKey, input.value));
   transform: translateY(-8px);
 }
 .chat-messages-enter-active {
-  transition: opacity 300ms ease 150ms;
+  transition: opacity var(--motion-normal) var(--ease-soft) var(--motion-fast);
 }
 .chat-messages-enter-from {
   opacity: 0;

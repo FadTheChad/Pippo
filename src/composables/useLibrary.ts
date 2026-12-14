@@ -5,6 +5,7 @@ import { notifyError } from "../lib/notify";
 import { discardBookDrafts } from "./useNoteDraft";
 import { useNoteJobs } from "./useNoteJobs";
 import { useShell } from "./useShell";
+import { forgetBookContext } from "./useStudyState";
 import { useTabs } from "./useTabs";
 
 export type { BookDto };
@@ -13,10 +14,12 @@ export type ImportingBook = {
   id: number;
   path: string;
   fileName: string;
+  status: "Queued" | "Importing";
 };
 
 const books = ref<BookDto[]>([]);
 const importing = ref<ImportingBook[]>([]);
+const rowKeys = new Map<string, number>();
 const loaded = ref(false);
 const loading = ref(false);
 const loadError = ref(false);
@@ -43,6 +46,19 @@ function upsert(book: BookDto) {
   sortBooks();
 }
 
+async function refreshNoteCount(id: string) {
+  const book = books.value.find((b) => b.id === id);
+  if (!book) return;
+  try {
+    const r = await commands.bookNoteCount(id);
+    if (r.status === "error") throw r.error;
+    const current = books.value.find((b) => b.id === id);
+    if (current) current.noteCount = r.data;
+  } catch (e) {
+    notifyError("Could not refresh note count", e);
+  }
+}
+
 async function load() {
   loading.value = true;
   loadError.value = false;
@@ -67,18 +83,22 @@ function fileName(path: string) {
 }
 
 async function importPaths(paths: string[]) {
-  const jobs = paths.filter(Boolean).map((path) => ({
+  const jobs = paths.filter(Boolean).map<ImportingBook>((path) => ({
     id: ++importId,
     path,
     fileName: fileName(path),
+    status: "Queued",
   }));
   importing.value.push(...jobs);
 
   const imported: BookDto[] = [];
   for (const job of jobs) {
+    const pending = importing.value.find((i) => i.id === job.id);
+    if (pending) pending.status = "Importing";
     try {
       const result = await commands.importBook(job.path);
       if (result.status === "error") throw result.error;
+      rowKeys.set(result.data.id, job.id);
       upsert(result.data);
       imported.push(result.data);
     } catch (error) {
@@ -128,6 +148,8 @@ async function remove(id: string) {
     // Navigate first so the book page never races its own deletion.
     useNoteJobs().discardBook(id);
     discardBookDrafts(id);
+    forgetBookContext(id);
+    rowKeys.delete(id);
     await useTabs().closeBook(id);
     books.value = books.value.filter((book) => book.id !== id);
     return true;
@@ -189,7 +211,9 @@ async function confirmRename() {
 export function useLibrary() {
   return {
     books,
+    refreshNoteCount,
     importing,
+    rowKey: (id: string) => rowKeys.get(id) ?? id,
     loaded,
     loading,
     loadError,

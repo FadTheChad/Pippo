@@ -3,6 +3,7 @@ import { useMediaQuery } from "@vueuse/core";
 import { useSettings } from "../composables/useSettings";
 import SettingsAbout from "./SettingsAbout.vue";
 import SettingsGeneral from "./SettingsGeneral.vue";
+import SettingsLibrary from "./SettingsLibrary.vue";
 import SettingsProviders from "./SettingsProviders.vue";
 import SettingsThemes from "./SettingsThemes.vue";
 
@@ -16,7 +17,7 @@ const sections = [
     slot: "general" as const,
   },
   {
-    label: "Themes",
+    label: "Appearance",
     icon: "i-lucide-palette",
     value: "themes",
     slot: "themes" as const,
@@ -26,6 +27,12 @@ const sections = [
     icon: "i-lucide-plug",
     value: "providers",
     slot: "providers" as const,
+  },
+  {
+    label: "Library",
+    icon: "i-lucide-book-open",
+    value: "library",
+    slot: "library" as const,
   },
   {
     label: "About",
@@ -56,6 +63,7 @@ const sections = [
         <template #themes><SettingsThemes /></template>
         <template #about><SettingsAbout /></template>
         <template #providers><SettingsProviders /></template>
+        <template #library><SettingsLibrary /></template>
       </UTabs>
     </template>
   </UModal>

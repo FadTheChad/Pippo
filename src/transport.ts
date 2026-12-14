@@ -3,8 +3,10 @@ import type { ChatTransport, UIMessage, UIMessageChunk } from "ai";
 import {
   type AppError,
   commands,
+  type LibraryScope,
   type ModelRef,
   type StreamEvent,
+  type StudySource,
 } from "./bindings";
 import { parseJsonOr } from "./lib/messages";
 
@@ -210,6 +212,10 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
     private getConversationId: () => string,
     private getModel: () => ModelRef | null,
     private onTitle?: (title: string) => void,
+    private getSources: () => {
+      library: LibraryScope;
+      source: StudySource | null;
+    } = () => ({ library: { mode: "off" }, source: null }),
   ) {}
 
   async sendMessages({
@@ -321,6 +327,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
             text,
             userMessageId: user.id,
             replace: messageId === user.id,
+            ...this.getSources(),
             assistantMessageId,
             model,
           },

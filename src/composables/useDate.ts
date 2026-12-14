@@ -48,7 +48,9 @@ export function groupByDate<T extends Datable>(
   for (const item of items) {
     if (item.pinned) continue;
     const bucket = dateBucket(item.updatedAt ?? item.createdAt, now);
-    buckets.set(bucket, [...(buckets.get(bucket) ?? []), item]);
+    const group = buckets.get(bucket);
+    if (group) group.push(item);
+    else buckets.set(bucket, [item]);
   }
   const groups: { label: string; items: T[] }[] = [];
   if (pinned.length) groups.push({ label: "Pinned", items: pinned });

@@ -33,7 +33,7 @@ const base =
     <button
       type="button"
       aria-label="Close"
-      :class="[base, 'hover:bg-red-600 hover:text-white']"
+      :class="[base, 'hover:bg-error hover:text-inverted']"
       @click="win.close()"
     >
       <UIcon name="i-lucide-x" class="size-4" />

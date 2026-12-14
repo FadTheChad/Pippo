@@ -343,6 +343,7 @@ mod tests {
             end_page: 1,
             text: text.into(),
             char_count: text.chars().count() as i64,
+            page_starts: None,
         }
     }
 

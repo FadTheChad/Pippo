@@ -30,7 +30,8 @@ async fn connect(url: &str) -> AppResult<Db> {
             models::Book,
             models::BookSection,
             models::Note,
-            models::NotePart
+            models::NotePart,
+            models::ReplyVariant
         ))
         .connect(url)
         .await?)

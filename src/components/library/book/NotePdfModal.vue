@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import { save } from "@tauri-apps/plugin-dialog";
-import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { useStyleTag, watchDebounced } from "@vueuse/core";
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import {
@@ -10,8 +8,8 @@ import {
   type PdfThemeInfo,
 } from "../../../bindings";
 import { loadThemes, usePdfExport } from "../../../composables/usePdfExport";
-import { exportFileName } from "../../../lib/notes";
-import { notify, notifyError } from "../../../lib/notify";
+import { exported } from "../../../lib/export";
+import { notifyError } from "../../../lib/notify";
 import { errorText } from "../../../transport";
 
 const props = defineProps<{ note: NoteDto }>();
@@ -24,6 +22,7 @@ const { css: recolor } = useStyleTag("", { id: "pdf-preview-recolor" });
 const loading = ref(false);
 const saving = ref(false);
 const previewError = ref("");
+const themeError = ref("");
 const revision = ref(0);
 type Choice<T> = { label: string; value: T };
 const typefaces: Choice<PdfOptions["typeface"]>[] = [
@@ -82,19 +81,19 @@ watch(
   queuePreview,
   { immediate: true },
 );
-watch(
-  open,
-  (isOpen) => {
-    if (!isOpen || themes.value.length) return;
-    loadThemes().then(
-      (items) => {
-        themes.value = items;
-      },
-      (error) => notifyError("Could not load PDF themes", error),
-    );
-  },
-  { immediate: true },
-);
+function fetchThemes() {
+  if (!open.value || themes.value.length) return;
+  themeError.value = "";
+  loadThemes().then(
+    (items) => {
+      themes.value = items;
+    },
+    (error) => {
+      themeError.value = errorText(error);
+    },
+  );
+}
+watch(open, fetchThemes, { immediate: true });
 watchDebounced(
   revision,
   async (request) => {
@@ -122,31 +121,14 @@ onScopeDispose(() => {
 async function savePdf() {
   if (saving.value) return;
   saving.value = true;
-  const { id, title } = props.note;
+  const { id } = props.note;
   const selected = { ...options.value };
   try {
-    const path = await save({
-      defaultPath: exportFileName(title, "pdf"),
-      filters: [{ name: "PDF", extensions: ["pdf"] }],
-    });
-    if (!path) return;
-    const result = await commands.exportNotePdf(id, selected, path);
+    const result = await commands.exportNotePdf(id, selected);
     if (result.status === "error") throw result.error;
+    if (!result.data) return;
     open.value = false;
-    notify({
-      title: "PDF saved",
-      description: path,
-      color: "success",
-      actions: [
-        {
-          label: "Show in folder",
-          onClick: () =>
-            revealItemInDir(path).catch((error) =>
-              notifyError("Could not show PDF in folder", error),
-            ),
-        },
-      ],
-    });
+    exported("PDF saved", result.data);
   } catch (error) {
     notifyError("Could not export PDF", error);
   } finally {
@@ -167,9 +149,15 @@ async function savePdf() {
       <section
         aria-label="PDF preview"
         :aria-busy="loading"
-        class="min-h-0 overflow-y-auto bg-muted p-4 sm:p-6"
+        class="min-h-0 overflow-hidden bg-muted p-4 sm:p-6"
       >
-        <div class="mx-auto grid max-w-[560px] gap-4">
+        <div class="mx-auto flex h-full max-w-[560px] flex-col gap-4">
+          <UAlert
+            v-if="themeError"
+            title="Could not load PDF themes"
+            :description="themeError"
+            :actions="[{label:'Retry',onClick:fetchThemes}]"
+          />
           <UAlert
             v-if="previewError"
             color="error"
@@ -179,25 +167,26 @@ async function savePdf() {
             :actions="[{ label: 'Try again', onClick: queuePreview }]"
           />
           <USkeleton
-            v-if="(loading && !pages.length) || !themes.length"
+            v-if="!themeError && ((loading && !pages.length) || !themes.length)"
             class="aspect-[1/1.414] w-full rounded-none motion-reduce:animate-none"
           />
-          <div
-            v-else
-            class="pdf-preview grid gap-4 transition-opacity duration-150 ease-(--ease-soft) motion-reduce:transition-none"
+          <UScrollArea
+            v-else-if="themes.length"
+            v-slot="{item,index}"
+            :items="pages"
+            :virtualize="{estimateSize:792,gap:16,overscan:1}"
+            class="pdf-preview min-h-0 flex-1 transition-opacity duration-150 ease-(--ease-soft) motion-reduce:transition-none"
             :class="{ 'opacity-50': loading || previewError }"
             :style="palette"
           >
             <!-- Rust-generated SVG: glyph outlines, shapes and http(s)/mailto links only. -->
             <div
-              v-for="(svg, index) in pages"
-              :key="index"
               role="img"
               :aria-label="`Page ${index + 1}`"
               class="pdf-page ring-1 ring-default [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
-              v-html="svg"
+              v-html="item"
             />
-          </div>
+          </UScrollArea>
         </div>
       </section>
       <div
@@ -274,7 +263,7 @@ async function savePdf() {
         <UButton
           label="Save PDF"
           :loading="saving"
-          :disabled="loading || !!previewError || !pages.length"
+          :disabled="loading || !!previewError || !themes.length || !pages.length"
           @click="savePdf"
         />
       </div>
@@ -287,7 +276,6 @@ async function savePdf() {
    switch only repaints what is visible. Colours switch at once: animating
    fills on every glyph costs more than it is worth. */
 .pdf-page {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 792px;
+  width: 100%;
 }
 </style>

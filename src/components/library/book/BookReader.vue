@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import type { StageViewState } from "@embedpdf/plugin-stage/contract";
 import type { Viewer } from "@embedpdf/viewer-vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { useColorMode } from "@vueuse/core";
+import { useColorMode, usePreferredReducedMotion } from "@vueuse/core";
 import {
   computed,
   defineAsyncComponent,
@@ -10,6 +11,7 @@ import {
   watch,
 } from "vue";
 import type { SectionDto } from "../../../bindings";
+import { readerState } from "../../../composables/useStudyState";
 
 const props = defineProps<{
   bookId: string;
@@ -17,6 +19,7 @@ const props = defineProps<{
   section?: SectionDto | null;
   navigationRequest: number;
 }>();
+const emit = defineEmits<{ page: [number: number] }>();
 
 // Keep the PDF engine and its UI out of the initial chat bundle.
 const PDFViewer = defineAsyncComponent(async () => {
@@ -31,26 +34,77 @@ const source = computed(() => convertFileSrc(props.pdfPath));
 const features = { "documents.open": false, "documents.tabs": false };
 const viewer = shallowRef<Viewer | null>(null);
 let stopOpened: (() => void) | undefined;
+const workspace = readerState(props.bookId);
+const viewKey = `pippo:reading:${props.bookId}`;
+let initialized = false;
+let stopMotion: (() => void) | undefined;
+let stopPage: (() => void) | undefined;
+const reduced = usePreferredReducedMotion();
+function remember() {
+  const stage = viewer.value?.tryGet("stage");
+  if (initialized && stage) {
+    try {
+      localStorage.setItem(viewKey, JSON.stringify(stage.getViewState()));
+    } catch {
+      /* storage unavailable */
+    }
+  }
+}
 
 function goToSection() {
-  const page = Math.max(1, props.section?.startPage ?? 1);
-  viewer.value?.tryGet("stage")?.goToPage(page - 1);
+  const stage = viewer.value?.tryGet("stage");
+  if (!stage) return;
+  const page = workspace.page ?? props.section?.startPage ?? 1;
+  stage.goToPage(Math.max(0, page - 1));
+  workspace.page = null;
 }
 
 function onReady(ready: Viewer) {
   stopOpened?.();
   viewer.value = ready;
   // Section clicks can arrive before the engine has opened the document.
-  stopOpened = ready.documents.onOpened(goToSection);
-  goToSection();
+  function initialize() {
+    const stage = ready.tryGet("stage");
+    if (!stage?.getPageCount() || initialized) return;
+    initialized = true;
+    stopMotion = stage.onMotionEnded(remember);
+    stopPage = stage.onPageChanged((e) => emit("page", e.pageIndex + 1));
+    if (reduced.value === "reduce")
+      stage.updateSettings({ scrollBehavior: "instant" });
+    if (workspace.page === null) {
+      try {
+        const saved: StageViewState | null = JSON.parse(
+          localStorage.getItem(viewKey) ?? "null",
+        );
+        if (saved && Number.isInteger(saved.pageIndex)) {
+          stage.applyViewState(
+            reduced.value === "reduce"
+              ? { ...saved, scrollBehavior: "instant" }
+              : saved,
+          );
+          return;
+        }
+      } catch {
+        /* no saved position */
+      }
+    }
+    goToSection();
+  }
+  stopOpened = ready.documents.onOpened(initialize);
+  initialize();
 }
 
 watch(
-  () => [props.navigationRequest, props.section?.id, props.section?.startPage],
-  goToSection,
+  () => props.navigationRequest,
+  () => {
+    if (initialized && workspace.page !== null) goToSection();
+  },
 );
 
 onBeforeUnmount(() => {
+  remember();
+  stopMotion?.();
+  stopPage?.();
   stopOpened?.();
   viewer.value = null;
 });

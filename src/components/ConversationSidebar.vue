@@ -15,6 +15,9 @@ const {
   searchError,
   retrySearch,
   visibleConversations,
+  loadError,
+  load,
+  loaded,
   create,
 } = useConversations();
 const { openSettings } = useSettings();
@@ -48,7 +51,7 @@ function clearSearch(event: KeyboardEvent) {
     :default-size="18"
     :max-size="30"
     :ui="{
-      root: 'min-h-0 bg-muted',
+      root: 'pippo-sidebar min-h-0 bg-muted',
       body: 'gap-3 overflow-hidden p-3',
       header: 'px-3',
       footer: 'border-t border-default p-3',
@@ -106,7 +109,7 @@ function clearSearch(event: KeyboardEvent) {
         color="neutral"
         variant="ghost"
         icon="i-lucide-search"
-        aria-label="Search chats"
+        aria-label="Search workspace"
         square
         block
         @click="paletteOpen = true"
@@ -142,7 +145,14 @@ function clearSearch(event: KeyboardEvent) {
 
       <UScrollArea v-if="!collapsed" class="-mx-1 min-h-0 flex-1 px-1">
         <UAlert
-          v-if="searchError"
+          v-if="loadError"
+          title="Could not load chats"
+          color="error"
+          variant="subtle"
+          :actions="[{label:'Retry',onClick:load}]"
+        />
+        <UAlert
+          v-else-if="searchError"
           title="Search failed"
           :description="searchError"
           color="error"
@@ -155,7 +165,7 @@ function clearSearch(event: KeyboardEvent) {
           role="status"
         >
           {{
-            searching ? "Searching chats…" : search.trim() ? `No results for “${search.trim()}”` : "No chats yet"
+            searching ? "Searching chats…" : !loaded ? 'Loading chats…' : search.trim() ? `No results for “${search.trim()}”` : "No chats yet"
           }}
         </p>
         <section v-for="g in groups" :key="g.label" class="mb-3">

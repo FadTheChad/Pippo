@@ -72,6 +72,7 @@ fn load_sync(path: &Path, book_id: String) -> AppResult<BookImport> {
                 .end_page(draft.end_page)
                 .char_count(draft.text.chars().count() as i64)
                 .text(draft.text)
+                .page_starts(Some(toasty::Json(draft.page_starts)))
         })
         .collect();
     let file_name = path

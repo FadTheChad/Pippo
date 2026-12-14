@@ -19,6 +19,12 @@
     "JetBrains Mono Variable", "JetBrains Mono", "Fira Code", ui-monospace,
     SFMono-Regular, Menlo, monospace;
   --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-fast: 120ms;
+  --motion-normal: 180ms;
+  --motion-layout: 240ms;
+  --motion-dock: 420ms;
+  --motion-pulse: 1.4s;
+  --motion-breathe: 5s;
 
   /* neutral: warm greys */
   --color-warm-50: #f7f3ea;
@@ -154,12 +160,12 @@
   --ui-border-inverted: var(--surface-ink);
   --ui-text-muted: color-mix(
     in srgb,
-    var(--surface-ink) 72%,
+    var(--surface-ink) 82%,
     var(--surface-canvas)
   );
   --ui-text-dimmed: color-mix(
     in srgb,
-    var(--surface-ink) 55%,
+    var(--surface-ink) 80%,
     var(--surface-canvas)
   );
   --ui-primary: var(--surface-accent);
@@ -315,30 +321,44 @@ body {
 }
 /* The floating prompt shell shared by chat and note composer. */
 @utility prompt-surface {
-  @apply acrylic pointer-events-auto rounded-2xl px-3 py-2.5 shadow-xl shadow-black/5 ring ring-default/80 transition-shadow duration-200 focus-within:shadow-2xl has-[textarea:focus-visible]:ring-primary/60 dark:shadow-black/25;
+  @apply acrylic pointer-events-auto rounded-xl px-3 py-2.5 shadow-lg ring ring-default transition-shadow has-[textarea:focus-visible]:ring-primary;
+  --tw-shadow-color: color-mix(in srgb, var(--surface-ink) 12%, transparent);
 }
 .pippo-rise,
 .fade-in {
-  animation: pippo-rise 0.22s var(--ease-soft) both;
+  animation: pippo-rise var(--motion-normal) var(--ease-soft) both;
 }
 /* Streaming indicator on tabs and sidebar rows. */
 .pippo-pulse {
-  animation: pippo-pulse 1.4s ease-in-out infinite;
+  animation: pippo-pulse var(--motion-pulse) ease-in-out infinite;
 }
 /* The empty chat's mark, slowly breathing. */
 .pippo-breathe {
-  animation: pippo-breathe 5s ease-in-out infinite;
+  animation: pippo-breathe var(--motion-breathe) ease-in-out infinite;
 }
 /* Cross-fade between tab pages. */
-.pippo-page-enter-active {
-  transition: opacity 180ms var(--ease-soft);
+.pippo-page-enter-active,
+.pippo-page-leave-active {
+  transition: opacity var(--motion-normal) var(--ease-soft);
 }
-.pippo-page-enter-from {
+.pippo-page-enter-from,
+.pippo-page-leave-to {
   opacity: 0;
 }
-/* The old page goes at once, so two pages never share the panel. */
 .pippo-page-leave-active {
-  display: none;
+  pointer-events: none;
+}
+.pippo-sidebar:not([data-dragging="true"]) {
+  transition:
+    width var(--motion-layout) var(--ease-soft),
+    background-color var(--motion-normal);
+}
+.pippo-sidebar [data-slot="label"] {
+  animation: pippo-rise var(--motion-fast) var(--ease-soft);
+}
+.theme-changing
+  :is(body, #app, .bg-default, .bg-muted, .bg-elevated, .prompt-surface) {
+  transition: background-color var(--motion-normal) var(--ease-soft);
 }
 @media (prefers-reduced-motion: reduce) {
   .pippo-rise,
@@ -349,6 +369,16 @@ body {
   }
   .pippo-page-enter-active {
     transition: none;
+  }
+  *,
+  *::before,
+  *::after {
+    /* biome-ignore lint/complexity/noImportantStyles: The user's motion preference also applies to library animations. */
+    animation: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: Override inline and component transitions in reduced motion. */
+    transition: none !important;
+    /* biome-ignore lint/complexity/noImportantStyles: User preference overrides component scrolling styles. */
+    scroll-behavior: auto !important;
   }
 }
 @keyframes pippo-pulse {

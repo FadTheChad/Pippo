@@ -1,5 +1,5 @@
 use super::{like_contains, new_id, now_ms, required, run};
-use crate::db::models::{Conversation, Message, MessagePart, MessageRole};
+use crate::db::models::{Conversation, Message, MessagePart, MessageRole, ReplyVariant};
 use crate::error::{AppError, AppResult};
 use toasty::{schema::Load, stmt::Type, Db, Json};
 
@@ -84,6 +84,10 @@ pub async fn list_messages(db: &Db, conversation_id: &str) -> AppResult<Vec<Mess
 /// Deletes a conversation and all of its messages atomically.
 pub async fn delete_conversation(db: &Db, id: &str) -> AppResult<()> {
     super::transaction(db, async move |tx| {
+        ReplyVariant::filter_by_conversation_id(id)
+            .delete()
+            .exec(tx)
+            .await?;
         Message::filter_by_conversation_id(id)
             .delete()
             .exec(tx)
@@ -149,45 +153,105 @@ pub async fn replace_exchange(
     parts: Vec<MessagePart>,
 ) -> AppResult<()> {
     super::transaction(db, async move |tx| {
-        let mut user = Message::filter_by_id(user_id)
+        replace_in(tx, conversation_id, user_id, text, reply_id, parts).await
+    })
+    .await
+}
+
+async fn replace_in(
+    tx: &mut toasty::Transaction<'_>,
+    conversation_id: &str,
+    user_id: &str,
+    text: String,
+    reply_id: String,
+    parts: Vec<MessagePart>,
+) -> AppResult<()> {
+    let mut user = Message::filter_by_id(user_id)
+        .first()
+        .exec(tx)
+        .await?
+        .filter(|m| m.conversation_id == conversation_id && m.role == MessageRole::User)
+        .ok_or_else(|| AppError::NotFound("message".into()))?;
+    let sequence = user
+        .sequence
+        .ok_or_else(|| AppError::Database("Missing message sequence".into()))?;
+    let f = Message::fields();
+    let later = Message::filter(
+        f.conversation_id()
+            .eq(conversation_id)
+            .and(f.sequence().gt(Some(sequence))),
+    )
+    .exec(tx)
+    .await?;
+    for message in later {
+        if message.role != MessageRole::Assistant {
+            return Err(AppError::Invalid(
+                "Conversation changed. Reopen it and try again.".into(),
+            ));
+        }
+        let original = user
+            .parts
+            .iter()
+            .filter_map(|p| match p {
+                MessagePart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<String>();
+        ReplyVariant::create()
+            .id(&message.id)
+            .conversation_id(conversation_id)
+            .user_id(user_id)
+            .user_text(original)
+            .parts(message.parts)
+            .created_at(message.created_at)
+            .exec(tx)
+            .await?;
+        Message::filter_by_id(&message.id).delete().exec(tx).await?;
+    }
+    user.update()
+        .parts(Json(vec![MessagePart::Text { text }]))
+        .exec(tx)
+        .await?;
+    Message::create()
+        .id(reply_id)
+        .conversation_id(conversation_id)
+        .role(MessageRole::Assistant)
+        .sequence(Some(sequence + 1))
+        .parts(Json(parts))
+        .created_at(now_ms())
+        .exec(tx)
+        .await?;
+    Ok(())
+}
+
+pub async fn reply_variants(db: &Db, chat: &str, user: &str) -> AppResult<Vec<String>> {
+    let f = ReplyVariant::fields();
+    run(
+        db,
+        ReplyVariant::filter(f.conversation_id().eq(chat).and(f.user_id().eq(user)))
+            .order_by((f.created_at().desc(), f.id().desc()))
+            .select(f.id()),
+    )
+    .await
+}
+pub async fn restore_variant(db: &Db, chat: &str, user: &str, id: &str) -> AppResult<()> {
+    super::transaction(db, async move |tx| {
+        let variant = ReplyVariant::filter_by_id(id)
             .first()
             .exec(tx)
             .await?
-            .filter(|m| m.conversation_id == conversation_id && m.role == MessageRole::User)
-            .ok_or_else(|| AppError::NotFound("message".into()))?;
-        let sequence = user
-            .sequence
-            .ok_or_else(|| AppError::Database("Missing message sequence".into()))?;
-        let f = Message::fields();
-        let later = Message::filter(
-            f.conversation_id()
-                .eq(conversation_id)
-                .and(f.sequence().gt(Some(sequence))),
+            .filter(|v| v.conversation_id == chat && v.user_id == user)
+            .ok_or_else(|| AppError::NotFound("reply version".into()))?;
+        ReplyVariant::filter_by_id(id).delete().exec(tx).await?;
+        replace_in(
+            tx,
+            chat,
+            user,
+            variant.user_text,
+            variant.id,
+            variant.parts.0,
         )
-        .exec(tx)
-        .await?;
-        for message in later {
-            if message.role != MessageRole::Assistant {
-                return Err(AppError::Invalid(
-                    "Conversation changed. Reopen it and try again.".into(),
-                ));
-            }
-            Message::filter_by_id(&message.id).delete().exec(tx).await?;
-        }
-        user.update()
-            .parts(Json(vec![MessagePart::Text { text }]))
-            .exec(tx)
-            .await?;
-        Message::create()
-            .id(reply_id)
-            .conversation_id(conversation_id)
-            .role(MessageRole::Assistant)
-            .sequence(Some(sequence + 1))
-            .parts(Json(parts))
-            .created_at(now_ms())
-            .exec(tx)
-            .await?;
-        Ok(())
+        .await
     })
     .await
 }

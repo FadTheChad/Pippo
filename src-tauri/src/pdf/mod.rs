@@ -366,6 +366,13 @@ A #link("https://example.org")[reference] and $x^2$.
     }
 
     #[test]
+    fn offline_font_covers_multilingual_notes() {
+        let mut doc = note();
+        doc.title = "植物学".into();
+        doc.markdown = "## 葉と根\n\n植物生长。 한국어".into();
+        assert!(export(&doc, &options()).unwrap().starts_with(b"%PDF"));
+    }
+    #[test]
     fn preview_and_export_share_paginated_markdown() {
         let mut doc = note();
         doc.markdown = format!(

@@ -72,6 +72,20 @@ pub async fn get_section(db: &Db, id: &str) -> AppResult<BookSection> {
     required(db, BookSection::filter_by_id(id).first(), "section").await
 }
 
+pub async fn child_sections(db: &Db, book: &str, parent: &str) -> AppResult<Vec<BookSection>> {
+    let f = BookSection::fields();
+    run(
+        db,
+        BookSection::filter(
+            f.book_id()
+                .eq(book)
+                .and(f.parent_id().eq(Some(parent.to_owned()))),
+        )
+        .order_by(f.position().asc()),
+    )
+    .await
+}
+
 /// Commit metadata and all extracted sections together, returning the persisted book.
 pub async fn insert_book(
     db: &Db,

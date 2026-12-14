@@ -94,6 +94,15 @@ pub async fn list_books(db: State<'_, Db>) -> AppResult<Vec<BookDto>> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn book_note_count(id: String, db: State<'_, Db>) -> AppResult<u32> {
+    repo::note_count(&db, &id)
+        .await?
+        .try_into()
+        .map_err(|_| crate::error::AppError::Database("Invalid note count".into()))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn import_book(path: String, app: AppHandle, db: State<'_, Db>) -> AppResult<BookDto> {
     let source = std::path::PathBuf::from(path);
     let id = repo::new_id();

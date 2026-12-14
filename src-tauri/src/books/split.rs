@@ -9,6 +9,8 @@ pub struct DraftSection {
     pub start_page: i64,
     pub end_page: i64,
     pub text: String,
+    /// UTF-8 byte offset of each non-empty source page in this section's own text.
+    pub page_starts: Vec<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -35,13 +37,15 @@ pub fn split(pages: &[String], outline: &[(String, usize, usize)]) -> Vec<DraftS
         .map(|(index, _)| {
             let start = index * 20 + 1;
             let end = (start + 19).min(pages.len());
+            let (text, page_starts) = page_text(pages, start, end);
             DraftSection {
                 parent: None,
                 depth: 0,
                 title: format!("Pages {start}–{end}"),
                 start_page: start as i64,
                 end_page: end as i64,
-                text: page_text(pages, start, end),
+                text,
+                page_starts,
             }
         })
         .collect()
@@ -107,21 +111,13 @@ fn from_entries(pages: &[String], entries: Vec<Entry>) -> Vec<DraftSection> {
         } else {
             None
         };
-        let own_end = if entry.depth == 0 {
-            entries[index + 1..]
-                .iter()
-                .take_while(|next| next.depth != 0)
-                .find(|next| next.depth == 1)
-                .map_or(entry.end, |child| {
-                    child.start.saturating_sub(1).max(entry.start - 1)
-                })
-        } else {
-            entry.end
-        };
-        let text = if own_end >= entry.start {
+        let own_end = entries
+            .get(index + 1)
+            .map_or(entry.end, |next| next.start.saturating_sub(1));
+        let (text, page_starts) = if own_end >= entry.start {
             page_text(pages, entry.start, own_end.min(entry.end))
         } else {
-            String::new()
+            (String::new(), Vec::new())
         };
         let position = sections.len();
         sections.push(DraftSection {
@@ -131,6 +127,7 @@ fn from_entries(pages: &[String], entries: Vec<Entry>) -> Vec<DraftSection> {
             start_page: entry.start as i64,
             end_page: entry.end as i64,
             text,
+            page_starts,
         });
         if entry.depth == 0 {
             current_chapter = Some(position);
@@ -233,8 +230,8 @@ pub(crate) fn is_heading(line: &str) -> bool {
 }
 
 fn add_front_matter(pages: &[String], end: usize, sections: &mut Vec<DraftSection>) {
-    let text = page_text(pages, 1, end);
-    if text.chars().filter(|c| !c.is_whitespace()).count() > 500 {
+    let (text, page_starts) = page_text(pages, 1, end);
+    if !text.is_empty() {
         sections.push(DraftSection {
             parent: None,
             depth: 0,
@@ -242,17 +239,26 @@ fn add_front_matter(pages: &[String], end: usize, sections: &mut Vec<DraftSectio
             start_page: 1,
             end_page: end as i64,
             text,
+            page_starts,
         });
     }
 }
 
-fn page_text(pages: &[String], start: usize, end: usize) -> String {
-    pages[start - 1..end]
-        .iter()
-        .map(|page| page.trim())
-        .filter(|page| !page.is_empty())
-        .collect::<Vec<_>>()
-        .join("\n\n")
+fn page_text(pages: &[String], start: usize, end: usize) -> (String, Vec<(usize, usize)>) {
+    let mut text = String::new();
+    let mut spans = Vec::new();
+    for (i, p) in pages[start - 1..end].iter().enumerate() {
+        let p = p.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str("\n\n");
+        }
+        spans.push((text.len(), i + start));
+        text.push_str(p);
+    }
+    (text, spans)
 }
 
 #[cfg(test)]
@@ -294,7 +300,9 @@ mod tests {
             outline_entry("One B", 2, 6),
             outline_entry("Two", 1, 8),
         ];
-        let sections = split(&pages(9), &outline);
+        let mut source = pages(9);
+        source[0].clear();
+        let sections = split(&source, &outline);
         assert_eq!(sections.len(), 4);
         assert_eq!((sections[0].start_page, sections[0].end_page), (2, 7));
         assert_eq!(sections[0].text, "page 2\n\npage 3");
@@ -313,7 +321,9 @@ mod tests {
             outline_entry("bad too", 2, 99),
             outline_entry("One", 1, 2),
         ];
-        let sections = split(&pages(5), &outline);
+        let mut source = pages(5);
+        source[0].clear();
+        let sections = split(&source, &outline);
         assert_eq!(
             sections
                 .iter()
@@ -333,13 +343,16 @@ mod tests {
         assert_eq!(sections[0].title, "Front matter");
         assert_eq!(sections[0].parent, None);
         assert_eq!(sections[1].parent, None);
-        let sections = split(&pages(3), &outline);
+        let mut source = pages(3);
+        source[0].clear();
+        let sections = split(&source, &outline);
         assert_eq!(sections[0].title, "One");
     }
 
     #[test]
     fn heuristic_recognizes_chapters_and_short_numbered_headings() {
         let mut text = pages(6);
+        text[0].clear();
         text[1] = "Preface\nChapter IV: Beginning\nbody".into();
         text[3] = "12. Éclairage\nbody".into();
         let sections = split(&text, &[]);

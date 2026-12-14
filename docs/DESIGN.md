@@ -45,12 +45,14 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 
 ## Notes view
 
-- The note header (title, status line, actions, progress) stays fixed; only the body scrolls.
+- The note header (title, status line, actions, progress) stays fixed; only the body scrolls. One bar counts completed sections; a single section is indeterminate. Continue notes resumes at the last completed part. Keep in-progress edits when changing tabs or notes.
 - While generating, the status line reads "Thinking · n of m" or "Writing notes · n of m". Reasoning is a collapsed "Thinking…" row above the body that disappears when text starts. It is never saved.
 - A failed note shows one inline error with the stored reason; a toast appears only for notes you are not looking at.
 - Math in notes and chat renders with KaTeX and inherits the text colour; long display formulas scroll sideways.
 
 ## Tabs
+
+The reading pane owns its available width. Below 620px the chapter rail becomes an overlay. Opening a note or a book citation preserves the source page and zoom. Ask about a section or a note opens a new chat scoped to its book. The composer shows the attached source and its library scope separately. Global search includes chats, book titles, notes and actions.
 
 There is no pinned home tab. Tab kinds: `draft`, `chat`, `library`, `book`.
 
@@ -138,7 +140,7 @@ Calm and short. Shared easing: `--ease-soft: cubic-bezier(0.22, 1, 0.36, 1)`.
 | Tab grow in / shrink out | ~250ms | Width and opacity |
 | Tab reorder | ~250ms | Slide by drag |
 | Page cross-fade between tabs | ~180ms | Opacity only, keyed by tab |
-| Prompt dock glide (empty chat to chat) | ~450ms | Centre to bottom |
+| Prompt dock glide (empty chat to chat) | 420ms | Centre to bottom, independent of navigation |
 | `pippo-rise` | short | Fade in with a 3px rise; for content that appears |
 | `pippo-pulse` | looping | Streaming dot on tabs and sidebar rows |
 | `pippo-breathe` | slow loop | Subtle scale and opacity on the empty-state mark |

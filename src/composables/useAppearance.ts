@@ -1,5 +1,5 @@
 import { createGlobalState, useStorage } from "@vueuse/core";
-import { watchEffect } from "vue";
+import { watch, watchEffect } from "vue";
 
 export const themes = [
   {
@@ -31,6 +31,16 @@ export const themes = [
 
 export const useAppearance = createGlobalState(() => {
   const theme = useStorage("pippo-theme", "paper");
+  watch(
+    theme,
+    (_, __, cleanup) => {
+      const root = document.documentElement;
+      root.classList.add("theme-changing");
+      const t = setTimeout(() => root.classList.remove("theme-changing"), 220);
+      cleanup(() => clearTimeout(t));
+    },
+    { flush: "sync" },
+  );
   watchEffect(() => {
     document.documentElement.dataset.theme = themes.some(
       (item) => item.value === theme.value,

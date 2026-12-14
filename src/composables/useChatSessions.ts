@@ -5,17 +5,24 @@ import { commands } from "../bindings";
 import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
 import { notifyError } from "../lib/notify";
 import { errorText, TauriChatTransport } from "../transport";
+import { applyTitle, touch } from "./conversationState";
 import { useChatModel } from "./useChatModel";
-import { useConversations } from "./useConversations";
+import { chatContext } from "./useStudyState";
 
 function createSession(id: string, onIdle: () => void) {
-  const { applyTitle, touch } = useConversations();
   const { model, usable, remember } = useChatModel(id);
 
   const transport = new TauriChatTransport(
     () => id,
     () => model.value,
     (title) => applyTitle(id, title),
+    () => {
+      const context = chatContext(id);
+      return {
+        library: context.library,
+        source: context.attachment?.source ?? null,
+      };
+    },
   );
   let interrupted = false;
   const chat = useChat({
@@ -41,6 +48,46 @@ function createSession(id: string, onIdle: () => void) {
   );
   const locked = computed(() => busy.value || pending.value);
   const canSend = computed(() => loaded.value && !locked.value && usable.value);
+  const versions = ref<string[]>([]);
+  watch(
+    () => [loaded.value, locked.value, messages.value.at(-1)?.id] as const,
+    async ([ready, active], _, cleanup) => {
+      let current = true;
+      cleanup(() => {
+        current = false;
+      });
+      versions.value = [];
+      const user = lastWithRole(messages.value, "user");
+      if (
+        !ready ||
+        active ||
+        !user ||
+        messages.value.at(-1)?.role !== "assistant"
+      )
+        return;
+      try {
+        const result = await commands.replyVersions(id, user.id);
+        if (current && result.status === "ok") versions.value = result.data;
+      } catch (e) {
+        if (current) notifyError("Could not load reply versions", e);
+      }
+    },
+  );
+  async function restoreReply(version: string) {
+    const user = lastWithRole(messages.value, "user");
+    if (!user || locked.value || !versions.value.includes(version)) return;
+    pending.value = true;
+    try {
+      const r = await commands.restoreReply(id, user.id, version);
+      if (r.status === "error") throw r.error;
+      messages.value = r.data.map(toUiMessage);
+      clearError();
+    } catch (e) {
+      notifyError("Could not restore reply", e);
+    } finally {
+      pending.value = false;
+    }
+  }
 
   watch(locked, (active) => {
     if (!active) onIdle();
@@ -64,7 +111,10 @@ function createSession(id: string, onIdle: () => void) {
     return loading;
   }
 
-  async function guarded(task: () => Promise<void>) {
+  async function guarded(
+    task: () => Promise<void>,
+    keepUnpersistedInput = false,
+  ) {
     pending.value = true;
     try {
       interrupted = false;
@@ -73,8 +123,17 @@ function createSession(id: string, onIdle: () => void) {
       await transport.persisted;
       if (interrupted) {
         const stored = await commands.getMessages(id);
-        if (stored.status === "ok" && stored.data.length)
-          messages.value = stored.data.map(toUiMessage);
+        if (stored.status === "ok") {
+          const user = lastWithRole(messages.value, "user");
+          const authoritative = stored.data.map(toUiMessage);
+          if (
+            keepUnpersistedInput &&
+            user &&
+            !authoritative.some((m) => m.id === user.id)
+          )
+            authoritative.push(user);
+          messages.value = authoritative;
+        }
       }
     } catch (e) {
       notifyError("Could not send the message", e);
@@ -90,7 +149,7 @@ function createSession(id: string, onIdle: () => void) {
     void guarded(async () => {
       if (error.value) clearError();
       await chat.sendMessage({ text: t });
-    });
+    }, true);
     return true;
   }
 
@@ -130,6 +189,8 @@ function createSession(id: string, onIdle: () => void) {
     submit,
     resend,
     regenerate,
+    versions,
+    restoreReply,
   };
 }
 

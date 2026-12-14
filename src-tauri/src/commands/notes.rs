@@ -68,8 +68,42 @@ pub struct GenerateNote {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_notes(book_id: String, db: State<'_, Db>) -> AppResult<Vec<NoteDto>> {
-    Ok(repo::list_notes(&db, &book_id)
+pub async fn list_notes(book_id: String, db: State<'_, Db>) -> AppResult<Vec<NoteSummary>> {
+    Ok(repo::note_outline(&db, &book_id)
+        .await?
+        .into_iter()
+        .map(Into::into)
+        .collect())
+}
+
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub id: String,
+    pub book_id: String,
+    pub title: String,
+    pub status: NoteStatus,
+    #[specta(type=specta_typescript::Number)]
+    pub updated_at: i64,
+}
+impl From<repo::NoteOutline> for NoteSummary {
+    fn from((id, book_id, title, status, updated_at): repo::NoteOutline) -> Self {
+        Self {
+            id,
+            book_id,
+            title,
+            status,
+            updated_at,
+        }
+    }
+}
+#[tauri::command]
+#[specta::specta]
+pub async fn search_notes(query: String, db: State<'_, Db>) -> AppResult<Vec<NoteSummary>> {
+    if query.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(repo::find_notes(&db, query.trim())
         .await?
         .into_iter()
         .map(Into::into)
@@ -101,10 +135,17 @@ pub async fn delete_note(id: String, db: State<'_, Db>) -> AppResult<()> {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn export_note_to_file(id: String, path: String, db: State<'_, Db>) -> AppResult<()> {
+pub async fn export_note_to_file(
+    id: String,
+    app: tauri::AppHandle,
+    db: State<'_, Db>,
+) -> AppResult<Option<String>> {
     let note = repo::get_note(&db, &id).await?;
-    tokio::fs::write(path, note.content).await?;
-    Ok(())
+    let Some(path) = super::export::destination(&app, &note.title, "md").await? else {
+        return Ok(None);
+    };
+    tokio::fs::write(&path, note.content).await?;
+    Ok(Some(path.display().to_string()))
 }
 
 async fn note_document(db: &Db, id: &str) -> AppResult<NoteDocument> {
@@ -160,13 +201,16 @@ pub async fn preview_note_pdf(
 pub async fn export_note_pdf(
     id: String,
     options: PdfOptions,
-    path: String,
+    app: tauri::AppHandle,
     db: State<'_, Db>,
-) -> AppResult<()> {
+) -> AppResult<Option<String>> {
     let doc = note_document(&db, &id).await?;
+    let Some(path) = super::export::destination(&app, &doc.title, "pdf").await? else {
+        return Ok(None);
+    };
     let bytes = typeset(move || pdf::export(&doc, &options)).await?;
-    tokio::fs::write(path, bytes).await?;
-    Ok(())
+    tokio::fs::write(&path, bytes).await?;
+    Ok(Some(path.display().to_string()))
 }
 
 #[tauri::command]
@@ -216,8 +260,7 @@ async fn run(
     } = request;
     let model = providers::clean_model(model)?;
     let connection = providers::connection(db, secrets, &model.provider_id).await?;
-    let mut part_limit = (provider::input_budget(connection.kind, &model.model) / 4)
-        .clamp(256, notes::PART_MAX_CHARS);
+    let mut part_limit = 0;
     if resume {
         let saved = repo::get_note(db, &note_id).await?;
         if saved.model_provider_id.as_ref() != Some(&model.provider_id)
@@ -236,32 +279,43 @@ async fn run(
     let sections = repo::list_sections(db, &book_id).await?;
     let whole_book = section_ids.is_empty();
     let units = notes::select_units(&sections, &section_ids)?;
+    if !resume {
+        let headers = 1024
+            + book.title.len()
+            + units.iter().map(|u| u.title.len()).max().unwrap_or(0)
+            + instructions.as_deref().unwrap_or_default().len();
+        part_limit =
+            (provider::input_budget(connection.kind, &model.model).saturating_sub(headers) / 4)
+                .min(notes::PART_MAX_CHARS);
+        if part_limit == 0 {
+            return Err(AppError::Invalid(
+                "Instructions exceed this model’s context. Shorten them or select a larger model."
+                    .into(),
+            ));
+        }
+    }
     if units.is_empty() {
         return Err(AppError::Invalid(
             "the book has no sections to summarize".into(),
         ));
     }
     let title = notes::note_title(&units, whole_book, &book.title);
-    let now = repo::now_ms();
     let (mut content, skip) = if resume {
         let (note, skip) = repo::resume_note(db, &note_id, &book_id).await?;
         (note.content, skip)
     } else {
-        repo::insert_note(
+        repo::start_note(
             db,
-            Note::create()
-                .id(&note_id)
-                .book_id(book_id)
-                .title(&title)
-                .content("")
-                .part_limit(Some(part_limit as i64))
-                .instructions(instructions.clone())
-                .section_ids(toasty::Json(section_ids))
-                .status(NoteStatus::Generating)
-                .model_provider_id(model.provider_id)
-                .model(&model.model)
-                .created_at(now)
-                .updated_at(now),
+            repo::NewStudyNote {
+                id: &note_id,
+                book_id,
+                title: &title,
+                part_limit,
+                instructions: instructions.clone(),
+                sections: section_ids,
+                provider: model.provider_id,
+                model: &model.model,
+            },
         )
         .await?;
         (String::new(), 0)
@@ -306,9 +360,8 @@ async fn run(
         Ok(Completion::Done) => (NoteStatus::Done, None),
     };
     let persisted = repo::update_note_content(db, &note_id, content, status, error).await;
-    let completion = result?;
     persisted?;
-    Ok(completion)
+    result
 }
 
 #[cfg(test)]

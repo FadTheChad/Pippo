@@ -19,6 +19,9 @@ struct BundledFonts {
 
 static FONTS: LazyLock<BundledFonts> = LazyLock::new(|| {
     let mut fonts: Vec<_> = typst_assets::fonts()
+        .chain(std::iter::once(
+            include_bytes!("../../fonts/NotoSansCJKsc-Regular.otf").as_slice(),
+        ))
         .map(Bytes::new)
         .flat_map(Font::iter)
         .collect();

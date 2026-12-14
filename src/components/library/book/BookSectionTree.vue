@@ -33,15 +33,17 @@ const items = computed<BookTreeItem[]>(() => {
         ? "text-primary before:bg-primary/10 hover:text-primary hover:before:bg-primary/15"
         : undefined,
   });
-  return props.sections
-    .filter((section) => section.depth === 0)
-    .map((section) => ({
-      ...toItem(section),
-      defaultExpanded: true,
-      children: props.sections
-        .filter((child) => child.parentId === section.id)
-        .map(toItem),
-    }));
+  const roots: BookTreeItem[] = [];
+  const nodes = new Map(props.sections.map((s) => [s.id, toItem(s)]));
+  for (const node of nodes.values()) {
+    const parent = node.section.parentId && nodes.get(node.section.parentId);
+    if (parent) {
+      parent.children ??= [];
+      parent.children.push(node);
+      parent.defaultExpanded = true;
+    } else roots.push(node);
+  }
+  return roots;
 });
 
 const flatItems = computed(() =>
@@ -80,7 +82,15 @@ const count = computed(() => selectionCount(props.sections, selection.value));
 // A row click opens its section; the checkbox selects and the chevron expands.
 function onSelect(event: TreeItemSelectEvent<BookTreeItem>) {
   const { originalEvent, value } = event.detail;
-  if (originalEvent.type !== "click") return;
+  if (
+    originalEvent.type !== "click" &&
+    !(
+      originalEvent.type === "keydown" &&
+      "key" in originalEvent &&
+      originalEvent.key === "Enter"
+    )
+  )
+    return;
   event.preventDefault();
   if (value) emit("read", value.id);
 }
@@ -153,7 +163,7 @@ function pages(section: SectionDto) {
         >
           {{ item.section.title }}
         </span>
-        <span class="shrink-0 text-[10px] font-normal text-dimmed">
+        <span class="shrink-0 text-xs font-normal text-muted">
           {{ pages(item.section) }}
         </span>
       </template>

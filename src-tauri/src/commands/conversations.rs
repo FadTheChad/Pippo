@@ -170,7 +170,7 @@ pub async fn export_conversation_to_file(
     let Some(path) = super::export::destination(&app, &conv.title, "md").await? else {
         return Ok(None);
     };
-    tokio::fs::write(&path, markdown).await?;
+    super::export::write(&path, markdown.as_bytes()).await?;
     Ok(Some(path.display().to_string()))
 }
 

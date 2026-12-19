@@ -30,7 +30,7 @@ function submit() {
       :maxrows="short?2:4"
       aria-label="Optional note instructions"
       placeholder="Instructions for these notes (optional)"
-      class="prompt-surface"
+      class="prompt-frame rounded-2xl bg-default px-3 py-2.5 backdrop-filter-none"
       :ui="{
         body: 'items-center gap-2 px-1',
         base: 'px-2 py-1.5 text-sm/6',

@@ -45,6 +45,11 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 
 ## Notes view
 
+- The source and note share a single workspace. Keep one pane by default. Offer a resizable split from 780px of workspace width, with the chapter list in an overlay when two panes need room. Never shrink the editor to make space for navigation.
+- Manual writing needs no provider. Use the formatting toolbar only for documents the editor can preserve; Markdown stays available. Keep generation controls out of ordinary editing. Preserve the reader while opening a note in the same book.
+- Right-click and overflow menus share actions. Do not replace native text selection menus. Keep keyboard alternatives for essential actions.
+- Export preview changes should transition visible pages, not animate individual glyphs. Keep the last valid layout while repaginating and suppress effects for reduced motion.
+
 - The note header (title, status line, actions, progress) stays fixed; only the body scrolls. One bar counts completed sections; a single section is indeterminate. Continue notes resumes at the last completed part. Keep in-progress edits when changing tabs or notes.
 - While generating, the status line reads "Thinking · n of m" or "Writing notes · n of m". Reasoning is a collapsed "Thinking…" row above the body that disappears when text starts. It is never saved.
 - A failed note shows one inline error with the stored reason; a toast appears only for notes you are not looking at.
@@ -97,7 +102,7 @@ A rounded lowercase "p" drawn as a single stroke. Its bowl is a speech bubble. I
 - Nuxt UI radius base is 5px (`--ui-radius`): sm 5px, md 7.5px, lg 10px, xl 15px.
 - Hairline borders (`--ui-border`, `--ui-border-muted`). Surfaces are flat.
 - Shadows are soft and reserved for the active tab, the prompt and overlays.
-- The prompt is the one floating acrylic surface: `acrylic ring ring-default shadow-lg`.
+- The chat and note composers share a `rounded-2xl` frame with a faint dark shadow, never a glow. Only chat uses acrylic over scrolling content. Keep the tighter radius scale for controls inside the frame and elsewhere.
 - One focus style, defined in `main.css`: a 2px inset ring in the primary colour. Text fields draw their own ring.
 
 ## Colour and theming

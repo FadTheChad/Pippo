@@ -99,7 +99,7 @@ const { theme } = useAppearance();
   margin-top: auto;
   padding: 5px;
   border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
 }
 .preview-prompt i {
   width: 8px;

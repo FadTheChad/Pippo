@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DropdownMenuItem } from "@nuxt/ui";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { LibraryScope } from "../../bindings";
 import { useLibrary } from "../../composables/useLibrary";
 import { chatContext, setContext } from "../../composables/useStudyState";
@@ -9,6 +9,10 @@ const props = defineProps<{ contextId: string; disabled?: boolean }>();
 const { books } = useLibrary();
 const context = computed(() => chatContext(props.contextId));
 const scope = computed(() => context.value.library);
+const search = ref("");
+const selected = computed(
+  () => new Set(scope.value.mode === "selected" ? scope.value.books : []),
+);
 const label = computed(() =>
   scope.value.mode === "off"
     ? "Library off"
@@ -51,9 +55,10 @@ const items = computed<DropdownMenuItem[][]>(() => [
   ],
   books.value.map((b) => ({
     label: b.title,
+    description: b.author || undefined,
+    fileName: b.fileName,
     type: "checkbox",
-    checked:
-      scope.value.mode === "selected" && scope.value.books.includes(b.id),
+    checked: selected.value.has(b.id),
     onSelect: (e: Event) => {
       e.preventDefault();
       const ids = scope.value.mode === "selected" ? scope.value.books : [];
@@ -68,8 +73,13 @@ const items = computed<DropdownMenuItem[][]>(() => [
 <template
   ><UDropdownMenu
     v-if="books.length"
+    v-model:search-term="search"
+    :filter="{ placeholder: 'Search books', icon: 'i-lucide-search' }"
+    :filter-fields="['label', 'description', 'fileName']"
     :items="items"
     :content="{side:'top',align:'start'}"
+    :ui="{content:'w-72 max-w-[calc(100vw-2rem)]',viewport:'max-h-72'}"
+    @update:open="!$event && (search = '')"
     ><UButton
       :disabled="disabled"
       color="neutral"

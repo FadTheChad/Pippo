@@ -18,9 +18,10 @@ export const commands = {
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
 	listNotes: (bookId: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
+	createNote: (bookId: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("create_note", { bookId })),
 	searchNotes: (query: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("search_notes", { query })),
 	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
-	saveNote: (id: string, title: string, content: string) => typedError<null, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
+	saveNote: (id: string, title: string, content: string) => typedError<NoteSummary, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
 	exportNoteToFile: (id: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_note_to_file", { id })),
 	previewNotePdf: (id: string, options: PdfOptions) => typedError<PdfPreview, AppError>(__TAURI_INVOKE("preview_note_pdf", { id, options })),
@@ -65,12 +66,14 @@ export type BookDetailDto_Deserialize = {
 	book: BookDto_Deserialize,
 	sections: SectionDto_Deserialize[],
 	pdfPath: string,
+	pdfExport: boolean,
 };
 
 export type BookDetailDto_Serialize = {
 	book: BookDto_Serialize,
 	sections: SectionDto_Serialize[],
 	pdfPath: string,
+	pdfExport: boolean,
 };
 
 export type BookDto = BookDto_Serialize | BookDto_Deserialize;
@@ -322,7 +325,8 @@ export type ProviderDto_Deserialize = {
 	kind: ProviderKind,
 	name: string,
 	baseUrl?: string | null,
-	hasApiKey: boolean,
+	/**  None means the keychain could not be queried, not that a key is absent. */
+	hasApiKey?: boolean | null,
 };
 
 /**  A provider profile as shown in the UI. The API key never leaves the backend. */
@@ -331,7 +335,8 @@ export type ProviderDto_Serialize = {
 	kind: ProviderKind,
 	name: string,
 	baseUrl: string | null,
-	hasApiKey: boolean,
+	/**  None means the keychain could not be queried, not that a key is absent. */
+	hasApiKey: boolean | null,
 };
 
 export type ProviderKind = "openai" | "anthropic" | "gemini" | "openrouter" | "ollama" | "deepseek" | "openaiCompatible";

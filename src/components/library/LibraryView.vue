@@ -2,7 +2,7 @@
 import type { DropdownMenuItem } from "@nuxt/ui";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { useIntervalFn, useNow } from "@vueuse/core";
-import { computed, onBeforeUnmount, onMounted } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { type BookDto, useLibrary } from "../../composables/useLibrary";
 import { useWindowState } from "../../composables/useWindowState";
 import { notify, notifyError } from "../../lib/notify";
@@ -23,9 +23,45 @@ const {
 const { isTauri } = useWindowState();
 const now = useNow({ scheduler: (cb) => useIntervalFn(cb, 60_000) });
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+const search = ref("");
+const sortOptions = ["Recent", "Title", "Author", "Newest added"];
+const sort = ref("Recent");
+const collator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+const visibleBooks = computed(() => {
+  const query = search.value.trim().toLocaleLowerCase();
+  const matches = query
+    ? books.value.filter((book) =>
+        [book.title, book.author, book.fileName].some((field) =>
+          field?.toLocaleLowerCase().includes(query),
+        ),
+      )
+    : books.value;
+  // The shared shelf is already in recent order. Never reorder it for other views.
+  if (sort.value === "Recent") return matches;
+  const result = query ? matches : matches.slice();
+  if (sort.value === "Newest added")
+    return result.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
+  const byAuthor = sort.value === "Author";
+  return result.sort((a, b) => {
+    if (byAuthor) {
+      if (!a.author !== !b.author) return a.author ? -1 : 1;
+      const order = collator.compare(a.author ?? "", b.author ?? "");
+      if (order) return order;
+    }
+    return collator.compare(a.title, b.title);
+  });
+});
 const rows = computed(() => [
   ...importing.value.map((p) => ({ key: p.id, pending: p, book: null })),
-  ...books.value.map((book) => ({ key: rowKey(book.id), pending: null, book })),
+  ...visibleBooks.value.map((book) => ({
+    key: rowKey(book.id),
+    pending: null,
+    book,
+    actions: menu(book),
+  })),
 ]);
 
 function relativeDate(timestamp: number) {
@@ -69,9 +105,19 @@ function openBookView(book: BookDto, event: MouseEvent) {
   void openBook(book.id, { newTab });
 }
 
-function menu(book: BookDto): DropdownMenuItem[][] {
+function menu(book: BookDto) {
   return [
     [
+      {
+        label: "Open",
+        icon: "i-lucide-book-open",
+        onSelect: () => openBook(book.id),
+      },
+      {
+        label: "Open in new tab",
+        icon: "i-lucide-square-plus",
+        onSelect: () => openBook(book.id, { newTab: true }),
+      },
       {
         label: "Rename",
         icon: "i-lucide-pencil",
@@ -86,7 +132,7 @@ function menu(book: BookDto): DropdownMenuItem[][] {
         onSelect: () => askDelete(book),
       },
     ],
-  ];
+  ] satisfies DropdownMenuItem[][];
 }
 
 let unlisten: (() => void | Promise<void>) | undefined;
@@ -138,7 +184,42 @@ onBeforeUnmount(() => {
     </template>
 
     <template #body>
-      <div class="h-full overflow-y-auto bg-default px-5 py-5 sm:px-8">
+      <div
+        v-if="loaded && !loadError && books.length"
+        class="flex items-center gap-2 px-5 pt-4 sm:px-8"
+      >
+        <UInput
+          v-model="search"
+          icon="i-lucide-search"
+          placeholder="Search books"
+          aria-label="Search books"
+          size="sm"
+          variant="subtle"
+          class="min-w-0 flex-1"
+          @keydown.esc="search = ''"
+        >
+          <template v-if="search" #trailing>
+            <UButton
+              color="neutral"
+              variant="link"
+              size="xs"
+              icon="i-lucide-x"
+              aria-label="Clear book search"
+              @click="search = ''"
+            />
+          </template>
+        </UInput>
+        <USelect
+          v-model="sort"
+          :items="sortOptions"
+          aria-label="Sort books by"
+          icon="i-lucide-arrow-down-wide-narrow"
+          size="sm"
+          variant="subtle"
+          class="w-36"
+        />
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto bg-default px-5 py-5 sm:px-8">
         <div v-if="loadError" class="flex items-center gap-3 text-sm">
           <p class="text-muted">Could not load your library.</p>
           <UButton
@@ -167,6 +248,9 @@ onBeforeUnmount(() => {
             @click="pickAndImport"
           />
         </p>
+        <p v-else-if="!rows.length" class="text-sm text-muted" role="status">
+          No matching books.
+        </p>
         <TransitionGroup
           v-else
           name="shelf"
@@ -189,36 +273,35 @@ onBeforeUnmount(() => {
               }}</span>
               <span class="shrink-0 text-xs">{{ row.pending.status }}</span>
             </div>
-            <template v-else-if="row.book">
-              <button
-                type="button"
-                class="flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-3 pr-10 text-left transition-colors hover:bg-elevated/60"
-                :class="{'shelf-arrival':typeof row.key==='number'}"
-                @click="openBookView(row.book, $event)"
-                @auxclick.prevent="$event.button === 1 && openBookView(row.book, $event)"
-                @mousedown.middle.prevent
-              >
-                <span class="truncate text-sm font-medium text-highlighted">{{
-                  row.book.title
-                }}</span>
-                <span class="truncate text-xs text-muted">{{
-                  metadata(row.book)
-                }}</span>
-              </button>
-              <UDropdownMenu
-                :items="menu(row.book)"
-                :content="{ align: 'end' }"
-              >
-                <UButton
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  icon="i-lucide-ellipsis"
-                  aria-label="Book actions"
-                  class="absolute top-1/2 right-1 -translate-y-1/2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
-                />
-              </UDropdownMenu>
-            </template>
+            <UContextMenu v-else-if="row.book" :items="row.actions">
+              <div>
+                <button
+                  type="button"
+                  class="flex w-full min-w-0 flex-col gap-1 rounded-md px-2 py-3 pr-10 text-left transition-colors hover:bg-elevated/60"
+                  :class="{'shelf-arrival':typeof row.key==='number'}"
+                  @click="openBookView(row.book, $event)"
+                  @auxclick.prevent="$event.button === 1 && openBookView(row.book, $event)"
+                  @mousedown.middle.prevent
+                >
+                  <span class="truncate text-sm font-medium text-highlighted">{{
+                    row.book.title
+                  }}</span>
+                  <span class="truncate text-xs text-muted">{{
+                    metadata(row.book)
+                  }}</span>
+                </button>
+                <UDropdownMenu :items="row.actions" :content="{ align: 'end' }">
+                  <UButton
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    icon="i-lucide-ellipsis"
+                    :aria-label="`Book actions: ${row.book.title}`"
+                    class="absolute top-1/2 right-1 -translate-y-1/2 transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-focus-within:opacity-100 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:data-[state=open]:opacity-100"
+                  />
+                </UDropdownMenu>
+              </div>
+            </UContextMenu>
           </li>
         </TransitionGroup>
       </div>

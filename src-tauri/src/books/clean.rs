@@ -19,20 +19,17 @@ fn repeated_edge_lines(pages: &[String]) -> HashMap<String, usize> {
         return counts;
     }
     for page in pages {
-        let lines: Vec<&str> = page
-            .lines()
-            .map(str::trim)
-            .filter(|l| !l.is_empty())
-            .collect();
-        let mut seen = std::collections::HashSet::new();
-        for (index, line) in lines.iter().enumerate() {
-            if index == 0 || index + 1 == lines.len() {
-                let normalized = normalize_edge(line);
-                if seen.insert(normalized.clone()) {
-                    *counts.entry(normalized).or_default() += 1;
-                }
-            }
+        let mut lines = page.lines().map(str::trim).filter(|line| !line.is_empty());
+        let (Some(first), Some(last)) = (lines.next(), lines.next_back()) else {
+            // An entire page is not evidence of a running header.
+            continue;
+        };
+        let first = normalize_edge(first);
+        let last = normalize_edge(last);
+        if first != last {
+            *counts.entry(last).or_default() += 1;
         }
+        *counts.entry(first).or_default() += 1;
     }
     counts.retain(|_, count| *count * 10 > pages.len() * 3);
     counts
@@ -45,42 +42,41 @@ fn normalize_edge(line: &str) -> String {
         .collect()
 }
 
+fn strip_edges(page: &str, matches: impl Fn(&str) -> bool) -> &str {
+    let (first, rest) = page.split_once('\n').unwrap_or((page, ""));
+    let body = if matches(first.trim()) {
+        rest.trim_start()
+    } else {
+        page
+    };
+    let (rest, last) = body.rsplit_once('\n').unwrap_or(("", body));
+    if matches(last.trim()) {
+        rest.trim_end()
+    } else {
+        body
+    }
+}
+
 fn clean_page(page: &str, repeated: &HashMap<String, usize>, number: usize) -> String {
-    let raw: Vec<&str> = page.lines().collect();
-    let nonempty: Vec<usize> = raw
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| (!line.trim().is_empty()).then_some(i))
-        .collect();
-    let mut removed = std::collections::HashSet::new();
-    for (edge_index, &raw_index) in nonempty.iter().enumerate() {
-        let line = raw[raw_index].trim();
-        let at_edge = edge_index == 0 || edge_index + 1 == nonempty.len();
-        if at_edge
+    let page = page.trim();
+    let page_number = |line: &str| line.parse::<usize>() == Ok(number);
+    let body = strip_edges(page, |line| {
+        !repeated.is_empty()
             && !super::split::is_heading(line)
             && !line.chars().all(|c| c.is_ascii_digit())
             && repeated.contains_key(&normalize_edge(line))
-        {
-            removed.insert(raw_index);
-        }
+    });
+    // Repetition alone cannot distinguish running matter from the only
+    // substantive line(s) on a page, even beside a bare page number.
+    let content = strip_edges(body, page_number);
+    if content.is_empty() && body != page {
+        paragraphs(strip_edges(page, page_number))
+    } else {
+        paragraphs(content)
     }
-    let mut body = nonempty.into_iter().filter(|i| !removed.contains(i));
-    let first = body.next();
-    let last = body.next_back();
-    for i in [first, last].into_iter().flatten() {
-        if raw[i].trim().parse::<usize>() == Ok(number) {
-            removed.insert(i);
-        }
-    }
-    let lines: Vec<&str> = raw
-        .iter()
-        .enumerate()
-        .filter_map(|(i, line)| (!removed.contains(&i)).then_some(*line))
-        .collect();
-    paragraphs(&lines)
 }
 
-fn paragraphs(lines: &[&str]) -> String {
+fn paragraphs(text: &str) -> String {
     let mut output = String::new();
     let mut paragraph = String::new();
     let mut previous_hyphen = false;
@@ -95,7 +91,7 @@ fn paragraphs(lines: &[&str]) -> String {
         }
     };
 
-    for line in lines {
+    for line in text.lines() {
         let line = crate::text::collapse_whitespace(line);
         if line.is_empty() {
             flush(&mut output, &mut paragraph);
@@ -138,6 +134,23 @@ mod tests {
         assert!(clean_pages(&pages)
             .iter()
             .all(|p| p.contains("1945") && p.starts_with("Chapter")));
+    }
+
+    #[test]
+    fn preserves_numbered_exercises_as_the_only_content() {
+        let exercises = (1..=4).map(|n| format!("Exercise {n}")).collect::<Vec<_>>();
+        assert_eq!(clean_pages(&exercises), exercises);
+        let numbered = (1..=4)
+            .map(|n| format!("\nExercise {n}\n\n{n}\n"))
+            .collect::<Vec<_>>();
+        assert_eq!(clean_pages(&numbered), exercises);
+        let footers = (1..=4)
+            .map(|n| format!("Exercise {n}\nWorkbook"))
+            .collect::<Vec<_>>();
+        for (page, exercise) in clean_pages(&footers).iter().zip(&exercises) {
+            assert!(page.contains(exercise));
+        }
+        assert_eq!(clean_pages(&["1".into()]), [""]);
     }
 
     #[test]

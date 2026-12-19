@@ -1,3 +1,4 @@
+#[cfg(all(feature = "pdf-export", any(debug_assertions, test)))]
 use specta_typescript::Typescript;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_specta::{collect_commands, Builder};
@@ -7,6 +8,7 @@ pub mod books;
 pub mod commands;
 pub mod db;
 pub mod error;
+#[cfg(feature = "pdf-export")]
 pub mod pdf;
 pub mod runs;
 pub mod secrets;
@@ -19,7 +21,8 @@ pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> error::AppResult<std::path
 }
 
 fn specta_builder() -> Builder<tauri::Wry> {
-    Builder::<tauri::Wry>::new().commands(collect_commands![
+    macro_rules! with_exports {
+        ($($extra:ident),*) => { Builder::<tauri::Wry>::new().commands(collect_commands![
         commands::chat::send_message,
         commands::chat::cancel_message,
         commands::books::list_books,
@@ -30,14 +33,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::books::delete_book,
         commands::books::touch_book,
         commands::notes::list_notes,
+        commands::notes::create_note,
         commands::notes::search_notes,
         commands::notes::get_note,
         commands::notes::save_note,
         commands::notes::delete_note,
         commands::notes::export_note_to_file,
-        commands::notes::preview_note_pdf,
-        commands::notes::export_note_pdf,
-        commands::notes::note_pdf_themes,
+        $(commands::notes::$extra,)*
         commands::notes::generate_note,
         commands::notes::cancel_note,
         commands::conversations::list_conversations,
@@ -57,7 +59,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::providers::get_default_model,
         commands::providers::set_conversation_model,
         commands::providers::set_default_model,
-    ])
+    ]) };
+    }
+    #[cfg(feature = "pdf-export")]
+    let builder = with_exports!(preview_note_pdf, export_note_pdf, note_pdf_themes);
+    #[cfg(not(feature = "pdf-export"))]
+    let builder = with_exports!();
+    builder
 }
 
 /// macOS keeps the native traffic lights over our content; Windows and Linux
@@ -84,7 +92,8 @@ fn create_main_window(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     let builder = specta_builder();
 
-    #[cfg(debug_assertions)] // only export bindings.ts in dev builds
+    // Only the full command set may generate the shared TypeScript bindings.
+    #[cfg(all(debug_assertions, feature = "pdf-export"))]
     builder
         .export(Typescript::default(), "../src/bindings.ts")
         .expect("Failed to export typescript bindings");
@@ -106,9 +115,9 @@ pub fn run() {
             let db = tauri::async_runtime::block_on(async {
                 let db = db::init(app.handle()).await?;
                 if let Err(e) =
-                    commands::books::recover_deletions(app_data_dir(app.handle())?, &db).await
+                    commands::books::recover_book_files(app_data_dir(app.handle())?, &db).await
                 {
-                    eprintln!("Could not recover staged deletions: {e}");
+                    eprintln!("Could not recover staged book files: {e}");
                 }
                 // Cleanup only; a failure must not block startup.
                 if let Err(e) = db::repo::fail_interrupted_notes(&db).await {
@@ -125,7 +134,7 @@ pub fn run() {
         .expect("error while running tauri application");
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "pdf-export"))]
 mod tests {
     /// `cargo test --lib export_bindings` regenerates `src/bindings.ts` without launching the app.
     #[test]

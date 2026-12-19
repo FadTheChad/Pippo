@@ -10,8 +10,9 @@ use toasty::Db;
 
 use super::providers::{self, ModelRef};
 use crate::ai::chat_stream::{self, ChatPrompt};
+use crate::ai::library::{self, LibraryScope};
 use crate::ai::message_parts::RunRecord;
-use crate::db::models::{Message, MessagePart, MessageRole};
+use crate::db::models::{Message, MessagePart, MessageRole, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 use crate::runs::{self, CancelFlag, CancelRegistry, Completion, StreamEvent};
@@ -30,7 +31,7 @@ pub struct SendMessage {
     pub assistant_message_id: String,
     pub model: ModelRef,
     pub replace: bool,
-    pub library: crate::ai::library::LibraryScope,
+    pub library: LibraryScope,
     /// A note or chapter explicitly attached from its reader.
     pub source: Option<StudySource>,
 }
@@ -105,53 +106,26 @@ async fn run(
     let conv = repo::get_conversation(db, conversation_id).await?;
     repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
-    let mut prompt = text.clone();
-    let mut attached = None;
     let window = crate::ai::provider::input_budget(connection.kind, &model.model);
-    if let Some(source) = source {
-        let (owner, title, content) = match source {
-            StudySource::Note { id } => {
-                let n = repo::get_note(db, &id).await?;
-                attached =
-                    Some(serde_json::json!({"bookId":n.book_id,"noteId":n.id,"title":n.title}));
-                (n.book_id, n.title, n.content)
-            }
-            StudySource::Section { id } => {
-                let s = repo::get_section(db, &id).await?;
-                attached = Some(
-                    serde_json::json!({"bookId":s.book_id,"sectionId":s.id,"title":s.title,"startPage":s.start_page,"endPage":s.end_page}),
-                );
-                let content = crate::ai::notes::select_units(
-                    &repo::list_sections(db, &s.book_id).await?,
-                    std::slice::from_ref(&id),
-                )?
-                .remove(0)
-                .text;
-                (
-                    s.book_id,
-                    format!("{} (pp. {}–{})", s.title, s.start_page, s.end_page),
-                    content,
-                )
-            }
-        };
-        if !library.allows(&owner) {
-            return Err(AppError::Invalid(
-                "Selected source is outside the chat scope.".into(),
-            ));
-        }
-        let book = repo::get_book(db, &owner).await?;
-        let excerpt: String = content
-            .chars()
-            .take(window.saturating_sub(text.len() + 512) / 8)
-            .collect();
-        prompt = format!(
-            "Selected source: {} · {title}\n<source>\n{excerpt}\n</source>\n\n{text}",
-            book.title
-        );
-    }
+    let tool_budget = if library != LibraryScope::Off
+        && crate::ai::provider::supports_tools(connection.kind, &model.model)
+        && library.has_books(db).await?
+    {
+        window / 3
+    } else {
+        0
+    };
+    let prompt_budget = window - tool_budget;
+    let (prompt, attached) = if let Some(source) = source {
+        let (prompt, citation) =
+            attach_source(db, &library, source, &text, prompt_budget, tool_budget > 0).await?;
+        (prompt, Some(citation))
+    } else {
+        (text.clone(), None)
+    };
     let mut messages = repo::list_messages(db, conversation_id).await?;
     // Historical tool payloads can contain passages from a previous, wider scope.
-    if library != crate::ai::library::LibraryScope::All {
+    if library != LibraryScope::All || tool_budget == 0 {
         for m in &mut messages {
             m.parts.0.retain(|p| !matches!(p, MessagePart::Tool { .. }));
         }
@@ -167,20 +141,11 @@ async fn run(
         messages.truncate(index);
     }
     let is_first = messages.is_empty();
-    let tool_budget = if library != crate::ai::library::LibraryScope::Off
-        && crate::ai::provider::supports_tools(connection.kind, &model.model)
-    {
-        window / 3
-    } else {
-        0
-    };
-    let mut budget = (window - tool_budget)
-        .checked_sub(prompt.len())
-        .ok_or_else(|| {
-            AppError::Invalid(
-                "Message too long for this model. Shorten it or choose another model.".into(),
-            )
-        })?;
+    let mut budget = prompt_budget.checked_sub(prompt.len()).ok_or_else(|| {
+        AppError::Invalid(
+            "Message too long for this model. Shorten it or choose another model.".into(),
+        )
+    })?;
     let mut start = messages.len();
     for (i, message) in messages.iter().enumerate().rev() {
         let cost = serde_json::to_vec(&message.parts.0)
@@ -269,6 +234,114 @@ async fn run(
     }
     repo::touch_conversation(db, conversation_id).await?;
     result
+}
+
+/// Return only provenance to the UI, never a second copy of the source body.
+async fn attach_source(
+    db: &Db,
+    scope: &LibraryScope,
+    source: StudySource,
+    question: &str,
+    budget: usize,
+    tools: bool,
+) -> AppResult<(String, serde_json::Value)> {
+    use serde_json::json;
+    let note;
+    let section;
+    let (owner, title, content, passage, mut citation) = match source {
+        StudySource::Note { id } => {
+            note = repo::get_note(db, &id).await?;
+            if !scope.allows(&note.book_id) {
+                return Err(AppError::Invalid(
+                    "Selected note is outside the chat scope.".into(),
+                ));
+            }
+            if note.status == NoteStatus::Generating {
+                return Err(AppError::Invalid(
+                    "Wait for the note to finish before asking about it.".into(),
+                ));
+            }
+            (
+                &note.book_id,
+                &note.title,
+                &note.content,
+                None,
+                json!({"bookId":note.book_id,"noteId":note.id,"title":note.title}),
+            )
+        }
+        StudySource::Section { id } => {
+            section = library::section_source(db, scope, &id).await?;
+            (
+                &section.book_id,
+                &section.title,
+                &section.text,
+                Some(&section),
+                json!({"bookId":section.book_id,"sectionId":section.id,"title":section.title}),
+            )
+        }
+    };
+    if content.trim().is_empty() {
+        return Err(AppError::Invalid(
+            "The selected source has no text to send.".into(),
+        ));
+    }
+    let book = repo::get_book(db, owner).await?;
+    let kind = if passage.is_some() { "section" } else { "note" };
+    let label = format!("Selected {kind}: {} · {title}", book.title);
+    const OPEN: &str = "\n<source>\n";
+    const CLOSE: &str = "\n</source>\n\n";
+    let available = budget.saturating_sub(label.len() + OPEN.len() + CLOSE.len() + question.len());
+    let mut end = content.floor_char_boundary(available.min(content.len()));
+    let total = content.chars().count();
+    let mut coverage = String::new();
+    // Header length changes with page numbers, character counts and continuation.
+    // Refit on UTF-8 boundaries before assembling the prompt once.
+    loop {
+        use std::fmt::Write;
+        let excerpt = &content[..end];
+        if excerpt.trim().is_empty() {
+            return Err(AppError::Invalid(
+                "No room for the selected source. Shorten your message or choose another model."
+                    .into(),
+            ));
+        }
+        let truncated = end < content.len();
+        let included = if truncated {
+            excerpt.chars().count()
+        } else {
+            total
+        };
+        coverage.clear();
+        if truncated {
+            write!(coverage, "\nExcerpt only: first {included} of {total} characters. Do not assume coverage of the entire {kind}.").unwrap();
+        } else {
+            write!(coverage, "\nFull {kind} text ({total} characters).").unwrap();
+        }
+        if let Some(s) = passage {
+            let (first, last) = library::passage_pages(s, 0, end);
+            citation["startPage"] = json!(first);
+            citation["endPage"] = json!(last);
+            write!(coverage, " PDF pages {first}–{last}.").unwrap();
+            if truncated && tools {
+                write!(
+                    coverage,
+                    " Continue with read_section(section_id=\"{}\", offset={included}) if needed.",
+                    s.id
+                )
+                .unwrap();
+            }
+        }
+        if end + coverage.len() <= available {
+            citation["truncated"] = json!(truncated);
+            citation["includedChars"] = json!(included);
+            citation["totalChars"] = json!(total);
+            return Ok((
+                format!("{label}{coverage}{OPEN}{excerpt}{CLOSE}{question}"),
+                citation,
+            ));
+        }
+        end = content.floor_char_boundary(available.saturating_sub(coverage.len()));
+    }
 }
 
 fn message_history(message: Message) -> Vec<RigMessage> {
@@ -391,6 +464,132 @@ mod tests {
     use rig::message::UserContent;
 
     use super::*;
+
+    #[tokio::test]
+    async fn excerpts_share_parent_and_child_offsets_with_read_section() {
+        use crate::db::models::{Book, BookSection};
+        let mut db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        assert!(!LibraryScope::All.has_books(&db).await.unwrap());
+        Book::create()
+            .id("b")
+            .title("Book")
+            .file_name("b.pdf")
+            .page_count(9)
+            .created_at(0)
+            .updated_at(0)
+            .exec(&mut db)
+            .await
+            .unwrap();
+        assert!(!LibraryScope::Selected {
+            books: vec!["missing".into()]
+        }
+        .has_books(&db)
+        .await
+        .unwrap());
+        let scope = LibraryScope::Selected {
+            books: vec!["b".into()],
+        };
+        assert!(scope.has_books(&db).await.unwrap());
+        for (id, parent, page, text) in [
+            ("s", None, 1_i64, String::new()),
+            ("a", Some("s"), 3, "é".repeat(700)),
+            ("b", Some("s"), 7, "last".into()),
+        ] {
+            BookSection::create()
+                .id(id)
+                .book_id("b")
+                .parent_id(parent.map(str::to_owned))
+                .position(page)
+                .depth(i64::from(parent.is_some()))
+                .title(id)
+                .start_page(page)
+                .end_page(9)
+                .char_count(text.chars().count() as i64)
+                .text(text)
+                .page_starts(Some(toasty::Json(vec![(0, page as usize)])))
+                .exec(&mut db)
+                .await
+                .unwrap();
+        }
+        let source = || StudySource::Section { id: "s".into() };
+        let (prompt, citation) = attach_source(&db, &scope, source(), "Explain", 600, true)
+            .await
+            .unwrap();
+        assert!(prompt.len() <= 600);
+        assert!(prompt.contains("Excerpt only"));
+        assert_eq!(citation["truncated"], true);
+        assert_eq!(citation["startPage"], 3);
+        assert_eq!(citation["endPage"], 3);
+        let excerpt = prompt
+            .split_once("<source>\n")
+            .unwrap()
+            .1
+            .split_once("\n</source>")
+            .unwrap()
+            .0;
+        assert!(prompt.contains(&format!("offset={}", excerpt.chars().count())));
+        assert_eq!(citation["includedChars"], excerpt.chars().count());
+        let (prompt, citation) = attach_source(&db, &scope, source(), "Explain", 2000, false)
+            .await
+            .unwrap();
+        assert!(prompt.contains("Full section text"));
+        assert!(prompt.contains("last\n</source>"));
+        assert_eq!(citation["truncated"], false);
+        assert_eq!(citation["endPage"], 7);
+        assert_eq!(citation["totalChars"], 706);
+    }
+
+    #[tokio::test]
+    async fn notes_must_have_saved_text_and_disclose_partial_coverage() {
+        use crate::db::models::{Book, Note};
+        let mut db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        Book::create()
+            .id("b")
+            .title("Book")
+            .file_name("b.pdf")
+            .page_count(1)
+            .created_at(0)
+            .updated_at(0)
+            .exec(&mut db)
+            .await
+            .unwrap();
+        for (id, status, content) in [
+            ("live", NoteStatus::Generating, "writing".into()),
+            ("blank", NoteStatus::Done, " \n ".into()),
+            ("saved", NoteStatus::Done, "é".repeat(500)),
+        ] {
+            Note::create()
+                .id(id)
+                .book_id("b")
+                .title("Notes")
+                .content(content)
+                .section_ids(toasty::Json(Vec::<String>::new()))
+                .status(status)
+                .created_at(0)
+                .updated_at(0)
+                .exec(&mut db)
+                .await
+                .unwrap();
+            let result = attach_source(
+                &db,
+                &LibraryScope::All,
+                StudySource::Note { id: id.into() },
+                "Explain",
+                400,
+                true,
+            )
+            .await;
+            if id == "saved" {
+                let (prompt, citation) = result.unwrap();
+                assert!(prompt.contains("of 500 characters"));
+                assert!(!prompt.contains("read_section"));
+                assert_eq!(citation["truncated"], true);
+                assert_eq!(citation["noteId"], "saved");
+            } else {
+                assert!(matches!(result, Err(AppError::Invalid(_))));
+            }
+        }
+    }
 
     #[test]
     fn replays_ordered_tool_calls_and_results() {

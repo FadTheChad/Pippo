@@ -62,9 +62,7 @@ pub async fn stream_response(
             channel.send(event).map_err(|_| AppError::ChannelClosed)?;
         }
     }
-    let has_books = scope != library::LibraryScope::Off
-        && provider::supports_tools(connection.kind, model)
-        && repo::has_books(db).await?;
+    let has_books = tool_budget > 0;
     let mut builder = AgentBuilder::new(provider::connect(connection, model)?)
         .preamble(preamble(now_ms(), has_books));
     if has_books {
@@ -99,7 +97,8 @@ fn preamble(now_ms: i64, has_books: bool) -> String {
         prompt.push_str(
             " The user's book library is available through list_books, book_outline, \
              read_section and search_books. Use these tools when the question can be answered \
-             from their books; cite the book, section and page range you used.",
+             from their books; cite the book, section and page range you used. Truncated results \
+             are incomplete: use nextOffset to continue where needed, or state the coverage limits.",
         );
     }
     prompt

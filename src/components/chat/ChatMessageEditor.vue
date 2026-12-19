@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, useTemplateRef } from "vue";
 
-const props = defineProps<{ text: string }>();
+const props = defineProps<{ text: string; disabled?: boolean }>();
 const draft = ref(props.text);
 const emit = defineEmits<{ save: [value: string]; cancel: [] }>();
 const field = useTemplateRef<{ textareaRef: HTMLTextAreaElement | null }>(
@@ -9,7 +9,7 @@ const field = useTemplateRef<{ textareaRef: HTMLTextAreaElement | null }>(
 );
 onMounted(() => field.value?.textareaRef?.focus());
 function save() {
-  if (draft.value.trim()) emit("save", draft.value.trim());
+  if (!props.disabled && draft.value.trim()) emit("save", draft.value.trim());
 }
 function onKey(e: KeyboardEvent) {
   if (e.isComposing || e.keyCode === 229) return;
@@ -43,7 +43,7 @@ function onKey(e: KeyboardEvent) {
       /><UButton
         label="Save & resend"
         size="xs"
-        :disabled="!draft.trim()"
+        :disabled="disabled || !draft.trim()"
         @click="save"
       />
     </div>

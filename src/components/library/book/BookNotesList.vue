@@ -1,11 +1,41 @@
 <script setup lang="ts">
 import type { NoteSummary as NoteDto } from "../../../bindings";
+import { useStudyNavigation } from "../../../composables/useStudyNavigation";
 
 const props = defineProps<{
   notes: NoteDto[];
   activeNoteId?: string | null;
 }>();
-const emit = defineEmits<{ open: [noteId: string] }>();
+const emit = defineEmits<{
+  open: [noteId: string];
+  create: [];
+  edit: [noteId: string];
+}>();
+const { ask } = useStudyNavigation();
+function actions(note: NoteDto) {
+  return [
+    {
+      label: "Open",
+      icon: "i-lucide-notebook",
+      onSelect: () => emit("open", note.id),
+    },
+    ...(note.status === "generating"
+      ? []
+      : [
+          {
+            label: "Edit",
+            icon: "i-lucide-pencil",
+            onSelect: () => emit("edit", note.id),
+          },
+          {
+            label: "Ask about note",
+            icon: "i-lucide-message-square",
+            onSelect: () =>
+              ask(note.bookId, note.title, { kind: "note", id: note.id }),
+          },
+        ]),
+  ];
+}
 
 function stamp(note: NoteDto) {
   return note.updatedAt;
@@ -33,46 +63,68 @@ function status(note: NoteDto) {
     class="flex h-[35%] min-h-40 shrink-0 flex-col border-t border-default"
     aria-label="Notes"
   >
-    <h2 class="px-4 pt-3 pb-1.5 text-xs font-medium text-dimmed">Notes</h2>
+    <div class="flex items-center justify-between pl-4 pr-2 pt-2 pb-1">
+      <h2 class="text-xs font-medium text-dimmed">Notes</h2>
+      <UButton
+        label="New note"
+        icon="i-lucide-plus"
+        variant="ghost"
+        color="neutral"
+        size="xs"
+        @click="emit('create')"
+      />
+    </div>
     <p v-if="!props.notes.length" class="px-4 py-2 text-xs text-dimmed">
       No notes yet.
     </p>
     <ul v-else class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-      <li v-for="note in props.notes" :key="note.id">
-        <button
-          type="button"
-          class="w-full min-w-0 rounded-md px-2.5 py-2 text-left transition-colors"
-          :class="
+      <li v-for="note in props.notes" :key="note.id" class="group relative">
+        <UContextMenu :items="actions(note)">
+          <button
+            type="button"
+            class="w-full min-w-0 rounded-md py-2 pr-9 pl-2.5 text-left transition-colors"
+            :class="
             activeNoteId === note.id
               ? 'bg-elevated text-highlighted'
               : 'text-default hover:bg-elevated/60 hover:text-highlighted'
           "
-          @click="emit('open', note.id)"
-        >
-          <span class="block truncate text-xs font-medium">
-            {{ note.title || "Untitled notes" }}
-          </span>
-          <span class="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
-            <UIcon
-              v-if="note.status === 'generating'"
-              name="i-lucide-loader-circle"
-              class="size-3 animate-spin text-primary motion-reduce:animate-none"
-              aria-hidden="true"
-            />
-            <span
-              v-if="status(note)"
-              :class="note.status === 'failed' ? 'text-error' : ''"
-            >
-              {{ status(note) }}
+            @click="emit('open', note.id)"
+          >
+            <span class="block truncate text-xs font-medium">
+              {{ note.title || "Untitled notes" }}
             </span>
-            <span v-if="status(note)" aria-hidden="true">·</span>
-            <time
-              :datetime="stamp(note) ? new Date(stamp(note)).toISOString() : undefined"
-            >
-              {{ date(note) }}
-            </time>
-          </span>
-        </button>
+            <span class="mt-0.5 flex items-center gap-1.5 text-xs text-muted">
+              <UIcon
+                v-if="note.status === 'generating'"
+                name="i-lucide-loader-circle"
+                class="size-3 animate-spin text-primary motion-reduce:animate-none"
+                aria-hidden="true"
+              />
+              <span
+                v-if="status(note)"
+                :class="note.status === 'failed' ? 'text-error' : ''"
+              >
+                {{ status(note) }}
+              </span>
+              <span v-if="status(note)" aria-hidden="true">·</span>
+              <time
+                :datetime="stamp(note) ? new Date(stamp(note)).toISOString() : undefined"
+              >
+                {{ date(note) }}
+              </time>
+            </span>
+          </button>
+        </UContextMenu>
+        <UDropdownMenu :items="actions(note)">
+          <UButton
+            icon="i-lucide-ellipsis"
+            aria-label="Note actions"
+            variant="ghost"
+            color="neutral"
+            size="xs"
+            class="absolute top-1/2 right-1 -translate-y-1/2 [@media(hover:hover)]:opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+          />
+        </UDropdownMenu>
       </li>
     </ul>
   </section>

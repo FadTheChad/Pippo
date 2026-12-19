@@ -1,7 +1,8 @@
-use super::{now_ms, required, run, Create};
+use super::{conversations::search_pattern, now_ms, required, run, Create};
 use crate::db::models::{Book, Note, NotePart, NoteStatus};
 use crate::error::{AppError, AppResult};
-use toasty::Db;
+use std::{cmp::Reverse, collections::BTreeSet};
+use toasty::{schema::Load, Db};
 
 pub async fn insert_note(db: &Db, note: Create<Note>) -> AppResult<Note> {
     super::transaction(db, async move |tx| {
@@ -119,43 +120,64 @@ pub async fn note_outline(db: &Db, book_id: &str) -> AppResult<Vec<NoteOutline>>
 }
 
 pub async fn find_notes(db: &Db, query: &str) -> AppResult<Vec<NoteOutline>> {
-    let query = query.to_lowercase();
+    const LIMIT: usize = 25;
     let f = Note::fields();
-    let mut offset = 0;
-    let mut matches = Vec::new();
-    while matches.len() < 25 {
-        let rows = run(
-            db,
-            Note::all()
-                .order_by((f.updated_at().desc(), f.id().asc()))
-                .limit(64)
-                .offset(offset)
-                .select((
-                    f.id(),
-                    f.book_id(),
-                    f.title(),
-                    f.status(),
-                    f.updated_at(),
-                    f.content(),
-                )),
+    let predicate = if let Some(pattern) = search_pattern(query) {
+        f.title()
+            .like_with_escape(&pattern, '\\')
+            .or(f.content().like_with_escape(pattern, '\\'))
+    } else {
+        let ids = matching_note_ids(db, &query.to_lowercase(), LIMIT).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        f.id().in_list(ids)
+    };
+    run(
+        db,
+        Note::filter(predicate)
+            .order_by((f.updated_at().desc(), f.id().asc()))
+            .limit(LIMIT)
+            .select((f.id(), f.book_id(), f.title(), f.status(), f.updated_at())),
+    )
+    .await
+}
+
+async fn matching_note_ids(db: &Db, folded: &str, limit: usize) -> AppResult<Vec<String>> {
+    // updated_at has no index. Use the rowid cursor for one pass, keeping
+    // only the newest matching keys instead of sorting every page again.
+    const PAGE: usize = 64;
+    let mut best = BTreeSet::new();
+    let mut after = 0_i64;
+    loop {
+        let rows = toasty::sql::query(
+            "SELECT rowid, updated_at, id, title, content FROM notes
+             WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
         )
+        .bind(after)
+        .bind(PAGE as i64)
+        .exec(&mut db.clone())
         .await?;
         let count = rows.len();
-        matches.extend(
-            rows.into_iter()
-                .filter_map(|(id, book, title, status, updated, content)| {
-                    (title.to_lowercase().contains(&query)
-                        || content.to_lowercase().contains(&query))
-                    .then_some((id, book, title, status, updated))
-                })
-                .take(25 - matches.len()),
-        );
-        if count < 64 {
-            break;
+        for row in rows {
+            let (cursor, updated, id, title, content) =
+                <(i64, i64, String, String, String)>::load(row)?;
+            after = cursor;
+            let key = (Reverse(updated), id);
+            if best.len() == limit && best.last().is_some_and(|last| last <= &key) {
+                continue;
+            }
+            if title.to_lowercase().contains(folded) || content.to_lowercase().contains(folded) {
+                best.insert(key);
+                if best.len() > limit {
+                    best.pop_last();
+                }
+            }
         }
-        offset += count;
+        if count < PAGE {
+            return Ok(best.into_iter().map(|(_, id)| id).collect());
+        }
     }
-    Ok(matches)
 }
 
 pub async fn update_note_content(
@@ -185,7 +207,12 @@ pub async fn update_note_content(
     .await
 }
 
-pub async fn save_note(db: &Db, id: &str, title: String, content: String) -> AppResult<()> {
+pub async fn save_note(
+    db: &Db,
+    id: &str,
+    title: String,
+    content: String,
+) -> AppResult<NoteOutline> {
     let title = crate::text::clean_title(&title)?;
     super::transaction(db, async move |tx| {
         let mut note = Note::filter_by_id(id)
@@ -209,7 +236,13 @@ pub async fn save_note(db: &Db, id: &str, title: String, content: String) -> App
             .updated_at(now_ms())
             .exec(tx)
             .await?;
-        Ok(())
+        Ok((
+            note.id,
+            note.book_id,
+            note.title,
+            note.status,
+            note.updated_at,
+        ))
     })
     .await
 }

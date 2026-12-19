@@ -1,5 +1,6 @@
 //! AI study notes for book sections: unit selection, chunking and streaming.
 
+use futures::StreamExt;
 use rig::agent::{AgentBuilder, MultiTurnStreamItem};
 use rig::streaming::{Item, StreamEvent as Rig};
 use tauri::ipc::Channel;
@@ -199,6 +200,43 @@ impl NotePrefix<'_> {
     }
 }
 
+// Combine only consecutive deltas that were already ready in this poll. A slow
+// stream never waits for a timer, and switches from reasoning to text keep order.
+fn forward_batch<E: std::fmt::Display>(
+    batch: impl IntoIterator<Item = Result<Option<NoteEvent>, E>>,
+    mut emit: impl FnMut(NoteEvent) -> AppResult<()>,
+) -> AppResult<()> {
+    let mut pending = None;
+    for item in batch {
+        let event = match item {
+            Ok(Some(event)) => event,
+            Ok(None) => continue,
+            Err(error) => {
+                if let Some(delta) = pending.take() {
+                    emit(delta)?;
+                }
+                return Err(AppError::Provider(error.to_string()));
+            }
+        };
+        match (&mut pending, &event) {
+            (Some(NoteEvent::TextDelta { text }), NoteEvent::TextDelta { text: next })
+            | (
+                Some(NoteEvent::ReasoningDelta { text }),
+                NoteEvent::ReasoningDelta { text: next },
+            ) => text.push_str(next),
+            _ => {
+                if let Some(previous) = pending.replace(event) {
+                    emit(previous)?;
+                }
+            }
+        }
+    }
+    if let Some(delta) = pending {
+        emit(delta)?;
+    }
+    Ok(())
+}
+
 /// Checkpoint each completed part; only the final write stores the full document.
 pub async fn generate(
     job: NoteGeneration<'_>,
@@ -250,21 +288,30 @@ pub async fn generate(
             }
             prefix.start_part();
             let prompt = part_prompt(book_title, unit, part, i, parts.len());
-            let outcome = runs::consume(cancel, agent.prompt(prompt).stream(), |item| {
-                if let MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)) = item {
-                    match event {
-                        Rig::Text { text, .. } => {
-                            if let Some(text) = prefix.text(content, text) {
-                                send(channel, NoteEvent::TextDelta { text })?;
+            let batches = agent
+                .prompt(prompt)
+                .stream()
+                .ready_chunks(32)
+                .map(Ok::<_, std::convert::Infallible>);
+            let outcome = runs::consume(cancel, batches, |items| {
+                let deltas = items.into_iter().map(|item| {
+                    item.map_err(|error| error.to_string()).map(|item| {
+                        let MultiTurnStreamItem::StreamAssistantItem(Item::Event(event)) = item
+                        else {
+                            return None;
+                        };
+                        match event {
+                            Rig::Text { text, .. } => prefix
+                                .text(content, text)
+                                .map(|text| NoteEvent::TextDelta { text }),
+                            Rig::Reasoning { text, .. } if !text.is_empty() => {
+                                Some(NoteEvent::ReasoningDelta { text })
                             }
+                            _ => None,
                         }
-                        Rig::Reasoning { text, .. } if !text.is_empty() => {
-                            send(channel, NoteEvent::ReasoningDelta { text })?;
-                        }
-                        _ => {}
-                    }
-                }
-                Ok(())
+                    })
+                });
+                forward_batch(deltas, |event| send(channel, event))
             })
             .await?;
             if outcome == Completion::Cancelled {
@@ -292,6 +339,29 @@ fn send(channel: &Channel<NoteEvent>, event: NoteEvent) -> AppResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalesces_ready_deltas_in_order_before_reporting_failure() {
+        let text = |s: &str| Ok(Some(NoteEvent::TextDelta { text: s.into() }));
+        let mut events = Vec::new();
+        let result = forward_batch(
+            [
+                Ok(Some(NoteEvent::ReasoningDelta { text: "why".into() })),
+                text("c"),
+                Ok(None),
+                text("afé"),
+                Err("offline"),
+            ],
+            |event| {
+                events.push(event);
+                Ok(())
+            },
+        );
+        assert!(matches!(result, Err(AppError::Provider(_))));
+        assert!(
+            matches!(events.as_slice(),[NoteEvent::ReasoningDelta{text:reason},NoteEvent::TextDelta{text}] if reason=="why" && text=="café")
+        );
+    }
 
     #[test]
     fn single_unit_emits_only_text_and_lazy_part_breaks() {

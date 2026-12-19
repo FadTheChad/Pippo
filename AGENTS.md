@@ -2,6 +2,10 @@
 
 ## Tooling and verification
 
+- Focused workflows live under `.agents/skills/` (UI, IPC, streaming, database, reader performance, document export). See `docs/ARCHITECTURE.md` for lifecycle boundaries and `docs/PERFORMANCE.md` for platform comparisons.
+- Rust's default `pdf-export` feature controls direct PDF output. Generate bindings **only** with default features; also check `cargo check --locked --lib --no-default-features` when changing IPC or exports. Lean builds still read PDFs and export Markdown.
+- Keep saved Markdown canonical. A visual editor must round-trip unmodified text before accepting edits. Do not send generated deltas through an editable document.
+
 - Use Bun for JavaScript dependencies and tooling; keep `bun.lock` as the lockfile. Install with `bun install --frozen-lockfile` unless changing dependencies.
 - Prefer builds and finite checks. Do not launch dev servers, previews, the desktop app, or `cargo run` unless explicitly requested; avoid `run` command invocations.
 - Frontend build from the repository root: `bunx --no-install vite build`, then `bunx --no-install vue-tsc --noEmit`. Vite generates the declarations needed by a clean checkout. These reproduce the `build` script in order; `bun build` invokes Bun's bundler instead of that script.

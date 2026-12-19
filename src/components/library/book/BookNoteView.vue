@@ -1,26 +1,35 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, watch } from "vue";
+import {
+  computed,
+  defineAsyncComponent,
+  onScopeDispose,
+  ref,
+  watch,
+} from "vue";
 import { commands, type NoteDto } from "../../../bindings";
 import { useNoteDraft } from "../../../composables/useNoteDraft";
 import type { NoteJob } from "../../../composables/useNoteJobs";
 import { exported } from "../../../lib/export";
-import { type NoteProgress, noteProgressText } from "../../../lib/notes";
+import { noteProgressText } from "../../../lib/notes";
 import { notifyError } from "../../../lib/notify";
 import AppMarkdown from "../../AppMarkdown.vue";
 import DeleteConfirmModal from "../../DeleteConfirmModal.vue";
-import NotePdfModal from "./NotePdfModal.vue";
+import NoteEditor from "./NoteEditor.vue";
+
+const NotePdfModal = defineAsyncComponent(() => import("./NotePdfModal.vue"));
 
 const props = defineProps<{
   note: NoteDto;
-  progress?: NoteProgress | null;
-  phase?: NoteJob["phase"];
-  reasoning?: string;
+  job?: NoteJob;
   continuable?: boolean;
+  startEditing?: boolean;
+  pdfExport?: boolean;
 }>();
 const emit = defineEmits<{
   saved: [id: string, title: string, content: string];
   deleted: [id: string];
   resume: [];
+  editing: [editing: boolean];
   source: [];
 }>();
 
@@ -30,6 +39,7 @@ const {
   content: editContent,
   start: startEdit,
   discard,
+  snapshot,
 } = useNoteDraft(() => props.note);
 const saving = ref(false);
 const exporting = ref(false);
@@ -41,7 +51,20 @@ const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
 const generating = computed(() => props.note.status === "generating");
-const progressText = computed(() => noteProgressText(props.progress));
+const progress = computed(() => props.job?.progress);
+const phase = computed(() => props.job?.phase);
+const progressText = computed(() => noteProgressText(progress.value));
+
+watch(
+  [() => props.note.id, () => props.startEditing],
+  () => {
+    if (props.startEditing) startEdit();
+  },
+  { immediate: true },
+);
+watch([() => props.note.id, editing], () => emit("editing", editing.value), {
+  immediate: true,
+});
 
 watch(
   () => props.note.id,
@@ -55,16 +78,14 @@ watch(
 );
 
 async function saveEdit() {
-  const title = editTitle.value.trim();
+  const { id, title, content, discardIfUnchanged } = snapshot();
   if (!title || saving.value) return;
   saving.value = true;
-  const id = props.note.id;
-  const content = editContent.value;
   try {
     const result = await commands.saveNote(id, title, content);
     if (result.status === "error") throw result.error;
-    discard(id);
-    emit("saved", id, title, content);
+    discardIfUnchanged();
+    emit("saved", id, result.data.title, content);
   } catch (error) {
     notifyError("Could not save notes", error);
   } finally {
@@ -86,16 +107,20 @@ async function copy() {
   }
 }
 
-const exportItems = [
-  {
-    label: "PDF…",
-    icon: "i-lucide-file-text",
-    onSelect: () => {
-      pdfOpen.value = true;
-    },
-  },
+const exportItems = computed(() => [
+  ...(props.pdfExport
+    ? [
+        {
+          label: "PDF…",
+          icon: "i-lucide-file-text",
+          onSelect: () => {
+            pdfOpen.value = true;
+          },
+        },
+      ]
+    : []),
   { label: "Markdown", icon: "i-lucide-file-code", onSelect: exportNote },
-];
+]);
 
 async function exportNote() {
   if (exporting.value || generating.value) return;
@@ -145,14 +170,36 @@ onScopeDispose(() => clearTimeout(copyTimer));
           class="mb-2 px-0"
           @click="emit('source')"
         />
-        <UInput
-          v-if="editing"
-          v-model="editTitle"
-          :disabled="saving"
-          aria-label="Note title"
-          class="w-full"
-          :maxlength="200"
-        />
+        <div v-if="editing" class="flex flex-wrap items-center gap-2">
+          <UInput
+            v-model="editTitle"
+            aria-label="Note title"
+            class="min-w-32 flex-1"
+            :maxlength="200"
+          />
+          <UButton
+            label="Cancel"
+            color="neutral"
+            variant="ghost"
+            size="sm"
+            :disabled="saving"
+            @click="editTitle!==note.title || editContent!==note.content ? discardOpen=true : discard()"
+          />
+          <UButton
+            label="Save"
+            size="sm"
+            :loading="saving"
+            :disabled="!editTitle.trim()"
+            @click="saveEdit"
+          />
+          <UAlert
+            v-if="note.resumable || continuable"
+            class="w-full"
+            color="warning"
+            variant="subtle"
+            title="Saving these edits will prevent you from continuing note generation."
+          />
+        </div>
         <div v-else class="flex flex-wrap items-start justify-between gap-2">
           <div class="min-w-0">
             <h2
@@ -252,9 +299,10 @@ onScopeDispose(() => clearTimeout(copyTimer));
         />
 
         <UChatReasoning
-          v-if="generating && phase === 'thinking' && reasoning"
-          :text="reasoning"
+          v-if="job && generating && phase === 'thinking'"
+          :text="job.reasoning"
           streaming
+          unmount-on-hide
           :auto-open="false"
           icon="i-lucide-brain"
           :ui="{
@@ -262,38 +310,10 @@ onScopeDispose(() => clearTimeout(copyTimer));
           body: 'ml-1 max-h-72 border-l border-default pl-4 text-muted',
         }"
         >
-          <AppMarkdown :text="reasoning" streaming />
+          <AppMarkdown :text="job.reasoning" streaming />
         </UChatReasoning>
 
-        <div v-if="editing" class="flex flex-col gap-3">
-          <UTextarea
-            v-model="editContent"
-            :disabled="saving"
-            aria-label="Note Markdown"
-            autoresize
-            :rows="16"
-            :maxrows="36"
-            class="w-full"
-            :ui="{ base: 'font-mono text-sm/6' }"
-          />
-          <div class="flex justify-end gap-2">
-            <UButton
-              label="Cancel"
-              color="neutral"
-              variant="ghost"
-              size="sm"
-              :disabled="saving"
-              @click="editTitle!==note.title || editContent!==note.content ? discardOpen=true : discard()"
-            />
-            <UButton
-              label="Save"
-              size="sm"
-              :loading="saving"
-              :disabled="!editTitle.trim()"
-              @click="saveEdit"
-            />
-          </div>
-        </div>
+        <NoteEditor v-if="editing" :key="note.id" v-model="editContent" />
 
         <UChatShimmer
           v-else-if="generating && !note.content && phase !== 'thinking'"
@@ -311,7 +331,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
       </div>
     </div>
 
-    <NotePdfModal v-model:open="pdfOpen" :note="note" />
+    <NotePdfModal v-if="pdfOpen" v-model:open="pdfOpen" :note="note" />
     <UModal
       v-model:open="discardOpen"
       title="Discard unsaved edits?"

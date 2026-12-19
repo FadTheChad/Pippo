@@ -11,10 +11,13 @@ import { useModels } from "./useModels";
 const providers = ref<ProviderDto[]>([]);
 const loaded = ref(false);
 const loadError = ref(false);
+let revision = 0;
 
 async function load() {
   loadError.value = false;
+  const current = ++revision;
   const r = await commands.listProviders();
+  if (current !== revision) return false;
   if (r.status === "error") {
     loadError.value = true;
     notifyError("Could not load providers", r.error);
@@ -31,6 +34,8 @@ async function save(input: SaveProvider): Promise<ProviderDto | null> {
     notifyError("Could not save provider", r.error);
     return null;
   }
+  revision++;
+  if (!loaded.value) void load();
   const saved = r.data;
   const exists = providers.value.some((p) => p.id === saved.id);
   providers.value = exists
@@ -46,6 +51,7 @@ async function remove(id: string) {
     notifyError("Could not delete provider", r.error);
     return false;
   }
+  revision++;
   providers.value = providers.value.filter((p) => p.id !== id);
   if (defaultModel.value?.providerId === id) defaultModel.value = null;
   useModels().invalidate(id);

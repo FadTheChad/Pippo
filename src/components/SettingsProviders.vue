@@ -101,7 +101,7 @@ async function submit() {
       name: state.name.trim(),
       baseUrl: state.baseUrl.trim() || null,
       // null keeps the stored key, "" removes it.
-      apiKey: key || (keptKey.value ? null : ""),
+      apiKey: key || (removeKey.value ? "" : null),
     });
     if (!saved) return;
     close();
@@ -133,6 +133,7 @@ function status(p: ProviderDto) {
 }
 
 function keyText(p: ProviderDto) {
+  if (p.hasApiKey === null) return "Keychain unavailable";
   if (p.hasApiKey) return "Key saved";
   return kindInfo(p.kind).needsKey ? "No key" : null;
 }
@@ -149,6 +150,14 @@ function keyText(p: ProviderDto) {
       :actions="[{ label: 'Try again', onClick: load }]"
     />
 
+    <UAlert
+      v-if="!showForm && providers.some(p=>p.hasApiKey===null)"
+      class="mb-4"
+      color="warning"
+      variant="subtle"
+      title="Unlock your keychain to check saved keys"
+      :actions="[{label:'Check again',onClick:load}]"
+    />
     <UForm
       v-if="showForm"
       id="provider-form"

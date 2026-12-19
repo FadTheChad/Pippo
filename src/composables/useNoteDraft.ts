@@ -1,4 +1,5 @@
-import { ref, watch } from "vue";
+import { useDebounceFn, useEventListener } from "@vueuse/core";
+import { onScopeDispose, ref, watch } from "vue";
 import type { NoteDto } from "../bindings";
 
 type Draft = { title: string; content: string; bookId: string };
@@ -45,12 +46,31 @@ export function useNoteDraft(note: () => NoteDto) {
   const editing = ref(false),
     title = ref(""),
     content = ref("");
+  const persist = useDebounceFn(
+    (id: string) => {
+      // The book or draft may have been discarded since the last keystroke.
+      const draft = drafts.get(id);
+      if (!draft) return;
+      try {
+        localStorage.setItem(prefix + id, JSON.stringify(draft));
+      } catch {
+        /* in-memory draft survives tab switches */
+      }
+    },
+    350,
+    { maxWait: 2000 },
+  );
+  useEventListener(window, "pagehide", persist.flush);
+  onScopeDispose(persist.flush);
   watch(
-    () => note().id,
-    (id) => {
+    [() => note().id, () => note().status === "generating"],
+    ([id, generating]) => {
+      persist.flush();
       editing.value = false;
+      if (generating) return;
       const draft = drafts.get(id) ?? stored(id);
       if (draft) {
+        drafts.set(id, draft);
         title.value = draft.title;
         content.value = draft.content;
         editing.value = true;
@@ -68,23 +88,36 @@ export function useNoteDraft(note: () => NoteDto) {
           bookId: note().bookId,
         };
         drafts.set(note().id, draft);
-        try {
-          localStorage.setItem(prefix + note().id, JSON.stringify(draft));
-        } catch {
-          /* in-memory draft survives tab switches */
-        }
+        persist(note().id);
       }
     },
     { flush: "sync" },
   );
   function start() {
+    if (editing.value || note().status === "generating") return;
     title.value = note().title;
     content.value = note().content;
     editing.value = true;
   }
   function discard(id = note().id) {
     clear(id);
-    if (id === note().id) editing.value = false;
+    if (id === note().id) {
+      persist.cancel();
+      editing.value = false;
+    }
   }
-  return { editing, title, content, start, discard };
+  function snapshot() {
+    const { id } = note();
+    // Every edit replaces this object, even after leaving and reopening a note.
+    const submitted = drafts.get(id);
+    return {
+      id,
+      title: title.value.trim(),
+      content: content.value,
+      discardIfUnchanged() {
+        if (drafts.get(id) === submitted) discard(id);
+      },
+    };
+  }
+  return { editing, title, content, start, discard, snapshot };
 }

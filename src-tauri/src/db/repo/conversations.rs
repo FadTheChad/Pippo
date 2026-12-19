@@ -1,6 +1,7 @@
 use super::{like_contains, new_id, now_ms, required, run};
 use crate::db::models::{Conversation, Message, MessagePart, MessageRole, ReplyVariant};
 use crate::error::{AppError, AppResult};
+use std::collections::HashSet;
 use toasty::{schema::Load, stmt::Type, Db, Json};
 
 /// Default title for fresh conversations.
@@ -16,27 +17,45 @@ pub async fn list_conversations(db: &Db) -> AppResult<Vec<Conversation>> {
     .await
 }
 
+/// SQLite LIKE only folds ASCII. Even ASCII queries containing i or k can
+/// match Unicode lowercasing of İ (i + combining dot) or K. LIKE also stops
+/// at NUL and has a 50,000-byte pattern limit, including escapes.
+pub(super) fn search_pattern(needle: &str) -> Option<String> {
+    if !needle.is_ascii() || needle.contains(['i', 'I', 'k', 'K', '\0']) {
+        return None;
+    }
+    let pattern = like_contains(needle);
+    (pattern.len() <= 50_000).then_some(pattern)
+}
+
 /// Match titles and visible text parts (not reasoning, tool data or JSON keys).
 pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conversation>> {
-    // SQLite LIKE only folds ASCII. Fall back to Unicode matching on visible text.
-    if !needle.is_ascii() || needle.to_ascii_lowercase().contains(['i', 'k']) {
-        let folded = needle.to_lowercase();
-        let mut matches = Vec::new();
-        for chat in list_conversations(db).await? {
-            if chat.title.to_lowercase().contains(&folded) || list_messages(db,&chat.id).await?.iter().any(|m|m.parts.iter().any(|p|matches!(p,MessagePart::Text{text} if text.to_lowercase().contains(&folded)))) {matches.push(chat);}
-        }
-        return Ok(matches);
-    }
-    let rows = toasty::sql::query(
-        r"SELECT c.id, c.title, c.pinned, c.created_at, c.updated_at,
-                c.model_provider_id, c.model FROM conversations c
-            WHERE c.title LIKE ?1 ESCAPE '\' OR EXISTS (
+    let (predicate, parameter) = if let Some(pattern) = search_pattern(needle) {
+        (
+            r"c.title LIKE ?1 ESCAPE '\' OR EXISTS (
                 SELECT 1 FROM messages m, json_each(m.parts) part
                 WHERE m.conversation_id = c.id AND part.value ->> '$.type' = 'text'
-                AND part.value ->> '$.text' LIKE ?1 ESCAPE '\')
-            ORDER BY c.pinned DESC, c.updated_at DESC",
-    )
-    .bind(like_contains(needle))
+                AND part.value ->> '$.text' LIKE ?1 ESCAPE '\')",
+            pattern,
+        )
+    } else {
+        let ids = matching_chat_ids(db, &needle.to_lowercase()).await?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A single bound array avoids SQLite's parameter limit and keeps the
+        // same pinned/recency ordering as the LIKE query, including ties.
+        (
+            "c.id IN (SELECT value FROM json_each(?1))",
+            serde_json::to_string(&ids).map_err(|e| AppError::Database(e.to_string()))?,
+        )
+    };
+    let rows = toasty::sql::query(format!(
+        "SELECT c.id, c.title, c.pinned, c.created_at, c.updated_at,
+                c.model_provider_id, c.model FROM conversations c
+            WHERE {predicate} ORDER BY c.pinned DESC, c.updated_at DESC, c.rowid"
+    ))
+    .bind(parameter)
     .column_types([
         Type::String,
         Type::String,
@@ -52,6 +71,63 @@ pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conver
         .into_iter()
         .map(Conversation::load)
         .collect::<toasty::Result<_>>()?)
+}
+
+async fn matching_chat_ids(db: &Db, folded: &str) -> AppResult<HashSet<String>> {
+    const PAGE: usize = 128;
+    let mut ids = HashSet::new();
+    let mut db = db.clone();
+    let mut after = 0_i64;
+    loop {
+        let rows = toasty::sql::query(
+            "SELECT rowid, id, title FROM conversations WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+        )
+        .bind(after)
+        .bind(PAGE as i64)
+        .exec(&mut db)
+        .await?;
+        let count = rows.len();
+        for row in rows {
+            let (cursor, id, title) = <(i64, String, String)>::load(row)?;
+            after = cursor;
+            if title.to_lowercase().contains(folded) {
+                ids.insert(id);
+            }
+        }
+        if count < PAGE {
+            break;
+        }
+    }
+
+    // A page can end in the middle of a message. Seek by message rowid
+    // and array index, keeping adjacent text parts separate.
+    let (mut message, mut part) = (0_i64, -1_i64);
+    loop {
+        let rows = toasty::sql::query(
+            "SELECT m.rowid, p.key, m.conversation_id, p.value ->> '$.text'
+             FROM messages m CROSS JOIN json_each(m.parts) p
+             WHERE m.rowid >= ?1 AND (m.rowid, p.key) > (?1, ?2)
+               AND p.value ->> '$.type' = 'text'
+             ORDER BY m.rowid, p.key LIMIT ?3",
+        )
+        .bind(message)
+        .bind(part)
+        .bind(PAGE as i64)
+        .column_types([Type::I64, Type::I64, Type::String, Type::String])
+        .exec(&mut db)
+        .await?;
+        let count = rows.len();
+        for row in rows {
+            let (cursor, key, id, text) = <(i64, i64, String, String)>::load(row)?;
+            (message, part) = (cursor, key);
+            if !ids.contains(&id) && text.to_lowercase().contains(folded) {
+                ids.insert(id);
+            }
+        }
+        if count < PAGE {
+            return Ok(ids);
+        }
+    }
 }
 
 pub async fn get_conversation(db: &Db, id: &str) -> AppResult<Conversation> {

@@ -161,6 +161,15 @@ pub(super) fn preamble(options: &PdfOptions, p: &Palette) -> String {
 #set page(paper: "{paper}", fill: rgb("{fill}"), margin: (x: 2.2cm, y: 2.4cm), footer: {footer})
 #set par(leading: 0.75em, spacing: 0.9em, justify: false)
 #show math.equation: set text(font: "New Computer Modern Math")
+#show math.equation: set block(breakable: true)
+// Shrink only oversized display math. A scaled box would trap all rows on
+// one page, so change the type size instead and let Typst paginate normally.
+#show math.equation.where(block: true): it => layout(space => {{
+  let width = measure(it).width
+  if width > space.width {{
+    text(size: 0.99em * (space.width / width), it)
+  }} else {{ it }}
+}})
 #show heading: set text(fill: note-ink)
 #show heading.where(level: 1): set block(stroke: (left: 1pt + note-accent), inset: (left: 0.55em))
 #set outline(indent: 1.1em)

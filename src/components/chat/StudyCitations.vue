@@ -13,6 +13,8 @@ const { openSource } = useStudyNavigation();
       v-for="item in items"
       :key="citationKey(item)"
       :disabled="!books.some(b=>b.id===item.bookId)"
+      :title="item.includedChars ? `${item.title} · ${item.includedChars} of ${item.totalChars} characters` : item.title"
+      class="max-w-full"
       size="xs"
       variant="subtle"
       color="neutral"
@@ -21,9 +23,12 @@ const { openSource } = useStudyNavigation();
       ><span class="max-w-72 truncate"
         >{{ books.find(b=>b.id===item.bookId)?.title??'Removed book' }}
         · {{ item.title }}</span
-      ><span class="text-muted">{{
-        item.noteId?'Note':item.startPage===item.endPage?`p. ${item.startPage}`:`pp. ${item.startPage}–${item.endPage}`
-      }}</span></UButton
+      ><span class="shrink-0 text-muted"
+        ><template v-if="item.truncated">Excerpt · </template>
+        {{
+          item.noteId?'Note':item.startPage===item.endPage?`p. ${item.startPage}`:`pp. ${item.startPage}–${item.endPage}`
+        }}</span
+      ></UButton
     >
   </nav>
 </template>

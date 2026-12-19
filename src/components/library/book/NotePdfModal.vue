@@ -1,13 +1,28 @@
 <script setup lang="ts">
-import { useStyleTag, watchDebounced } from "@vueuse/core";
-import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
+import {
+  useElementSize,
+  usePreferredReducedMotion,
+  useStyleTag,
+} from "@vueuse/core";
+import {
+  computed,
+  nextTick,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from "vue";
 import {
   commands,
   type NoteDto,
   type PdfOptions,
   type PdfThemeInfo,
 } from "../../../bindings";
-import { loadThemes, usePdfExport } from "../../../composables/usePdfExport";
+import {
+  loadThemes,
+  usePdfExport,
+  usePdfPreview,
+} from "../../../composables/usePdfExport";
 import { exported } from "../../../lib/export";
 import { notifyError } from "../../../lib/notify";
 import { errorText } from "../../../transport";
@@ -16,14 +31,44 @@ const props = defineProps<{ note: NoteDto }>();
 const open = defineModel<boolean>("open", { required: true });
 const options = usePdfExport();
 const themes = shallowRef<PdfThemeInfo[]>([]);
-const pages = shallowRef<string[]>([]);
+const { preview, loading, previewError, queuePreview } = usePdfPreview(
+  open,
+  () => props.note,
+  options,
+);
+const pages = computed(() => preview.value?.pages ?? []);
 // One stylesheet for every page: per-page copies multiply style recalculation.
-const { css: recolor } = useStyleTag("", { id: "pdf-preview-recolor" });
-const loading = ref(false);
+useStyleTag(
+  computed(() => preview.value?.style ?? ""),
+  { id: "pdf-preview-recolor" },
+);
 const saving = ref(false);
-const previewError = ref("");
 const themeError = ref("");
-const revision = ref(0);
+const motion = usePreferredReducedMotion();
+const scrollArea = useTemplateRef<{
+  $el: HTMLElement;
+  virtualizer: { measure(): void };
+}>("scrollArea");
+const { width } = useElementSize(computed(() => scrollArea.value?.$el));
+const pageGap = 16;
+// All pages in a layout have the same aspect ratio. Use the rendered paper,
+// not a pending choice, so the old pages don't move while the new ones load.
+const pageHeight = computed(
+  () =>
+    width.value * (preview.value?.paper === "letter" ? 11 / 8.5 : 297 / 210),
+);
+watch(pageHeight, async (height, previous) => {
+  const area = scrollArea.value;
+  if (!area || !height) return;
+  const position = area.$el.scrollTop / (previous + pageGap);
+  await nextTick();
+  if (area !== scrollArea.value) return;
+  area.virtualizer.measure();
+  await nextTick();
+  // The browser clamps the offset if the new layout has fewer pages.
+  if (area === scrollArea.value)
+    area.$el.scrollTop = position * (height + pageGap);
+});
 type Choice<T> = { label: string; value: T };
 const typefaces: Choice<PdfOptions["typeface"]>[] = [
   { label: "Book", value: "book" },
@@ -62,25 +107,11 @@ const palette = computed(() => {
     ...(options.value.pageNumbers ? {} : { "--pdf-folio": "transparent" }),
   };
 });
-// Options that change the layout; theme and page numbers only repaint.
-const layout = computed(() => {
-  const { theme: _theme, pageNumbers: _pageNumbers, ...rest } = options.value;
-  return JSON.stringify(rest);
-});
-
-function queuePreview() {
-  revision.value++;
-  loading.value = open.value;
-  previewError.value = "";
-  if (!open.value) pages.value = [];
-}
-
-// Invalidate in-flight responses immediately, including during the debounce window.
-watch(
-  [open, () => props.note.id, () => props.note.updatedAt, layout],
-  queuePreview,
-  { immediate: true },
+const paintKey = computed(
+  () =>
+    `${preview.value?.revision}:${options.value.theme}:${options.value.pageNumbers}`,
 );
+
 function fetchThemes() {
   if (!open.value || themes.value.length) return;
   themeError.value = "";
@@ -94,29 +125,6 @@ function fetchThemes() {
   );
 }
 watch(open, fetchThemes, { immediate: true });
-watchDebounced(
-  revision,
-  async (request) => {
-    if (!open.value || request !== revision.value) return;
-    try {
-      const result = await commands.previewNotePdf(props.note.id, {
-        ...options.value,
-      });
-      if (request !== revision.value) return;
-      if (result.status === "error") throw result.error;
-      recolor.value = result.data.style;
-      pages.value = result.data.pages;
-    } catch (error) {
-      if (request === revision.value) previewError.value = errorText(error);
-    } finally {
-      if (request === revision.value) loading.value = false;
-    }
-  },
-  { debounce: 80, immediate: true },
-);
-onScopeDispose(() => {
-  revision.value++;
-});
 
 async function savePdf() {
   if (saving.value) return;
@@ -171,21 +179,30 @@ async function savePdf() {
             class="aspect-[1/1.414] w-full rounded-none motion-reduce:animate-none"
           />
           <UScrollArea
-            v-else-if="themes.length"
+            v-else-if="themes.length && pages.length"
+            ref="scrollArea"
             v-slot="{item,index}"
             :items="pages"
-            :virtualize="{estimateSize:792,gap:16,overscan:1}"
-            class="pdf-preview min-h-0 flex-1 transition-opacity duration-150 ease-(--ease-soft) motion-reduce:transition-none"
-            :class="{ 'opacity-50': loading || previewError }"
-            :style="palette"
+            :virtualize="{ estimateSize: pageHeight || 792, skipMeasurement: true, gap: pageGap, overscan: 1 }"
+            class="pdf-preview min-h-0 flex-1"
+            :class="{ 'opacity-50': previewError }"
           >
-            <!-- Rust-generated SVG: glyph outlines, shapes and http(s)/mailto links only. -->
             <div
               role="img"
               :aria-label="`Page ${index + 1}`"
-              class="pdf-page ring-1 ring-default [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
-              v-html="item"
-            />
+              class="relative ring-1 ring-default"
+            >
+              <!-- Crossfade whole visible pages, never individual glyphs. Keep
+                   the old palette on the outgoing layer until it disappears. -->
+              <Transition name="pdf-page" :css="motion !== 'reduce'">
+                <div
+                  :key="motion === 'reduce' ? index : paintKey"
+                  class="w-full [&>svg]:block [&>svg]:h-auto [&>svg]:w-full"
+                  :style="palette"
+                  v-html="item"
+                />
+              </Transition>
+            </div>
           </UScrollArea>
         </div>
       </section>
@@ -272,10 +289,19 @@ async function savePdf() {
 </template>
 
 <style scoped>
-/* Off-screen pages skip style and paint until scrolled near, so a theme
-   switch only repaints what is visible. Colours switch at once: animating
-   fills on every glyph costs more than it is worth. */
-.pdf-page {
-  width: 100%;
+@media (prefers-reduced-motion: no-preference) {
+  .pdf-page-enter-active,
+  .pdf-page-leave-active {
+    transition: opacity 160ms var(--ease-soft);
+  }
+  .pdf-page-leave-active {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .pdf-page-enter-from,
+  .pdf-page-leave-to {
+    opacity: 0;
+  }
 }
 </style>

@@ -85,6 +85,7 @@ const locked = computed(() => chat.value?.locked.value ?? starting.value);
 const stop = () => chat.value?.stop();
 const clearError = () => chat.value?.clearError();
 const regenerate = () => chat.value?.regenerate();
+const retry = () => chat.value?.retry();
 const load = () => chat.value?.load();
 
 const input = ref(drafts.get(draftKey));
@@ -128,16 +129,17 @@ const dockStyle = computed(() => ({
 const streamingId = computed(() =>
   busy.value ? messages.value.at(-1)?.id : undefined,
 );
-const lastAssistantId = computed(
-  () => lastWithRole(messages.value, "assistant", true)?.id,
-);
+const lastAssistantId = computed(() => {
+  const last = messages.value.at(-1);
+  return last?.role === "assistant" && last.parts.length ? last.id : undefined;
+});
 const lastUserId = computed(() => lastWithRole(messages.value, "user")?.id);
 
 const modelPickerOpen = ref(false);
 const commandContext = computed(() => ({
   isDraft: !props.conversationId,
   pinned: conversations.value.find((c) => c.id === id.value)?.pinned ?? false,
-  canRegenerate: !!chat.value && !locked.value && !!lastAssistantId.value,
+  canRegenerate: !!chat.value?.canSend.value && !!lastAssistantId.value,
 }));
 
 async function executeCommand(command: CommandId) {
@@ -259,9 +261,13 @@ function cancelEdit() {
   nextTick(() => focusPrompt());
 }
 
-async function saveEdit(message: UIMessage, text: string) {
-  cancelEdit();
-  await chat.value?.resend(message, text);
+function editText(message: UIMessage) {
+  const attempted = chat.value?.failedAttempt.value;
+  return textOf(attempted?.id === message.id ? attempted : message);
+}
+
+function saveEdit(message: UIMessage, text: string) {
+  if (chat.value?.resend(message, text)) cancelEdit();
 }
 
 let disposed = false;
@@ -316,19 +322,6 @@ onBeforeUnmount(() => {
               :status="motion==='reduce' && status==='submitted'?'streaming':status"
               :should-scroll-to-bottom="savedScroll===undefined"
               should-auto-scroll
-              :user="{
-                side: 'right',
-                variant: 'soft',
-                ui: {
-                  body: 'min-w-16',
-                  content: 'min-h-10 rounded-2xl px-4 py-2.5',
-                  actions: 'group-focus-within/message:opacity-100',
-                },
-              }"
-              :assistant="{
-                variant: 'naked',
-                ui: { actions: 'group-focus-within/message:opacity-100' },
-              }"
             >
               <template #viewport="{ onClick }">
                 <!-- Keep the control outside the scrolling content. -->
@@ -348,31 +341,34 @@ onBeforeUnmount(() => {
                 <UChatShimmer text="Thinking…" class="text-sm" />
               </template>
 
-              <template #content="{ message }">
-                <ChatMessageEditor
-                  v-if="editingId===message.id"
-                  :text="textOf(message)"
-                  @cancel="cancelEdit"
-                  @save="saveEdit(message,$event)"
-                />
-                <ChatMessageContent
-                  v-else
-                  :message="message"
-                  :streaming="message.id === streamingId"
-                />
-              </template>
-
-              <template #actions="{ message }">
-                <ChatMessageActions
-                  v-if="message.id !== streamingId && editingId !== message.id"
-                  :text="textOf(message)"
-                  :editable="message.id===lastUserId&&!locked"
-                  :can-regenerate="message.id===lastAssistantId&&!locked"
-                  :versions="message.id===messages.at(-1)?.id && !locked ? chat?.versions.value??[]:[]"
-                  @restore="chat?.restoreReply($event)"
-                  @edit="editingId=message.id"
-                  @regenerate="regenerate"
-                />
+              <template #default="{ registerMessageRef }">
+                <template v-for="message in messages" :key="message.id">
+                  <ChatMessageActions
+                    v-if="message.parts.length"
+                    :message="message"
+                    :register-message-ref="registerMessageRef"
+                    :hidden="editingId===message.id || message.id===streamingId"
+                    :editable="message.id===lastUserId&&!locked"
+                    :can-regenerate="message.id===lastAssistantId && commandContext.canRegenerate"
+                    :versions="message.id===lastAssistantId && !locked ? chat?.versions.value : undefined"
+                    @restore="chat?.restoreReply($event)"
+                    @edit="editingId=message.id"
+                    @regenerate="regenerate"
+                  >
+                    <ChatMessageEditor
+                      v-if="editingId===message.id"
+                      :text="editText(message)"
+                      :disabled="!chat?.canSend.value"
+                      @cancel="cancelEdit"
+                      @save="saveEdit(message,$event)"
+                    />
+                    <ChatMessageContent
+                      v-else
+                      :message="message"
+                      :streaming="message.id === streamingId"
+                    />
+                  </ChatMessageActions>
+                </template>
               </template>
             </UChatMessages>
             <p
@@ -386,6 +382,16 @@ onBeforeUnmount(() => {
         </Transition>
 
         <UAlert
+          v-if="chat?.versionsError.value"
+          class="mt-4"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-circle-alert"
+          title="Could not load reply versions"
+          :description="chat.versionsError.value"
+          :actions="[{label: 'Try again', onClick: chat.reloadVersions}]"
+        />
+        <UAlert
           v-if="error"
           class="mt-4"
           color="error"
@@ -397,7 +403,7 @@ onBeforeUnmount(() => {
           :actions="[
             notConfigured
               ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: openProviderSettings }
-              : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', onClick: regenerate },
+              : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', disabled: !chat?.canSend.value, onClick: retry },
           ]"
           @update:open="clearError()"
         />
@@ -444,7 +450,7 @@ onBeforeUnmount(() => {
           :execute="executeCommand"
           @submit="onSubmit"
           @stop="stop"
-          @reload="regenerate"
+          @retry="retry"
         />
       </div>
     </div>

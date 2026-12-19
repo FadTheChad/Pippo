@@ -28,7 +28,9 @@ const groups = computed(() => groupByDate(visibleConversations.value));
 
 function showLibrary(event: MouseEvent) {
   sidebarOpen.value = false;
-  void openLibrary({ newTab: event.ctrlKey || event.metaKey });
+  void openLibrary({
+    newTab: event.button === 1 || event.ctrlKey || event.metaKey,
+  });
 }
 
 function clearSearch(event: KeyboardEvent) {
@@ -97,28 +99,37 @@ function clearSearch(event: KeyboardEvent) {
         :label="collapsed ? undefined : 'Library'"
         :aria-label="collapsed ? 'Library' : undefined"
         :aria-current="activeTab?.kind === 'library' ? 'page' : undefined"
-        :active="activeTab?.kind === 'library'"
+        :active="activeTab?.kind === 'library' || activeTab?.kind === 'book'"
         :square="collapsed"
         block
         :class="{ 'justify-start': !collapsed }"
         @click="showLibrary"
+        @auxclick.prevent="$event.button === 1 && showLibrary($event)"
+        @mousedown.middle.prevent
       />
 
       <UButton
-        v-if="collapsed"
         color="neutral"
         variant="ghost"
         icon="i-lucide-search"
-        aria-label="Search workspace"
-        square
+        :label="collapsed ? undefined : 'Search workspace'"
+        :aria-label="collapsed ? 'Search workspace' : undefined"
+        :square="collapsed"
         block
         @click="paletteOpen = true"
-      />
+      >
+        <template v-if="!collapsed" #trailing>
+          <span class="ml-auto flex items-center gap-0.5">
+            <UKbd value="meta" size="sm" />
+            <UKbd value="K" size="sm" />
+          </span>
+        </template>
+      </UButton>
       <UInput
-        v-else
+        v-if="!collapsed"
         v-model="search"
         :loading="searching"
-        icon="i-lucide-search"
+        icon="i-lucide-list-filter"
         placeholder="Search chats"
         aria-label="Search chats"
         size="sm"
@@ -136,10 +147,6 @@ function clearSearch(event: KeyboardEvent) {
             aria-label="Clear search"
             @click="search = ''"
           />
-          <span v-else class="flex items-center gap-0.5">
-            <UKbd value="meta" size="sm" />
-            <UKbd value="K" size="sm" />
-          </span>
         </template>
       </UInput>
 

@@ -1,6 +1,13 @@
 import { useChat } from "@ai-sdk/vue";
 import type { UIMessage } from "ai";
-import { computed, effectScope, ref, shallowReactive, watch } from "vue";
+import {
+  computed,
+  effectScope,
+  ref,
+  shallowReactive,
+  shallowRef,
+  watch,
+} from "vue";
 import { commands } from "../bindings";
 import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
 import { notifyError } from "../lib/notify";
@@ -34,7 +41,14 @@ function createSession(id: string, onIdle: () => void) {
       touch(id);
     },
   });
-  const { messages, status, error, clearError } = chat;
+  const { messages, status, error } = chat;
+  // A failed replacement leaves the original exchange in the transcript.
+  // Retry and the editor need the attempted question, not that original.
+  const failedAttempt = shallowRef<UIMessage>();
+  function clearError() {
+    failedAttempt.value = undefined;
+    chat.clearError();
+  }
 
   const loaded = ref(false);
   const loadError = ref("");
@@ -49,14 +63,26 @@ function createSession(id: string, onIdle: () => void) {
   const locked = computed(() => busy.value || pending.value);
   const canSend = computed(() => loaded.value && !locked.value && usable.value);
   const versions = ref<string[]>([]);
+  const versionsError = ref("");
+  const versionsRequest = ref(0);
+  function reloadVersions() {
+    versionsRequest.value++;
+  }
   watch(
-    () => [loaded.value, locked.value, messages.value.at(-1)?.id] as const,
+    () =>
+      [
+        loaded.value,
+        locked.value,
+        messages.value.at(-1)?.id,
+        versionsRequest.value,
+      ] as const,
     async ([ready, active], _, cleanup) => {
       let current = true;
       cleanup(() => {
         current = false;
       });
       versions.value = [];
+      versionsError.value = "";
       const user = lastWithRole(messages.value, "user");
       if (
         !ready ||
@@ -67,9 +93,11 @@ function createSession(id: string, onIdle: () => void) {
         return;
       try {
         const result = await commands.replyVersions(id, user.id);
-        if (current && result.status === "ok") versions.value = result.data;
+        if (!current) return;
+        if (result.status === "error") throw result.error;
+        versions.value = result.data;
       } catch (e) {
-        if (current) notifyError("Could not load reply versions", e);
+        if (current) versionsError.value = errorText(e);
       }
     },
   );
@@ -111,31 +139,35 @@ function createSession(id: string, onIdle: () => void) {
     return loading;
   }
 
-  async function guarded(
-    task: () => Promise<void>,
-    keepUnpersistedInput = false,
-  ) {
+  async function guarded(text: string, messageId?: string) {
     pending.value = true;
+    const previous = messages.value;
     try {
       interrupted = false;
+      clearError();
       if (model.value) remember(model.value);
-      await task();
+      await chat.sendMessage({ text, messageId });
+      const attempted = interrupted
+        ? lastWithRole(messages.value, "user")
+        : undefined;
+      if (error.value) failedAttempt.value = attempted;
+      if (interrupted && messageId) messages.value = previous;
       await transport.persisted;
       if (interrupted) {
         const stored = await commands.getMessages(id);
-        if (stored.status === "ok") {
-          const user = lastWithRole(messages.value, "user");
-          const authoritative = stored.data.map(toUiMessage);
-          if (
-            keepUnpersistedInput &&
-            user &&
-            !authoritative.some((m) => m.id === user.id)
-          )
-            authoritative.push(user);
-          messages.value = authoritative;
+        if (stored.status === "error") {
+          notifyError("Could not reload the conversation", stored.error);
+          return;
         }
+        const authoritative = stored.data.map(toUiMessage);
+        // Even a retry can fail before the first insert. Only keep a local
+        // question when there isn't a durable version of that same ID.
+        if (attempted && !authoritative.some((m) => m.id === attempted.id))
+          authoritative.push(attempted);
+        messages.value = authoritative;
       }
     } catch (e) {
+      if (messageId) messages.value = previous;
       notifyError("Could not send the message", e);
     } finally {
       pending.value = false;
@@ -146,31 +178,25 @@ function createSession(id: string, onIdle: () => void) {
   function submit(text: string): boolean {
     const t = text.trim();
     if (!t || !canSend.value) return false;
-    void guarded(async () => {
-      if (error.value) clearError();
-      await chat.sendMessage({ text: t });
-    }, true);
+    void guarded(t);
     return true;
   }
 
-  async function resend(user: UIMessage, text: string) {
-    if (!canSend.value) return;
-    await guarded(async () => {
-      const previous = messages.value.slice();
-      if (error.value) clearError();
-      try {
-        await chat.sendMessage({ text, messageId: user.id });
-      } catch (e) {
-        messages.value = previous;
-        throw e;
-      }
-      if (interrupted) messages.value = previous;
-    });
+  /** A refused edit must leave its editor and text intact. */
+  function resend(user: UIMessage, text: string) {
+    if (!canSend.value || lastWithRole(messages.value, "user")?.id !== user.id)
+      return;
+    return guarded(text, user.id);
   }
 
-  async function regenerate() {
+  function retry() {
+    const attempted = failedAttempt.value;
+    if (attempted) return resend(attempted, textOf(attempted));
+  }
+
+  function regenerate() {
     const user = lastWithRole(messages.value, "user");
-    if (user) await resend(user, textOf(user));
+    if (user) return resend(user, textOf(user));
   }
 
   return {
@@ -178,6 +204,7 @@ function createSession(id: string, onIdle: () => void) {
     messages,
     status,
     error,
+    failedAttempt,
     clearError,
     stop: chat.stop,
     loaded,
@@ -188,8 +215,11 @@ function createSession(id: string, onIdle: () => void) {
     canSend,
     submit,
     resend,
+    retry,
     regenerate,
     versions,
+    versionsError,
+    reloadVersions,
     restoreReply,
   };
 }

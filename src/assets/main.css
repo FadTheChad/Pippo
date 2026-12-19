@@ -71,9 +71,9 @@
 
 :root.dark,
 .dark [data-theme="paper"] {
-  --surface-canvas: #1d1b18;
-  --surface-sidebar: #22201c;
-  --surface-raised: #2a2622;
+  --surface-canvas: #211f1c;
+  --surface-sidebar: #262420;
+  --surface-raised: #2e2a26;
   --surface-ink: #ddd5c3;
   --surface-accent: #d3913a;
 }
@@ -309,20 +309,18 @@ body {
 }
 
 /* Utilities */
-/*
- * Floating acrylic surface (prompt bar). Registered as a Tailwind utility so
- * it sits in the utilities layer and composes with ring/shadow utilities
- * instead of overriding them. Pair with `ring ring-default shadow-lg`.
- */
+/* Only the floating chat prompt samples the content behind it. */
 @utility acrylic {
   background-color: color-mix(in oklab, var(--ui-bg) 68%, transparent);
   backdrop-filter: blur(20px) saturate(1.5);
   -webkit-backdrop-filter: blur(20px) saturate(1.5);
 }
-/* The floating prompt shell shared by chat and note composer. */
+/* Ink is light in dark mode. Use a neutral shadow rather than a halo. */
+@utility prompt-frame {
+  @apply pointer-events-auto shadow-lg shadow-black/5 ring ring-default/80 transition-shadow has-[textarea:focus-visible]:ring-primary dark:shadow-black/20;
+}
 @utility prompt-surface {
-  @apply acrylic pointer-events-auto rounded-xl px-3 py-2.5 shadow-lg ring ring-default transition-shadow has-[textarea:focus-visible]:ring-primary;
-  --tw-shadow-color: color-mix(in srgb, var(--surface-ink) 12%, transparent);
+  @apply prompt-frame acrylic;
 }
 .pippo-rise,
 .fade-in {

@@ -2,6 +2,8 @@ import type { Channel } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ref } from "vue";
 import { commands, type StreamEvent } from "../bindings";
+import { textOf } from "../lib/messages";
+import { useChatModel } from "./useChatModel";
 import { useChatSessions } from "./useChatSessions";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -37,15 +39,32 @@ vi.mock("./useChatModel", async () => {
   const { computed, ref } = await import("vue");
   // Default model applies when the conversation has none, as in the picker.
   const defaultModel = ref({ providerId: "p1", model: "m1" });
+  const picking = ref(false);
   return {
     useChatModel: () => ({
       model: computed(() => defaultModel.value),
-      usable: computed(() => !!defaultModel.value.model),
+      picking,
+      usable: computed(() => !picking.value && !!defaultModel.value.model),
       remember: vi.fn(),
     }),
   };
 });
 
+const user = {
+  id: "u",
+  role: "user" as const,
+  conversationId: "c1",
+  createdAt: 1,
+  parts: [{ type: "text" as const, text: "question" }],
+};
+const assistant = {
+  ...user,
+  id: "a",
+  role: "assistant" as const,
+  parts: [{ type: "text" as const, text: "original" }],
+};
+const exchange = [user, assistant];
+const replyVersions = vi.mocked(commands.replyVersions);
 const getMessages = vi.mocked(commands.getMessages);
 const sendMessage = vi.mocked(commands.sendMessage);
 const cancelMessage = vi.mocked(commands.cancelMessage);
@@ -59,6 +78,12 @@ async function until(check: () => boolean) {
     await new Promise((r) => setTimeout(r, 1));
   }
   expect(check()).toBe(true);
+}
+
+function failStream() {
+  const error = { kind: "provider" as const, message: "offline" };
+  channel?.onmessage({ event: "error", ...error });
+  finishSend?.({ status: "error", error });
 }
 
 function finishStream() {
@@ -144,21 +169,144 @@ describe("useChatSessions", () => {
     await until(() => cancelMessage.mock.calls.length === 1);
     expect(s.session("c2")).not.toBe(live);
   });
+  it.each([
+    { name: "an empty chat", stored: [] },
+    { name: "a chat with an earlier reply", stored: exchange },
+  ])(
+    "keeps the same unpersisted request after repeated failures in $name",
+    async ({ stored }) => {
+      getMessages.mockResolvedValue({ status: "ok", data: stored });
+      s.retain("c1");
+      const session = s.session("c1");
+      await session.load();
+      session.submit("new question");
+      await until(() => !!channel);
+      const { userMessageId } = sendMessage.mock.calls[0][0];
+      failStream();
+      await until(() => !session.locked.value);
+
+      for (const count of [2, 3]) {
+        expect(session.messages.value.map(textOf)).toEqual([
+          ...stored.map((m) => m.parts[0].text),
+          "new question",
+        ]);
+        const retry = session.retry();
+        await until(() => sendMessage.mock.calls.length === count);
+        expect(sendMessage.mock.calls[count - 1][0]).toMatchObject({
+          userMessageId,
+          text: "new question",
+          replace: true,
+        });
+        if (count === 2) failStream();
+        else finishStream();
+        await retry;
+      }
+      expect(session.messages.value.slice(-2).map(textOf)).toEqual([
+        "new question",
+        "hi",
+      ]);
+      expect(session.retry()).toBeUndefined();
+    },
+  );
+
+  it("retries an edit with the attempted text while preserving the stored exchange on failure", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const edit = session.resend(session.messages.value[0], "edited");
+    await until(() => !!channel);
+    channel?.onmessage({ event: "textDelta", text: "unfinished" });
+    failStream();
+    await edit;
+    expect(session.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    const retry = session.retry();
+    await until(() => sendMessage.mock.calls.length === 2);
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({
+      userMessageId: user.id,
+      text: "edited",
+      replace: true,
+    });
+    failStream();
+    await retry;
+    expect(session.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    session.clearError();
+    expect(session.retry()).toBeUndefined();
+  });
+
+  it("does not accept an edit while model selection is pending", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const { picking } = useChatModel("c1");
+    picking.value = true;
+    try {
+      expect(
+        session.resend(session.messages.value[0], "edited"),
+      ).toBeUndefined();
+    } finally {
+      picking.value = false;
+    }
+    const edit = session.resend(session.messages.value[0], "edited");
+    await until(() => !!channel);
+    expect(sendMessage.mock.calls[0][0].text).toBe("edited");
+    finishStream();
+    await edit;
+    expect(session.messages.value.map(textOf)).toEqual(["edited", "hi"]);
+  });
+
+  it("reports a reply-version lookup error and recovers on retry", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    replyVersions
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { kind: "database", message: "unavailable" },
+      })
+      .mockResolvedValueOnce({ status: "ok", data: ["old"] });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    await until(() => session.versionsError.value === "unavailable");
+    session.reloadVersions();
+    await until(() => session.versions.value[0] === "old");
+    expect(session.versionsError.value).toBe("");
+  });
+
+  it("ignores a late reply-version error for an older exchange", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    const stale = Promise.withResolvers<void>();
+    replyVersions
+      .mockImplementationOnce(async () => {
+        await stale.promise;
+        return {
+          status: "error",
+          error: { kind: "database", message: "stale" },
+        };
+      })
+      .mockResolvedValueOnce({ status: "ok", data: ["latest"] });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    await until(() => replyVersions.mock.calls.length === 1);
+    session.submit("follow-up");
+    await until(() => !!channel);
+    finishStream();
+    await until(() => session.versions.value[0] === "latest");
+    stale.resolve();
+    await replyVersions.mock.results[0].value;
+    expect(session.versionsError.value).toBe("");
+    expect(session.versions.value).toEqual(["latest"]);
+  });
+
   it("keeps the original exchange after a failed regeneration", async () => {
-    const user = {
-      id: "u",
-      role: "user" as const,
-      conversationId: "c1",
-      createdAt: 1,
-      parts: [{ type: "text" as const, text: "question" }],
-    };
-    const assistant = {
-      ...user,
-      id: "a",
-      role: "assistant" as const,
-      parts: [{ type: "text" as const, text: "original" }],
-    };
-    getMessages.mockResolvedValue({ status: "ok", data: [user, assistant] });
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
     s.retain("c1");
     const session = s.session("c1");
     await session.load();
@@ -169,15 +317,7 @@ describe("useChatSessions", () => {
       userMessageId: "u",
     });
     channel?.onmessage({ event: "textDelta", text: "unfinished" });
-    channel?.onmessage({
-      event: "error",
-      kind: "provider",
-      message: "offline",
-    });
-    finishSend?.({
-      status: "error",
-      error: { kind: "provider", message: "offline" },
-    });
+    failStream();
     await pending;
     expect(session.messages.value.at(-1)?.parts).toEqual(assistant.parts);
     expect(session.locked.value).toBe(false);

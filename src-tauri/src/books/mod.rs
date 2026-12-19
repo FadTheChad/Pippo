@@ -4,6 +4,7 @@ pub mod clean;
 mod extract;
 pub mod split;
 
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
 use lopdf::{Document, Object};
@@ -12,22 +13,97 @@ use crate::db::models::{Book, BookSection};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 
-pub type BookImport = (repo::Create<Book>, Vec<repo::Create<BookSection>>);
+type BookImport = (repo::Create<Book>, Vec<repo::Create<BookSection>>);
 
-/// Parse off the async executor and prepare the atomic library insert.
-pub async fn load_pdf(path: PathBuf, book_id: String) -> AppResult<BookImport> {
-    static IMPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
-    let _permit = IMPORTS
+const MAX_IMPORTS: u32 = 2;
+static IMPORTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAX_IMPORTS as usize);
+
+/// Startup recovery must never mistake an in-flight snapshot for an abandoned one.
+pub(crate) async fn pause_imports() -> AppResult<tokio::sync::SemaphorePermit<'static>> {
+    IMPORTS
+        .acquire_many(MAX_IMPORTS)
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))
+}
+
+/// Keep the staged name until the DB transaction resolves. If interrupted,
+/// recovery can identify the pending import without sweeping unrelated PDFs.
+pub(crate) async fn import_pdf(
+    source: PathBuf,
+    dir: PathBuf,
+    db: &toasty::Db,
+) -> AppResult<(Book, i64)> {
+    let permit = IMPORTS
         .acquire()
         .await
         .map_err(|e| AppError::Io(e.to_string()))?;
-    tokio::task::spawn_blocking(move || load_sync(&path, book_id))
-        .await
-        .map_err(|e| AppError::Invalid(format!("could not parse PDF: {e}")))?
+    let id = repo::new_id();
+    let destination = storage_path(&dir, &id);
+    let ((book, sections), staged, destination, _permit) = tokio::task::spawn_blocking(move || {
+        let snapshot = Snapshot::copy(&source, &destination)?;
+        let draft = load_sync(&snapshot.path, &source, id)?;
+        let staged = snapshot.publish(&destination)?;
+        Ok::<_, AppError>((draft, staged, destination, permit))
+    })
+    .await
+    .map_err(|e| AppError::Invalid(format!("could not parse PDF: {e}")))??;
+    let count = sections.len() as i64;
+    let result = repo::insert_book(db, book, sections).await;
+    if let Err(error) = &result {
+        // On cancellation or cleanup failure leave the marker for recovery.
+        tokio::fs::remove_file(destination)
+            .await
+            .map_err(|e| AppError::Io(format!("{error}; could not remove failed import: {e}")))?;
+    }
+    if let Err(e) = tokio::fs::remove_file(&staged).await {
+        eprintln!("Could not clean up {}: {e}", staged.display());
+    }
+    result.map(|book| (book, count))
 }
 
-fn load_sync(path: &Path, book_id: String) -> AppResult<BookImport> {
-    let document = Document::load(path).map_err(|error| match error {
+struct Snapshot {
+    path: PathBuf,
+}
+
+impl Snapshot {
+    fn copy(source: &Path, destination: &Path) -> AppResult<Self> {
+        let input = File::open(source)?;
+        if !input.metadata()?.is_file() {
+            return Err(AppError::Invalid("Choose a PDF file.".into()));
+        }
+        Self::write(input, destination)
+    }
+
+    fn write(mut input: impl std::io::Read, destination: &Path) -> AppResult<Self> {
+        let path = destination.with_extension("importing");
+        fs::create_dir_all(path.parent().expect("managed books directory"))?;
+        let file = File::create_new(&path)?;
+        let staged = Self { path };
+        let mut output = file;
+        std::io::copy(&mut input, &mut output)?;
+        output.sync_all()?;
+        Ok(staged)
+    }
+
+    fn publish(mut self, destination: &Path) -> std::io::Result<PathBuf> {
+        // Atomic, no overwrite, and no second copy of a potentially large PDF.
+        fs::hard_link(&self.path, destination)?;
+        Ok(std::mem::take(&mut self.path))
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        if !self.path.as_os_str().is_empty() {
+            if let Err(e) = fs::remove_file(&self.path) {
+                eprintln!("Could not clean up {}: {e}", self.path.display());
+            }
+        }
+    }
+}
+
+fn load_sync(snapshot: &Path, source: &Path, book_id: String) -> AppResult<BookImport> {
+    let document = Document::load(snapshot).map_err(|error| match error {
         lopdf::Error::IO(error) => AppError::from(error),
         other => AppError::Invalid(format!("could not parse PDF: {other}")),
     })?;
@@ -75,18 +151,19 @@ fn load_sync(path: &Path, book_id: String) -> AppResult<BookImport> {
                 .page_starts(Some(toasty::Json(draft.page_starts)))
         })
         .collect();
-    let file_name = path
+    let file_name = source
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "book.pdf".into());
-    let fallback = path
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "Untitled".into());
     let title = metadata_field(&document, b"Title")
         .and_then(clean_metadata)
         .filter(|title| !junk_title(title))
-        .unwrap_or(fallback);
+        .unwrap_or_else(|| {
+            source
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Untitled".into())
+        });
     let author = metadata_field(&document, b"Author").and_then(clean_metadata);
     let now = repo::now_ms();
     Ok((
@@ -132,19 +209,23 @@ mod tests {
     use lopdf::content::{Content, Operation};
     use lopdf::{dictionary, Stream};
 
-    #[test]
-    fn missing_pdf_is_an_io_error() {
-        let missing = std::env::temp_dir().join(format!("pippo-{}.pdf", repo::new_id()));
-        assert!(matches!(
-            load_sync(&missing, "missing".into()),
-            Err(AppError::Io(_))
-        ));
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new() -> Self {
+            let dir = std::env::temp_dir().join(format!("pippo-{}", repo::new_id()));
+            fs::create_dir(&dir).unwrap();
+            Self(dir)
+        }
     }
 
-    /// Writes a real PDF and parses it back: extraction, cleanup and the
-    /// heading-based split all run on actual PDF data, not fixtures of text.
-    #[tokio::test]
-    async fn round_trips_a_generated_pdf() {
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn generated_pdf() -> Document {
         let mut doc = Document::with_version("1.5");
         let pages_id = doc.new_object_id();
         let font_id = doc.add_object(dictionary! {
@@ -161,30 +242,54 @@ mod tests {
         ];
         let mut page_ids = Vec::new();
         for page in 1..=8 {
-            // Chapter headings on 2 of 8 pages stay below the header threshold.
-            let heading = match page {
-                1 => Some("Chapter 1".to_string()),
-                5 => Some("Chapter 2".to_string()),
-                _ => None,
-            };
-            let lines: Vec<String> = heading
-                .into_iter()
-                .chain([format!(
-                    "Page {page}, {}. {}",
-                    markers[page - 1],
-                    body.repeat(3)
-                )])
-                .collect();
-            let mut operations = vec![];
-            for (row, line) in lines.iter().enumerate() {
+            // Multiple lines in a single text object, including horizontal
+            // positioning within words and both relative and absolute moves.
+            let mut operations = vec![
+                Operation::new("BT", vec![]),
+                Operation::new("Tf", vec!["F1".into(), 12.into()]),
+                Operation::new("Td", vec![72.into(), 720.into()]),
+            ];
+            if page == 1 || page == 5 {
+                let heading = if page == 1 { "Chapter 1" } else { "Chapter 2" };
                 operations.extend([
-                    Operation::new("BT", vec![]),
-                    Operation::new("Tf", vec!["F1".into(), 12.into()]),
-                    Operation::new("Td", vec![72.into(), (720 - 20 * row as i64).into()]),
-                    Operation::new("Tj", vec![Object::string_literal(line.as_str())]),
-                    Operation::new("ET", vec![]),
+                    Operation::new("Tj", vec![Object::string_literal(heading)]),
+                    Operation::new(
+                        if page == 1 { "Td" } else { "TD" },
+                        vec![0.into(), (-20).into()],
+                    ),
                 ]);
             }
+            let matrix = |x: i64, y: i64| {
+                Operation::new(
+                    "Tm",
+                    vec![1.into(), 0.into(), 0.into(), 1.into(), x.into(), y.into()],
+                )
+            };
+            operations.extend([
+                Operation::new("Tj", vec![Object::string_literal("Pa")]),
+                Operation::new("Td", vec![14.into(), 0.into()]),
+                Operation::new(
+                    "Tj",
+                    vec![Object::string_literal(format!(
+                        "ge {page}, {}.",
+                        markers[page - 1]
+                    ))],
+                ),
+                matrix(72, 680),
+                Operation::new("Tj", vec![Object::string_literal("The quick bro")]),
+                matrix(144, 680),
+                Operation::new("Tj", vec![Object::string_literal("wn fox.")]),
+                Operation::new("TD", vec![(-72).into(), Object::Real(-16.5)]),
+                Operation::new(
+                    "Tj",
+                    vec![Object::string_literal(format!(
+                        "{}{}",
+                        body.repeat(3),
+                        markers[page - 1]
+                    ))],
+                ),
+                Operation::new("ET", vec![]),
+            ]);
             let content = Content { operations };
             let content_id = doc.add_object(Stream::new(dictionary! {}, content.encode().unwrap()));
             page_ids.push(doc.add_object(dictionary! {
@@ -216,14 +321,24 @@ mod tests {
             }),
         );
 
-        let path = std::env::temp_dir().join(format!("pippo-{}.pdf", repo::new_id()));
-        doc.save(&path).unwrap();
-        let result = load_sync(&path, "book-1".into());
-        let _ = std::fs::remove_file(&path);
-        let (book, sections) = result.unwrap();
+        doc
+    }
+
+    #[tokio::test]
+    async fn round_trips_a_generated_pdf() {
+        let dir = TestDir::new();
+        let path = dir.0.join("original.pdf");
+        generated_pdf().save(&path).unwrap();
         let db = crate::db::open_url("sqlite::memory:").await.unwrap();
-        let book = repo::insert_book(&db, book, sections).await.unwrap();
+        let (book, _) = import_pdf(path.clone(), dir.0.clone(), &db).await.unwrap();
         let sections = repo::list_sections(&db, &book.id).await.unwrap();
+        let pdf = storage_path(&dir.0, &book.id);
+        assert_eq!(fs::read(&pdf).unwrap(), fs::read(path).unwrap());
+        assert!(!pdf.with_extension("importing").exists());
+        assert_eq!(book.file_name, "original.pdf");
+        assert!(sections[0].text.starts_with(
+            "Chapter 1\n\nPage 1, alpha. The quick brown fox. The quick brown fox jumps"
+        ));
 
         assert_eq!(book.page_count, 8);
         assert_eq!(book.title, "Round Trip");
@@ -246,6 +361,63 @@ mod tests {
         assert!(sections[0].text.contains("Page 4,"));
         assert!(!sections[0].text.contains("Page 5,"));
         assert!(sections[1].text.contains("Page 8,"));
+    }
+
+    #[tokio::test]
+    async fn source_replacement_cannot_change_the_snapshot_or_fallback_title() {
+        let dir = TestDir::new();
+        let source = dir.0.join("Exercises.pdf");
+        let mut doc = generated_pdf();
+        doc.trailer.remove(b"Info");
+        doc.save(&source).unwrap();
+        let snapshot = Snapshot::copy(&source, &storage_path(&dir.0, "snapshot")).unwrap();
+        fs::write(&source, b"replaced").unwrap();
+        let (draft, sections) = load_sync(&snapshot.path, &source, "snapshot".into()).unwrap();
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        let book = repo::insert_book(&db, draft, sections).await.unwrap();
+        assert_eq!(book.title, "Exercises");
+        assert_eq!(book.file_name, "Exercises.pdf");
+        assert_eq!(book.page_count, 8);
+    }
+
+    #[test]
+    fn failed_copy_cleans_only_its_own_partial_file() {
+        use std::io::Read;
+        let dir = TestDir::new();
+        let dest = storage_path(&dir.0, "failed");
+        let write_only = File::create(dir.0.join("write-only")).unwrap();
+        let failing_input = (&b"partial"[..]).chain(write_only);
+        assert!(matches!(
+            Snapshot::write(failing_input, &dest),
+            Err(AppError::Io(_))
+        ));
+        assert!(!dest.with_extension("importing").exists());
+        let first = Snapshot::write(&b"first"[..], &dest).unwrap();
+        assert!(matches!(
+            Snapshot::write(&b"second"[..], &dest),
+            Err(AppError::Io(_))
+        ));
+        assert_eq!(fs::read(&first.path).unwrap(), b"first");
+        fs::write(&dest, b"existing").unwrap();
+        assert!(first.publish(&dest).is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing");
+    }
+
+    #[tokio::test]
+    async fn failed_imports_leave_no_files_or_rows() {
+        let dir = TestDir::new();
+        let source = dir.0.join("example.pdf");
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        let import = || import_pdf(source.clone(), dir.0.clone(), &db);
+        assert!(matches!(import().await, Err(AppError::Io(_))));
+        fs::write(&source, b"not a PDF").unwrap();
+        assert!(matches!(import().await, Err(AppError::Invalid(_))));
+        generated_pdf().save(&source).unwrap();
+        toasty::sql::statement("CREATE TRIGGER reject_section BEFORE INSERT ON book_sections BEGIN SELECT RAISE(ABORT, 'forced failure'); END")
+            .exec(&mut db.clone()).await.unwrap();
+        assert!(matches!(import().await, Err(AppError::Database(_))));
+        assert!(repo::list_books(&db).await.unwrap().is_empty());
+        assert!(fs::read_dir(dir.0.join("books")).unwrap().next().is_none());
     }
 
     #[test]

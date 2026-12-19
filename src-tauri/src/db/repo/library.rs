@@ -1,7 +1,7 @@
-use super::{like_contains, now_ms, required, run, Create};
+use super::{conversations::search_pattern, now_ms, required, run, Create};
 use crate::db::models::{Book, BookSection, Note};
 use crate::error::AppResult;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use toasty::{schema::Load, Db};
 
 pub async fn list_books(db: &Db) -> AppResult<Vec<Book>> {
@@ -145,36 +145,83 @@ pub async fn search_sections(
     book_id: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<BookSection>> {
-    let fields = BookSection::fields();
-    let unicode = !query.is_ascii() || query.to_ascii_lowercase().contains(['i', 'k']);
-    let mut predicate = fields
-        .text()
-        .like_with_escape(like_contains(if unicode { "" } else { query }), '\\');
-    if let Some(id) = book_id {
-        predicate = predicate.and(fields.book_id().eq(id));
+    if limit == 0 {
+        return Ok(Vec::new());
     }
-    let mut matches = Vec::new();
-    let folded = query.to_lowercase();
-    let mut offset = 0;
-    while matches.len() < limit {
-        let page = run(
+    let f = BookSection::fields();
+    if let Some(pattern) = search_pattern(query) {
+        let mut predicate = f.text().like_with_escape(pattern, '\\');
+        if let Some(id) = book_id {
+            predicate = predicate.and(f.book_id().eq(id));
+        }
+        return run(
             db,
-            BookSection::filter(predicate.clone())
-                .order_by((fields.position().asc(), fields.id().asc()))
-                .limit(limit)
-                .offset(offset),
+            BookSection::filter(predicate)
+                .order_by((f.position().asc(), f.id().asc()))
+                .limit(limit.min(i64::MAX as usize)),
         )
-        .await?;
-        let count = page.len();
-        offset += count;
-        matches.extend(
-            page.into_iter()
-                .filter(|s| s.text.to_lowercase().contains(&folded))
-                .take(limit - matches.len()),
-        );
-        if count < limit {
+        .await;
+    }
+
+    // Position isn't indexed. Seek once through the table (or the book_id
+    // index) by rowid and retain only the first `limit` keys in reading order.
+    const PAGE: usize = 64;
+    let folded = query.to_lowercase();
+    let mut best = BTreeSet::new();
+    let mut after = 0_i64;
+    loop {
+        let scan = match book_id {
+            Some(id) => toasty::sql::query(
+                "SELECT rowid, position, id, text FROM book_sections
+                 WHERE rowid > ?1 AND book_id = ?3 ORDER BY rowid LIMIT ?2",
+            )
+            .bind(after)
+            .bind(PAGE as i64)
+            .bind(id.to_owned()),
+            None => toasty::sql::query(
+                "SELECT rowid, position, id, text FROM book_sections
+                 WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            )
+            .bind(after)
+            .bind(PAGE as i64),
+        };
+        let rows = scan.exec(&mut db.clone()).await?;
+        let count = rows.len();
+        for row in rows {
+            let (cursor, position, id, text) = <(i64, i64, String, String)>::load(row)?;
+            after = cursor;
+            let key = (position, id);
+            if best.len() == limit && best.last().is_some_and(|last| last <= &key) {
+                continue;
+            }
+            if text.to_lowercase().contains(&folded) {
+                best.insert(key);
+                if best.len() > limit {
+                    best.pop_last();
+                }
+            }
+        }
+        if count < PAGE {
             break;
         }
+    }
+
+    // Load page maps and metadata only for results, in bounded IN lists.
+    let mut matches = Vec::with_capacity(best.len());
+    let mut keys = best.into_iter().map(|(_, id)| id);
+    while keys.len() > 0 {
+        let ids: Vec<_> = keys.by_ref().take(PAGE).collect();
+        let mut predicate = f.id().in_list(ids);
+        if let Some(id) = book_id {
+            predicate = predicate.and(f.book_id().eq(id));
+        }
+        matches.extend(
+            run(
+                db,
+                BookSection::filter(predicate).order_by((f.position().asc(), f.id().asc())),
+            )
+            .await?,
+        );
     }
     Ok(matches)
 }

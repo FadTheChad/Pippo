@@ -23,7 +23,7 @@ const props = defineProps<{
 }>();
 const input = defineModel<string>({ required: true });
 const modelOpen = defineModel<boolean>("modelOpen", { required: true });
-const emit = defineEmits<{ submit: []; stop: []; reload: [] }>();
+const emit = defineEmits<{ submit: []; stop: []; retry: [] }>();
 const prompt = useTemplateRef<{ textareaRef?: HTMLTextAreaElement | null }>(
   "prompt",
 );
@@ -78,7 +78,7 @@ defineExpose({ focus });
           :aria-activedescendant="menuOpen?`${listId}-${activeCommand}`:undefined"
           @focus="promptFocused=true"
           @blur="promptFocused=false"
-          class="prompt-surface"
+          class="prompt-surface rounded-2xl px-3 py-2.5"
           :ui="{body:'items-center gap-2 px-1',base:'px-2 py-1.5 text-base/6',footer:'flex items-center justify-between gap-2 px-1 pt-1'}"
           @submit="submit"
         >
@@ -110,11 +110,11 @@ defineExpose({ focus });
               />
             </div>
             <UChatPromptSubmit
-              :status="(status==='error' && input.trim()) || starting ? 'ready' : status"
+              :status="starting || (status==='error' && (input.trim() || locked || !hasModel)) ? 'ready' : status"
               :disabled="!ready || locked || !input.trim() || !hasModel"
-              class="rounded-xl"
+              class="rounded-md"
               @stop="emit('stop')"
-              @reload="emit('reload')"
+              @reload="emit('retry')"
             /></template
           >
         </UChatPrompt>

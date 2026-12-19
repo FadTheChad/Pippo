@@ -1,5 +1,10 @@
+use std::path::Path;
+
 use crate::error::{AppError, AppResult};
 use tauri_plugin_dialog::DialogExt;
+use tempfile::NamedTempFile;
+use tokio::{fs::File, io::AsyncWriteExt, task::spawn_blocking};
+
 /// Shared native save dialog; cancellation is distinct from a failed write.
 pub(super) async fn destination(
     app: &tauri::AppHandle,
@@ -22,6 +27,37 @@ pub(super) async fn destination(
         .map(|p| p.into_path().map_err(|e| AppError::Io(e.to_string())))
         .transpose()
 }
+
+/// Keep the previous export untouched until all bytes are safely on disk.
+pub(super) async fn write(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    write_with(path, async |file| file.write_all(bytes).await).await
+}
+
+async fn write_with(
+    path: &Path,
+    render: impl AsyncFnOnce(&mut File) -> std::io::Result<()>,
+) -> AppResult<()> {
+    let path = path.to_owned();
+    let (path, temp) = spawn_blocking(move || {
+        let temp = NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        std::io::Result::Ok((path, temp))
+    })
+    .await
+    .map_err(|e| AppError::Io(e.to_string()))??;
+    // Retain the cleanup guard and write through the original handle. Reopening
+    // the temporary path would introduce a race in shared directories.
+    let (file, temp_path) = temp.into_parts();
+    let mut file = File::from_std(file);
+    render(&mut file).await?;
+    file.flush().await?;
+    file.sync_all().await?;
+    drop(file);
+    spawn_blocking(move || temp_path.persist(path))
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))?
+        .map_err(|e| e.error.into())
+}
+
 fn file_stem(title: &str) -> String {
     let name = title
         .split(|c: char| !c.is_alphanumeric())
@@ -48,6 +84,25 @@ fn file_stem(title: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_incomplete_export_never_replaces_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.pdf");
+        write(&path, b"original").await.unwrap();
+        let result = write_with(&path, async |file| {
+            file.write_all(b"partial").await?;
+            file.flush().await?;
+            Err(std::io::Error::other("disk full"))
+        })
+        .await;
+        assert!(matches!(result, Err(AppError::Io(message)) if message == "disk full"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        write(&path, b"new").await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
     #[test]
     fn export_names() {
         assert_eq!(file_stem("Étude / one"), "Étude-one");

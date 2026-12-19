@@ -34,7 +34,11 @@ export type NoteJob = {
 
 type Entry = {
   job: NoteJob;
+  pendingText: string;
+  pendingReasoning: string;
+  timer?: ReturnType<typeof setTimeout>;
   settled: boolean;
+  started: boolean;
   terminal: Promise<void>;
   resolveTerminal: () => void;
 };
@@ -52,8 +56,25 @@ function current(noteId: string) {
   return entries.get(noteId);
 }
 
+// One trailing update per window, even under a continuous token stream.
+// Lifecycle events flush synchronously; a background tab needn't paint a frame.
+const NOTE_UPDATE_MS = 80;
+function flushDeltas(entry: Entry) {
+  clearTimeout(entry.timer);
+  entry.timer = undefined;
+  if (entry.pendingText) entry.job.content += entry.pendingText;
+  if (entry.pendingReasoning) entry.job.reasoning += entry.pendingReasoning;
+  entry.pendingText = "";
+  entry.pendingReasoning = "";
+}
+
+function scheduleFlush(entry: Entry) {
+  entry.timer ??= setTimeout(() => flushDeltas(entry), NOTE_UPDATE_MS);
+}
+
 function fail(entry: Entry, error: unknown) {
   if (entry.settled) return;
+  flushDeltas(entry);
   entry.settled = true;
   entry.job.status = "failed";
   entry.job.error = errorText(error);
@@ -63,9 +84,10 @@ function fail(entry: Entry, error: unknown) {
 
 function onEvent(entry: Entry, event: NoteEvent) {
   const { job } = entry;
-  if (entry.settled && event.event !== "error") return;
+  if (entry.settled) return;
   switch (event.event) {
     case "started":
+      entry.started = true;
       // Stop can race native request registration. Retry once after its acknowledgement.
       if (job.stopping)
         void commands.cancelNote(job.requestId).catch((e) => {
@@ -76,6 +98,7 @@ function onEvent(entry: Entry, event: NoteEvent) {
       job.updatedAt = Date.now();
       break;
     case "sectionStarted":
+      flushDeltas(entry);
       job.phase = "waiting";
       job.reasoning = "";
       job.progress = {
@@ -87,25 +110,24 @@ function onEvent(entry: Entry, event: NoteEvent) {
       job.updatedAt = Date.now();
       break;
     case "reasoningDelta":
-      if (job.status !== "generating") return;
-      job.reasoning += event.text;
+      if (!event.text) return;
+      entry.pendingReasoning += event.text;
       job.phase = "thinking";
+      scheduleFlush(entry);
       break;
     case "textDelta":
-      if (job.status !== "generating") return;
+      if (!event.text) return;
       job.phase = "writing";
       job.reasoning = "";
-      job.content += event.text;
+      entry.pendingReasoning = "";
+      entry.pendingText += event.text;
+      scheduleFlush(entry);
       break;
     case "done":
-      entry.settled = true;
-      job.status = "done";
-      job.updatedAt = Date.now();
-      entry.resolveTerminal();
-      break;
     case "cancelled":
+      flushDeltas(entry);
       entry.settled = true;
-      job.status = "cancelled";
+      job.status = event.event;
       job.updatedAt = Date.now();
       entry.resolveTerminal();
       break;
@@ -143,7 +165,12 @@ async function run(entry: Entry, instructions?: string, resume = false) {
     if (current(job.id) !== entry) return;
     if (stored.status === "ok") {
       await settledNotes.trigger(stored.data);
-      if (job.status === "failed" && job.id !== viewedNoteId)
+      if (
+        job.status === "failed" &&
+        (!entry.started ||
+          stored.data.status !== "failed" ||
+          job.id !== viewedNoteId)
+      )
         notifyError("Could not make notes", job.error);
       else if (job.status === "done" && job.id !== viewedNoteId)
         notify({
@@ -196,7 +223,15 @@ function start(
   const terminal = new Promise<void>((resolve) => {
     resolveTerminal = resolve;
   });
-  const entry: Entry = { job, settled: false, terminal, resolveTerminal };
+  const entry: Entry = {
+    job,
+    pendingText: "",
+    pendingReasoning: "",
+    settled: false,
+    started: false,
+    terminal,
+    resolveTerminal,
+  };
   entries.set(noteId, entry);
   void run(entry, instructions, !!previous);
   return noteId;
@@ -218,8 +253,13 @@ function stop(noteId: string) {
 }
 
 function discardBook(bookId: string) {
-  for (const [id, entry] of entries)
-    if (entry.job.bookId === bookId) entries.delete(id);
+  for (const [id, entry] of entries) {
+    if (entry.job.bookId !== bookId) continue;
+    clearTimeout(entry.timer);
+    entry.settled = true;
+    entry.resolveTerminal();
+    entries.delete(id);
+  }
 }
 
 const all = computed(() =>

@@ -1,74 +1,106 @@
-//! The Typst `World`: one in-memory source plus bundled fonts.
+//! The Typst `World`: one in-memory source plus bundled and offline fallback fonts.
 
-use std::sync::LazyLock;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use chrono::{DateTime, Datelike, Local, TimeDelta};
 use typst::diag::{FileError, FileResult, PackageError};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::syntax::{FileId, Source, VirtualRoot};
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 use typst::{Library, LibraryExt, World};
 
 static LIBRARY: LazyLock<LazyHash<Library>> = LazyLock::new(|| LazyHash::new(Library::default()));
 
-struct BundledFonts {
-    fonts: Vec<Font>,
-    book: LazyHash<FontBook>,
-}
-
-static FONTS: LazyLock<BundledFonts> = LazyLock::new(|| {
-    let mut fonts: Vec<_> = typst_assets::fonts()
+static BUNDLED: LazyLock<Vec<Font>> = LazyLock::new(|| {
+    typst_assets::fonts()
         .chain(std::iter::once(
             include_bytes!("../../fonts/NotoSansCJKsc-Regular.otf").as_slice(),
         ))
         .map(Bytes::new)
         .flat_map(Font::iter)
-        .collect();
-    // Offline fallback faces for scripts absent from the two book typefaces.
-    let mut system = fontdb::Database::new();
-    system.load_system_fonts();
-    for name in [
-        "Noto Sans CJK SC",
-        "Noto Sans CJK JP",
-        "Noto Sans CJK KR",
-        "Noto Sans SC",
-        "Noto Sans JP",
-        "Noto Sans KR",
-        "PingFang SC",
-        "Hiragino Sans",
-        "Apple SD Gothic Neo",
-        "Microsoft YaHei",
-        "Yu Gothic",
-        "Malgun Gothic",
-        "WenQuanYi Zen Hei",
-        "Noto Sans Devanagari",
-        "Noto Naskh Arabic",
-        "Noto Sans Hebrew",
-        "Noto Sans Thai",
-        "Arial Unicode MS",
-    ] {
-        let query = fontdb::Query {
-            families: &[fontdb::Family::Name(name)],
-            ..Default::default()
-        };
-        if let Some(face) = system
-            .query(&query)
-            .and_then(|id| {
-                system.with_face_data(id, |data, index| {
-                    Font::new(Bytes::new(data.to_vec()), index)
-                })
+        .collect()
+});
+static BOOK: LazyLock<LazyHash<FontBook>> =
+    LazyLock::new(|| LazyHash::new(FontBook::from_fonts(BUNDLED.iter())));
+
+struct FontFile {
+    path: PathBuf,
+    bytes: OnceLock<Option<Bytes>>,
+}
+
+struct Face {
+    file: Arc<FontFile>,
+    index: u32,
+    font: OnceLock<Option<Font>>,
+}
+
+impl Face {
+    fn load(&self) -> Option<Font> {
+        self.font
+            .get_or_init(|| {
+                let data = self
+                    .file
+                    .bytes
+                    .get_or_init(|| std::fs::read(&self.file.path).ok().map(Bytes::new));
+                Font::new(data.clone()?, self.index)
             })
-            .flatten()
-        {
-            fonts.push(face);
+            .clone()
+    }
+}
+
+struct Fallbacks {
+    book: LazyHash<FontBook>,
+    faces: Vec<Face>,
+}
+
+impl Fallbacks {
+    // Typst selects by Unicode coverage and style. Index metadata only; the
+    // selected faces of a collection share one lazily loaded backing buffer.
+    fn index(system: &fontdb::Database) -> Self {
+        let mut book = FontBook::from_fonts(BUNDLED.iter());
+        let mut files = HashMap::new();
+        let mut faces = Vec::new();
+        for face in system.faces() {
+            let fontdb::Source::File(path) = &face.source else {
+                continue;
+            };
+            let Some(info) = system.with_face_data(face.id, FontInfo::new).flatten() else {
+                continue;
+            };
+            if info.is_last_resort() {
+                continue;
+            }
+            let file = files.entry(path).or_insert_with(|| {
+                Arc::new(FontFile {
+                    path: path.clone(),
+                    bytes: OnceLock::new(),
+                })
+            });
+            book.push(info);
+            faces.push(Face {
+                file: Arc::clone(file),
+                index: face.index,
+                font: OnceLock::new(),
+            });
+        }
+        Self {
+            book: LazyHash::new(book),
+            faces,
         }
     }
-    let book = LazyHash::new(FontBook::from_fonts(&fonts));
-    BundledFonts { fonts, book }
+}
+
+static FALLBACKS: LazyLock<Fallbacks> = LazyLock::new(|| {
+    let mut system = fontdb::Database::new();
+    system.load_system_fonts();
+    Fallbacks::index(&system)
 });
 
 pub(super) struct NoteWorld {
+    fallbacks: Option<&'static Fallbacks>,
     source: Source,
     bytes: Bytes,
     now: DateTime<Local>,
@@ -79,10 +111,15 @@ impl NoteWorld {
         let source = Source::detached(text);
         let bytes = Bytes::from_string(source.clone());
         Self {
+            fallbacks: None,
             source,
             bytes,
             now: Local::now(),
         }
+    }
+
+    pub(super) fn enable_fallbacks(&mut self) {
+        self.fallbacks = Some(&FALLBACKS);
     }
 }
 
@@ -99,7 +136,7 @@ impl World for NoteWorld {
     }
 
     fn book(&self) -> &LazyHash<FontBook> {
-        &FONTS.book
+        self.fallbacks.map_or(&BOOK, |fonts| &fonts.book)
     }
 
     fn main(&self) -> FileId {
@@ -119,7 +156,10 @@ impl World for NoteWorld {
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        FONTS.fonts.get(index).cloned()
+        if let Some(font) = BUNDLED.get(index) {
+            return Some(font.clone());
+        }
+        self.fallbacks?.faces.get(index - BUNDLED.len())?.load()
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
@@ -144,6 +184,28 @@ mod tests {
     use super::*;
     use chrono::Utc;
     use typst::syntax::{RootedPath, VirtualPath};
+
+    #[test]
+    fn installed_faces_are_indexed_without_loading_duplicate_file_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installed.ttf");
+        let data = typst_assets::fonts().next().unwrap();
+        std::fs::write(&path, data).unwrap();
+        let mut db = fontdb::Database::new();
+        db.load_font_file(&path).unwrap();
+        // A second face record backed by the same file, as in a TTC.
+        let second = db.faces().next().unwrap().clone();
+        db.push_face_info(second);
+        let fonts = Fallbacks::index(&db);
+        assert!(fonts.faces[0].file.bytes.get().is_none());
+        let first = fonts.faces[0].load().unwrap();
+        let second = fonts.faces[1].load().unwrap();
+        assert!(std::ptr::eq(
+            first.data().as_slice(),
+            second.data().as_slice()
+        ));
+        assert_eq!(fonts.book.info(BUNDLED.len()), Some(first.info()));
+    }
 
     #[test]
     fn only_the_main_source_is_readable() {

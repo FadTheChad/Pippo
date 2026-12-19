@@ -481,6 +481,118 @@ async fn round_trips_ordered_parts_and_only_searches_visible_text() {
 }
 
 #[tokio::test]
+async fn search_chat_handles_late_parts_unicode_and_duplicate_hits() {
+    let db = test_db().await;
+    for (id, title, pinned, updated) in [
+        ("old", "KÉY", false, 1),
+        ("recent", "Chat", false, 2),
+        ("pin", "KÉY", true, 0),
+    ] {
+        Conversation::create()
+            .id(id)
+            .title(title)
+            .pinned(pinned)
+            .created_at(0)
+            .updated_at(updated)
+            .exec(&mut db.clone())
+            .await
+            .unwrap();
+    }
+    let mut parts = vec![MessagePart::Text { text: "a".into() }; 128];
+    parts.push(MessagePart::Text {
+        text: "KÉY İ".into(),
+    });
+    parts.push(MessagePart::Reasoning {
+        text: "秘密".into(),
+    });
+    add_message(&db, "many".into(), "recent", MessageRole::Assistant, parts)
+        .await
+        .unwrap();
+    insert_message(&db, "KÉY", "pin", 1).await;
+    for query in ["kéy", "K"] {
+        let results = search_conversations(&db, query).await.unwrap();
+        assert_eq!(
+            results.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            ["pin", "recent", "old"]
+        );
+    }
+    assert_eq!(
+        search_conversations(&db, "I").await.unwrap()[0].id,
+        "recent"
+    );
+    for query in ["秘密", "ak", "aKÉY"] {
+        assert!(search_conversations(&db, query).await.unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn search_sections_ranks_across_pages_before_limiting() {
+    let db = test_db().await;
+    let mut sections = (0..70)
+        .map(|i| section(&format!("z{i}"), "a", None, i))
+        .collect::<Vec<_>>();
+    sections.push(section("b", "a", None, 1));
+    sections.push(section("a", "a", None, 1));
+    insert_book(&db, book("a"), sections).await.unwrap();
+    insert_book(&db, book("b"), vec![section("other", "b", None, 0)])
+        .await
+        .unwrap();
+    toasty::sql::statement(
+        r"UPDATE book_sections SET text = 'KÉY İ %_\' WHERE id IN ('a','b','other','z69')",
+    )
+    .exec(&mut db.clone())
+    .await
+    .unwrap();
+    for query in ["kéy", "K", "i", r"%_\"] {
+        let hits = search_sections(&db, query, Some("a"), 2).await.unwrap();
+        assert_eq!(
+            hits.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(
+            search_sections(&db, query, None, 1).await.unwrap()[0].id,
+            "other"
+        );
+    }
+    assert!(search_sections(&db, "kéy", None, 0)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(search_sections(&db, "section", None, 1)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn search_notes_combines_title_and_content_then_limits_in_recency_order() {
+    let db = test_db().await;
+    insert_book(&db, book("b"), vec![]).await.unwrap();
+    for i in (0..70).rev() {
+        note(&format!("{i:02}"), "b", NoteStatus::Done)
+            .exec(&mut db.clone())
+            .await
+            .unwrap();
+    }
+    toasty::sql::statement(r"UPDATE notes SET content = 'KÉY İ %_\' WHERE id < '30'")
+        .exec(&mut db.clone())
+        .await
+        .unwrap();
+    toasty::sql::statement(r"UPDATE notes SET title = 'KÉY İ %_\', updated_at = 2 WHERE id = '69'")
+        .exec(&mut db.clone())
+        .await
+        .unwrap();
+    let expected = std::iter::once("69".to_owned())
+        .chain((0..24).map(|i| format!("{i:02}")))
+        .collect::<Vec<_>>();
+    for query in ["kéy", "K", "i", r"%_\"] {
+        let hits = find_notes(&db, query).await.unwrap();
+        assert_eq!(hits.into_iter().map(|n| n.0).collect::<Vec<_>>(), expected);
+    }
+    assert!(find_notes(&db, "_ote").await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn outlines_counts_and_section_search_respect_book_boundaries() {
     let db = test_db().await;
     assert!(!has_books(&db).await.unwrap());

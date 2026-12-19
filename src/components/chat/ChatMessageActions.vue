@@ -1,23 +1,50 @@
 <script setup lang="ts">
-import { onScopeDispose, ref } from "vue";
+import type { UIMessage } from "ai";
+import {
+  type ComponentPublicInstance,
+  computed,
+  onScopeDispose,
+  ref,
+} from "vue";
+import { textOf } from "../../lib/messages";
 import { notifyError } from "../../lib/notify";
 
 const props = defineProps<{
-  text: string;
+  message: UIMessage;
+  registerMessageRef: (id: string, el: ComponentPublicInstance | null) => void;
+  hidden: boolean;
   editable: boolean;
   canRegenerate: boolean;
-  versions: string[];
+  versions?: string[];
 }>();
 const emit = defineEmits<{
   edit: [];
   regenerate: [];
   restore: [version: string];
 }>();
+function register(el: Element | ComponentPublicInstance | null) {
+  props.registerMessageRef(props.message.id, el && "$el" in el ? el : null);
+}
+
+// Leave the browser's Copy selection and link actions alone. The trigger
+// listens on the article; stopping propagation must not cancel the default.
+function onContextMenu(event: MouseEvent) {
+  if (
+    window.getSelection()?.isCollapsed === false ||
+    (event.target instanceof Element &&
+      event.target.closest("a, input, textarea, [contenteditable]"))
+  ) {
+    event.stopImmediatePropagation();
+  }
+}
+
+const user = computed(() => props.message.role === "user");
+const text = computed(() => textOf(props.message));
 const copied = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 async function copy() {
   try {
-    await navigator.clipboard.writeText(props.text);
+    await navigator.clipboard.writeText(text.value);
     copied.value = true;
     clearTimeout(timer);
     timer = setTimeout(() => (copied.value = false), 1500);
@@ -26,44 +53,94 @@ async function copy() {
   }
 }
 onScopeDispose(() => clearTimeout(timer));
+
+const actions = computed(() => {
+  const items = [
+    {
+      label: "Copy message",
+      icon: copied.value ? "i-lucide-check" : "i-lucide-copy",
+      disabled: !text.value,
+      onSelect: () => {
+        void copy();
+      },
+    },
+  ];
+  if (props.editable)
+    items.push({
+      label: "Edit and resend",
+      icon: "i-lucide-pencil",
+      disabled: false,
+      onSelect: () => emit("edit"),
+    });
+  if (props.canRegenerate)
+    items.push({
+      label: "Regenerate response",
+      icon: "i-lucide-refresh-cw",
+      disabled: false,
+      onSelect: () => emit("regenerate"),
+    });
+  return items;
+});
+const history = computed(() => {
+  const versions = props.versions;
+  if (!versions?.length) return;
+  return {
+    label: "Reply versions",
+    icon: "i-lucide-history",
+    children: versions.map((id, i) => ({
+      label: `Previous reply ${versions.length - i}`,
+      onSelect: () => emit("restore", id),
+    })),
+  };
+});
+const menu = computed(() => {
+  if (props.hidden) return [];
+  return history.value ? [...actions.value, history.value] : actions.value;
+});
 </script>
 <template>
-  <div class="flex items-center gap-0.5">
-    <UDropdownMenu
-      v-if="versions.length"
-      :items="versions.map((id,i)=>({label:`Previous reply ${versions.length-i}`,onSelect:()=>emit('restore',id)}))"
-      ><UButton
-        color="neutral"
-        variant="ghost"
-        size="xs"
-        icon="i-lucide-history"
-        aria-label="Reply versions"
-      /></UDropdownMenu
+  <UContextMenu
+    :items="menu"
+    :disabled="hidden"
+    :content="{onCloseAutoFocus:e=>e.preventDefault()}"
+  >
+    <UChatMessage
+      :ref="register"
+      v-bind="message"
+      :side="user ? 'right' : 'left'"
+      :variant="user ? 'soft' : 'naked'"
+      :ui="{
+        body: user ? 'min-w-16' : undefined,
+        content: user ? 'min-h-10 rounded-2xl px-4 py-2.5' : undefined,
+        actions: 'group-focus-within/message:opacity-100',
+      }"
+      @contextmenu.capture="onContextMenu"
     >
-    <UButton
-      :icon="copied?'i-lucide-check':'i-lucide-copy'"
-      color="neutral"
-      variant="ghost"
-      size="xs"
-      aria-label="Copy message"
-      :disabled="!text"
-      @click="copy"
-    /><UButton
-      v-if="editable"
-      icon="i-lucide-pencil"
-      color="neutral"
-      variant="ghost"
-      size="xs"
-      aria-label="Edit and resend"
-      @click="emit('edit')"
-    /><UButton
-      v-if="canRegenerate"
-      icon="i-lucide-refresh-cw"
-      color="neutral"
-      variant="ghost"
-      size="xs"
-      aria-label="Regenerate response"
-      @click="emit('regenerate')"
-    />
-  </div>
+      <template #content><slot /></template>
+      <template #actions>
+        <div v-if="!hidden" class="flex items-center gap-0.5">
+          <UDropdownMenu v-if="history" :items="history.children">
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :icon="history.icon"
+              :aria-label="history.label"
+            />
+          </UDropdownMenu>
+          <UButton
+            v-for="action in actions"
+            :key="action.label"
+            :icon="action.icon"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            :aria-label="action.label"
+            :disabled="action.disabled"
+            @click="action.onSelect"
+          />
+        </div>
+      </template>
+    </UChatMessage>
+  </UContextMenu>
 </template>

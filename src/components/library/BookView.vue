@@ -17,6 +17,7 @@ import {
 import { useDefaultModel } from "../../composables/useChatModel";
 import { useLibrary } from "../../composables/useLibrary";
 import { type NoteJob, useNoteJobs } from "../../composables/useNoteJobs";
+import { useProviders } from "../../composables/useProviders";
 import { useStudyNavigation } from "../../composables/useStudyNavigation";
 import {
   forgetNoteContext,
@@ -40,10 +41,25 @@ const retry = ref(0);
 const frame = useTemplateRef<HTMLElement>("frame");
 const { width } = useElementSize(frame);
 const compact = computed(() => width.value > 0 && width.value < 620);
-const medium = computed(() => width.value >= 620 && width.value < 800);
+const overlayRail = computed(
+  () => compact.value || (split.value && width.value < 1050),
+);
 const railButton = useTemplateRef<{ $el: HTMLElement }>("railButton");
 const railOpen = ref(false);
 const railCollapsed = ref(false);
+const { providers, loaded: providersLoaded } = useProviders();
+const creating = ref(false);
+const editing = ref(false);
+const editRequest = ref<string | null>(null);
+const wantsSplit = ref(false);
+const canSplit = computed(() => width.value >= 780);
+const split = computed(
+  () => wantsSplit.value && canSplit.value && !!activeNoteId.value,
+);
+const panels = [
+  { slot: "source" as const, defaultSize: 50, minSize: 40 },
+  { slot: "notes" as const, defaultSize: 50, minSize: 40 },
+];
 const workspace = readerState(props.bookId);
 const {
   sectionId: activeSectionId,
@@ -64,7 +80,20 @@ const { defaultModel } = useDefaultModel();
 const noteJobs = useNoteJobs();
 let loadAttempt = 0;
 
-watch(activeNoteId, (id) => noteJobs.setViewed(id), { immediate: true });
+const readerMounted = ref(!activeNoteId.value);
+watch(
+  activeNoteId,
+  (id) => {
+    noteJobs.setViewed(id);
+    editing.value = false;
+    if (editRequest.value !== id) editRequest.value = null;
+    if (!id) readerMounted.value = true;
+  },
+  { immediate: true },
+);
+watch(split, (enabled) => {
+  if (enabled) readerMounted.value = true;
+});
 onScopeDispose(() => noteJobs.setViewed(null));
 
 const sections = computed(() => detail.value?.sections ?? []);
@@ -91,8 +120,11 @@ function fromJob(job: NoteJob): NoteDto {
     id: job.id,
     bookId: job.bookId,
     title: job.title,
-    content: job.content,
-    sectionIds: [...job.sectionIds],
+    // Read the live body in the note view, not as a dependency of the workspace.
+    get content() {
+      return job.content;
+    },
+    sectionIds: job.sectionIds,
     // The persisted snapshot replaces the job before the editor is unlocked.
     status: "generating",
     error: job.error || null,
@@ -155,6 +187,17 @@ watch(
   { immediate: true },
 );
 const generating = computed(() => activeNote.value?.status === "generating");
+const missingProvider = computed(
+  () =>
+    activeNote.value?.resumable &&
+    providersLoaded.value &&
+    !providers.value.some((p) => p.id === activeNote.value?.model?.providerId),
+);
+const canAsk = computed(() =>
+  activeNoteId.value
+    ? !editing.value && !generating.value && !!activeNote.value?.content.trim()
+    : !!activeSection.value,
+);
 const canMake = computed(
   () =>
     loaded.value &&
@@ -221,13 +264,42 @@ noteJobs.onFinished((note) => {
   ];
 });
 
+function follow() {
+  if (!activeSectionId.value) return;
+  workspace.followSection = true;
+  selection.value = { wholeBook: false, sectionIds: [activeSectionId.value] };
+}
+
+async function createNote() {
+  if (creating.value) return;
+  creating.value = true;
+  try {
+    const result = await commands.createNote(props.bookId);
+    if (result.status === "error") throw result.error;
+    const { id, title, bookId, status, updatedAt } = result.data;
+    notes.value = [
+      { id, title, bookId, status, updatedAt: updatedAt ?? Date.now() },
+      ...notes.value.filter((n) => n.id !== id),
+    ];
+    void refreshNoteCount(bookId);
+    editNote(id);
+  } catch (e) {
+    notifyError("Could not create note", e);
+  } finally {
+    creating.value = false;
+  }
+}
+function editNote(id: string) {
+  editRequest.value = id;
+  openNote(id);
+}
 function readSection(sectionId: string) {
   workspace.page =
     sections.value.find((s) => s.id === sectionId)?.startPage ?? 1;
   railOpen.value = false;
   activeSectionId.value = sectionId;
   navigationRequest.value++;
-  activeNoteId.value = null;
+  if (!split.value) activeNoteId.value = null;
 }
 function pageChanged(page: number) {
   const found = sections.value.findLast(
@@ -269,7 +341,8 @@ const makeLabel = computed(() =>
       : `Make notes for ${selection.value.sectionIds.length} sections`,
 );
 function askSource() {
-  const source = activeNote.value ?? activeSection.value;
+  if (!canAsk.value) return;
+  const source = activeNoteId.value ? activeNote.value : activeSection.value;
   if (source)
     void ask(props.bookId, source.title, {
       kind: activeNote.value ? "note" : "section",
@@ -327,7 +400,17 @@ function onDeleted(id: string) {
         </template>
         <template #right>
           <UButton
-            v-if="detail && (activeNote || activeSection)"
+            v-if="activeNoteId && canSplit"
+            size="sm"
+            variant="ghost"
+            color="neutral"
+            :aria-pressed="split"
+            icon="i-lucide-columns-2"
+            :label="split?'Note only':'Split view'"
+            @click="wantsSplit=!wantsSplit"
+          />
+          <UButton
+            v-if="detail && canAsk"
             color="neutral"
             variant="ghost"
             size="sm"
@@ -335,18 +418,18 @@ function onDeleted(id: string) {
             @click="askSource"
           />
           <UButton
-            v-if="compact || medium"
+            v-if="detail"
             ref="railButton"
             icon="i-lucide-list-tree"
             color="neutral"
             variant="ghost"
             aria-label="Book navigation"
             aria-controls="book-navigation"
-            :aria-expanded="compact?railOpen:!railCollapsed"
-            @click="compact ? railOpen=!railOpen : railCollapsed=!railCollapsed"
+            :aria-expanded="overlayRail?railOpen:!railCollapsed"
+            @click="overlayRail ? railOpen=!railOpen : railCollapsed=!railCollapsed"
           />
           <span
-            v-if="detail?.book.pageCount != null"
+            v-if="!compact && detail?.book.pageCount != null"
             class="shrink-0 text-xs text-dimmed"
           >
             {{ detail.book.pageCount }}
@@ -381,13 +464,14 @@ function onDeleted(id: string) {
         class="book-workspace relative flex h-full min-h-0"
       >
         <aside
-          v-if="!compact"
-          v-show="!medium || !railCollapsed"
+          v-if="!overlayRail"
+          v-show="!railCollapsed"
           id="book-navigation"
           class="book-rail flex w-64 shrink-0 flex-col border-r border-default bg-muted"
         >
           <BookNavigation
             v-model:selection="selection"
+            :book-id="bookId"
             @update:selection="workspace.followSection=false"
             :sections="sections"
             :notes="allNotes"
@@ -395,6 +479,9 @@ function onDeleted(id: string) {
             :active-note-id="activeNoteId"
             @read="readSection"
             @note="openNote"
+            @edit="editNote"
+            @create="createNote"
+            @follow="follow"
           />
         </aside>
         <USlideover
@@ -408,6 +495,7 @@ function onDeleted(id: string) {
             ><BookNavigation
               id="book-navigation"
               v-model:selection="selection"
+              :book-id="bookId"
               @update:selection="workspace.followSection=false"
               :sections="sections"
               :notes="allNotes"
@@ -415,42 +503,71 @@ function onDeleted(id: string) {
               :active-note-id="activeNoteId"
               @read="readSection"
               @note="openNote"
+              @edit="editNote"
+              @create="createNote"
+              @follow="follow"
             /></template
           ></USlideover
         >
 
         <section class="flex min-w-0 flex-1 flex-col">
-          <div class="min-h-0 flex-1">
-            <UAlert
-              v-if="activeNoteId && noteError"
-              title="Could not open note"
-              :description="noteError"
-              :actions="[{label:'Retry',onClick:()=>retry++},{label:'Back to source',onClick:()=>activeNoteId=null}]"
-            />
-            <BookNoteView
-              v-else-if="activeNote"
-              :note="activeNote"
-              :continuable="activeNote.resumable && !noteJobs.all.value.some(j=>j.bookId===bookId)"
-              @resume="resume"
-              @source="activeNoteId=null"
-              :progress="activeJob?.progress"
-              :phase="activeJob?.phase"
-              :reasoning="activeJob?.reasoning"
-              @saved="onSaved"
-              @deleted="onDeleted"
-            />
-            <USkeleton v-else-if="activeNoteId" class="mx-4 mt-6 h-6 w-1/2" />
-            <BookReader
-              v-else
-              :book-id="props.bookId"
-              :pdf-path="detail.pdfPath"
-              :section="activeSection"
-              :navigation-request="navigationRequest"
-              @page="pageChanged"
-            />
-          </div>
-          <!-- Matches the surface above so the prompt rests on it, not on a bar. -->
+          <USplitter
+            id="study"
+            auto-save-id="pippo-study"
+            :items="panels"
+            :disabled="!split"
+            class="study-panes relative min-h-0 flex-1"
+            :data-mode="split?'split':activeNoteId?'write':'read'"
+          >
+            <template #source>
+              <BookReader
+                v-if="readerMounted"
+                :inert="!!activeNoteId && !split"
+                :book-id="props.bookId"
+                :pdf-path="detail.pdfPath"
+                :section="activeSection"
+                :navigation-request="navigationRequest"
+                @page="pageChanged"
+              />
+            </template>
+            <template #notes>
+              <div class="flex h-full min-h-0 w-full min-w-0 flex-col">
+                <UAlert
+                  v-if="missingProvider"
+                  title="Original provider unavailable"
+                  description="To continue, use the original connection or start new notes from the source."
+                  variant="subtle"
+                  color="warning"
+                />
+                <UAlert
+                  v-if="activeNoteId && noteError"
+                  title="Could not open note"
+                  :description="noteError"
+                  :actions="[{label:'Retry',onClick:()=>retry++},{label:'Back to source',onClick:()=>activeNoteId=null}]"
+                />
+                <BookNoteView
+                  v-else-if="activeNote"
+                  class="min-h-0 flex-1"
+                  :note="activeNote"
+                  :start-editing="editRequest===activeNote.id"
+                  :pdf-export="detail.pdfExport"
+                  @editing="editing=$event; if($event) editRequest=null"
+                  :continuable="activeNote.resumable && !missingProvider && !noteJobs.all.value.some(j=>j.bookId===bookId)"
+                  @resume="resume"
+                  @source="activeNoteId=null"
+                  :job="activeJob"
+                  @saved="onSaved"
+                  @deleted="onDeleted"
+                />
+                <USkeleton
+                  v-else-if="activeNoteId"
+                  class="mx-4 mt-6 h-6 w-1/2"
+                />
+              </div>
+            </template>
+          </USplitter>
           <div
+            v-if="!activeNoteId || generating"
             class="book-composer shrink-0 px-4 pt-2 pb-5 sm:px-6"
             :class="activeNote ? 'bg-default' : 'bg-muted'"
           >
@@ -471,6 +588,23 @@ function onDeleted(id: string) {
 </template>
 
 <style scoped>
+.study-panes:not([data-mode="split"]) > :deep([data-slot="handle"]),
+.study-panes[data-mode="read"] > :deep([data-slot="panel"]:last-child) {
+  display: none;
+}
+.study-panes[data-mode="write"] > :deep([data-slot="panel"]:first-child) {
+  position: absolute;
+  inset: 0;
+  /* EmbedPDF sets visibility on descendants inside its shadow root. Hide the
+     composite layer without changing the stage dimensions or detaching it. */
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.study-panes > :deep([data-slot="panel"]) {
+  min-width: 0;
+  min-height: 0;
+}
 .book-workspace {
   container-type: inline-size;
 }

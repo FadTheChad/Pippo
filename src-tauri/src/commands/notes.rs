@@ -11,6 +11,7 @@ use crate::ai::provider;
 use crate::db::models::{Note, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
+#[cfg(feature = "pdf-export")]
 use crate::pdf::{self, NoteDocument, PdfOptions, PdfPreview, PdfThemeInfo};
 use crate::runs::{self, CancelFlag, CancelRegistry, Completion, NoteEvent};
 use crate::secrets::Secrets;
@@ -110,6 +111,29 @@ pub async fn search_notes(query: String, db: State<'_, Db>) -> AppResult<Vec<Not
         .collect())
 }
 
+async fn blank_note(db: &Db, book_id: String) -> AppResult<Note> {
+    let now = repo::now_ms();
+    repo::insert_note(
+        db,
+        Note::create()
+            .id(repo::new_id())
+            .book_id(book_id)
+            .title("Untitled note")
+            .content("")
+            .section_ids(toasty::Json(Vec::new()))
+            .status(NoteStatus::Done)
+            .created_at(now)
+            .updated_at(now),
+    )
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn create_note(book_id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
+    Ok(blank_note(&db, book_id).await?.into())
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_note(id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
@@ -123,8 +147,8 @@ pub async fn save_note(
     title: String,
     content: String,
     db: State<'_, Db>,
-) -> AppResult<()> {
-    repo::save_note(&db, &id, title, content).await
+) -> AppResult<NoteSummary> {
+    Ok(repo::save_note(&db, &id, title, content).await?.into())
 }
 
 #[tauri::command]
@@ -144,25 +168,33 @@ pub async fn export_note_to_file(
     let Some(path) = super::export::destination(&app, &note.title, "md").await? else {
         return Ok(None);
     };
-    tokio::fs::write(&path, note.content).await?;
+    super::export::write(&path, note.content.as_bytes()).await?;
     Ok(Some(path.display().to_string()))
 }
 
-async fn note_document(db: &Db, id: &str) -> AppResult<NoteDocument> {
+#[cfg(feature = "pdf-export")]
+async fn note_document(db: &Db, id: &str, details: bool) -> AppResult<NoteDocument> {
     let note = repo::get_note(db, id).await?;
-    let book = repo::get_book(db, &note.book_id).await?;
-    let sections = if note.section_ids.0.is_empty() {
-        Vec::new()
-    } else {
-        let mut titles = Vec::with_capacity(note.section_ids.0.len());
-        for section_id in &note.section_ids.0 {
-            titles.push(repo::get_section(db, section_id).await?.title);
+    let mut book_title = String::new();
+    let mut sections = Vec::new();
+    if details {
+        book_title = repo::get_book(db, &note.book_id).await?.title;
+        let ids = note.section_ids.0;
+        if ids.len() > 3 {
+            // The details line only displays a count for a large selection.
+            sections.push(format!("{} sections", ids.len()));
+        } else if !ids.is_empty() {
+            sections = repo::section_outline(db, &note.book_id)
+                .await?
+                .into_iter()
+                .filter(|row| ids.contains(&row.0))
+                .map(|row| row.4)
+                .collect();
         }
-        titles
-    };
+    }
     Ok(NoteDocument {
         title: note.title,
-        book_title: book.title,
+        book_title,
         sections,
         updated_at: note.updated_at,
         markdown: note.content,
@@ -170,6 +202,7 @@ async fn note_document(db: &Db, id: &str) -> AppResult<NoteDocument> {
 }
 
 /// Runs CPU-bound typesetting off the async runtime.
+#[cfg(feature = "pdf-export")]
 async fn typeset<T: Send + 'static>(
     work: impl FnOnce() -> AppResult<T> + Send + 'static,
 ) -> AppResult<T> {
@@ -178,6 +211,7 @@ async fn typeset<T: Send + 'static>(
         .map_err(|e| AppError::Invalid(format!("typesetting stopped: {e}")))?
 }
 
+#[cfg(feature = "pdf-export")]
 #[tauri::command]
 #[specta::specta]
 pub async fn preview_note_pdf(
@@ -185,7 +219,7 @@ pub async fn preview_note_pdf(
     options: PdfOptions,
     db: State<'_, Db>,
 ) -> AppResult<PdfPreview> {
-    let doc = note_document(&db, &id).await?;
+    let doc = note_document(&db, &id, options.book_details).await?;
     static PREVIEW: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let permit = PREVIEW
         .acquire()
@@ -196,6 +230,7 @@ pub async fn preview_note_pdf(
     result
 }
 
+#[cfg(feature = "pdf-export")]
 #[tauri::command]
 #[specta::specta]
 pub async fn export_note_pdf(
@@ -204,15 +239,16 @@ pub async fn export_note_pdf(
     app: tauri::AppHandle,
     db: State<'_, Db>,
 ) -> AppResult<Option<String>> {
-    let doc = note_document(&db, &id).await?;
+    let doc = note_document(&db, &id, options.book_details).await?;
     let Some(path) = super::export::destination(&app, &doc.title, "pdf").await? else {
         return Ok(None);
     };
     let bytes = typeset(move || pdf::export(&doc, &options)).await?;
-    tokio::fs::write(&path, bytes).await?;
+    super::export::write(&path, &bytes).await?;
     Ok(Some(path.display().to_string()))
 }
 
+#[cfg(feature = "pdf-export")]
 #[tauri::command]
 #[specta::specta]
 pub async fn note_pdf_themes() -> AppResult<Vec<PdfThemeInfo>> {
@@ -367,6 +403,45 @@ async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_note_needs_only_a_book_and_saves_canonical_title() {
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        assert!(blank_note(&db, "missing".into()).await.is_err());
+        repo::insert_book(
+            &db,
+            crate::db::models::Book::create()
+                .id("b")
+                .title("Study")
+                .file_name("b.pdf")
+                .page_count(1)
+                .created_at(1)
+                .updated_at(1),
+            vec![],
+        )
+        .await
+        .unwrap();
+        let note: NoteDto = blank_note(&db, "b".into()).await.unwrap().into();
+        assert!(note.model.is_none() && !note.resumable && note.content.is_empty());
+        let saved = repo::save_note(&db, &note.id, "  My   draft ".into(), "**One**".into())
+            .await
+            .unwrap();
+        assert_eq!(saved.2, "My draft");
+        let stored = repo::get_note(&db, &note.id).await.unwrap();
+        assert_eq!(stored.content, "**One**");
+        #[cfg(feature = "pdf-export")]
+        {
+            let doc = note_document(&db, &note.id, true).await.unwrap();
+            assert_eq!(doc.title, saved.2);
+            assert_eq!(doc.book_title, "Study");
+            assert_eq!(doc.markdown, "**One**");
+            assert!(note_document(&db, &note.id, false)
+                .await
+                .unwrap()
+                .book_title
+                .is_empty());
+        }
+    }
 
     #[test]
     fn note_status_uses_the_stored_wire_names() {

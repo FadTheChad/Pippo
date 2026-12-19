@@ -1,5 +1,7 @@
 //! Library and imported-book commands.
 
+use std::path::{Path, PathBuf};
+
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -8,7 +10,7 @@ use toasty::Db;
 use crate::books;
 use crate::db::models::Book;
 use crate::db::repo;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +45,7 @@ pub struct BookDetailDto {
     pub book: BookDto,
     pub sections: Vec<SectionDto>,
     pub pdf_path: String,
+    pub pdf_export: bool,
 }
 
 impl BookDto {
@@ -104,22 +107,8 @@ pub async fn book_note_count(id: String, db: State<'_, Db>) -> AppResult<u32> {
 #[tauri::command]
 #[specta::specta]
 pub async fn import_book(path: String, app: AppHandle, db: State<'_, Db>) -> AppResult<BookDto> {
-    let source = std::path::PathBuf::from(path);
-    let id = repo::new_id();
-    let (book, sections) = books::load_pdf(source.clone(), id.clone()).await?;
-    let destination = books::storage_path(&crate::app_data_dir(&app)?, &id);
-    if let Some(parent) = destination.parent() {
-        tokio::fs::create_dir_all(parent).await?;
-    }
-    tokio::fs::copy(&source, &destination).await?;
-    let section_count = sections.len() as i64;
-    match repo::insert_book(&db, book, sections).await {
-        Ok(book) => Ok(BookDto::new(book, section_count, 0)),
-        Err(error) => {
-            let _ = tokio::fs::remove_file(destination).await;
-            Err(error)
-        }
-    }
+    let (book, count) = books::import_pdf(path.into(), crate::app_data_dir(&app)?, &db).await?;
+    Ok(BookDto::new(book, count, 0))
 }
 
 #[tauri::command]
@@ -135,6 +124,7 @@ pub async fn get_book(id: String, app: AppHandle, db: State<'_, Db>) -> AppResul
         book: BookDto::new(book, sections.len() as i64, note_count as i64),
         sections: sections.into_iter().map(Into::into).collect(),
         pdf_path,
+        pdf_export: cfg!(feature = "pdf-export"),
     })
 }
 
@@ -144,6 +134,10 @@ pub async fn rename_book(id: String, title: String, db: State<'_, Db>) -> AppRes
     repo::rename_book(&db, &id, crate::text::clean_title(&title)?).await
 }
 
+// Two concurrent deletions must not interpret each other's staged file as a
+// missing PDF, or restore it after the other transaction has committed.
+static DELETIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_book(
@@ -152,6 +146,7 @@ pub async fn delete_book(
     db: State<'_, Db>,
     registry: State<'_, crate::runs::CancelRegistry>,
 ) -> AppResult<()> {
+    let _guard = DELETIONS.lock().await;
     let path = books::storage_path(&crate::app_data_dir(&app)?, &id);
     repo::get_book(&db, &id).await?;
     let staged = path.with_extension("deleting");
@@ -173,26 +168,63 @@ pub async fn delete_book(
     Ok(())
 }
 
-pub async fn recover_deletions(dir: std::path::PathBuf, db: &Db) -> AppResult<()> {
+pub async fn recover_book_files(dir: PathBuf, db: &Db) -> AppResult<()> {
+    let _imports = books::pause_imports().await?;
+    let _deletions = DELETIONS.lock().await;
     let mut files = match tokio::fs::read_dir(dir.join("books")).await {
         Ok(files) => files,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    let mut errors = Vec::new();
     while let Some(file) = files.next_entry().await? {
         let path = file.path();
-        if path.extension().is_none_or(|ext| ext != "deleting") {
-            continue;
-        }
-        let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        match repo::get_book(db, id).await {
-            Ok(_) => tokio::fs::rename(&path, path.with_extension("pdf")).await?,
-            Err(crate::error::AppError::NotFound(_)) => tokio::fs::remove_file(path).await?,
-            Err(e) => return Err(e),
+        if let Err(e) = recover_file(&path, db).await {
+            errors.push(format!("{}: {e}", path.display()));
         }
     }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Io(errors.join("; ")))
+    }
+}
+
+async fn recover_file(path: &Path, db: &Db) -> AppResult<()> {
+    let importing = match path.extension().and_then(|s| s.to_str()) {
+        Some("importing") => true,
+        Some("deleting") => false,
+        _ => return Ok(()),
+    };
+    let Some(id) = path.file_stem().and_then(|s| s.to_str()) else {
+        return Ok(());
+    };
+    if !tokio::fs::symlink_metadata(path).await?.is_file() {
+        return Err(AppError::Io("Expected a staged file".into()));
+    }
+    let pdf = path.with_extension("pdf");
+    match repo::get_book(db, id).await {
+        Ok(_) => {
+            if !tokio::fs::try_exists(&pdf).await? {
+                tokio::fs::rename(path, pdf).await?;
+                return Ok(());
+            }
+            if !importing {
+                return Err(AppError::Io("Cannot restore over an existing PDF".into()));
+            }
+        }
+        Err(AppError::NotFound(_)) => {
+            if importing {
+                match tokio::fs::remove_file(pdf).await {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    tokio::fs::remove_file(path).await?;
     Ok(())
 }
 
@@ -200,4 +232,68 @@ pub async fn recover_deletions(dir: std::path::PathBuf, db: &Db) -> AppResult<()
 #[specta::specta]
 pub async fn touch_book(id: String, db: State<'_, Db>) -> AppResult<()> {
     repo::touch_book(&db, &id).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[tokio::test]
+    async fn recovery_continues_after_independent_failures_and_preserves_committed_files() {
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        for id in ["live", "committed"] {
+            let book = Book::create()
+                .id(id)
+                .title(id)
+                .file_name("book.pdf")
+                .page_count(1_i64)
+                .created_at(0_i64)
+                .updated_at(0_i64);
+            repo::insert_book(&db, book, vec![]).await.unwrap();
+        }
+        let dir = std::env::temp_dir().join(format!("pippo-{}", repo::new_id()));
+        let library = dir.join("books");
+        fs::create_dir_all(&library).unwrap();
+        for name in ["broken.deleting", "blocked.deleting"] {
+            fs::create_dir(library.join(name)).unwrap();
+        }
+        for name in [
+            "live.deleting",
+            "gone.deleting",
+            "partial.importing",
+            "unrelated.pdf",
+        ] {
+            fs::write(library.join(name), name).unwrap();
+        }
+        for id in ["pending", "committed"] {
+            let path = books::storage_path(&dir, id);
+            let staged = path.with_extension("importing");
+            fs::write(&staged, id).unwrap();
+            fs::hard_link(staged, path).unwrap();
+        }
+        let error = recover_book_files(dir.clone(), &db)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("broken.deleting") && error.contains("blocked.deleting"));
+        for name in [
+            "live.deleting",
+            "gone.deleting",
+            "partial.importing",
+            "pending.importing",
+            "pending.pdf",
+            "committed.importing",
+        ] {
+            assert!(!library.join(name).exists(), "{name}");
+        }
+        for (name, expected) in [
+            ("live.pdf", "live.deleting"),
+            ("committed.pdf", "committed"),
+            ("unrelated.pdf", "unrelated.pdf"),
+        ] {
+            assert_eq!(fs::read_to_string(library.join(name)).unwrap(), expected);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

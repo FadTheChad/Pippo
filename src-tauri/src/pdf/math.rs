@@ -85,10 +85,14 @@ const MATRICES: &[&str] = &[
 // MiTeX's recursive parser has no depth limit. Also keep it out of the
 // document-mode handlers (e.g. includegraphics assumes a braced argument).
 fn convertible(input: &str) -> bool {
+    // Row separators add height, not nesting. Keep them out of the parser's
+    // complexity budget, but bound the number of rows independently.
     if input.is_empty()
         || input.len() > 8192
+        || input.matches(r"\\").take(256).count() == 256
         || input
-            .bytes()
+            .split(r"\\")
+            .flat_map(str::bytes)
             .filter(|b| matches!(b, b'{' | b'[' | b'(' | b'\\' | b'_' | b'^' | b'\''))
             .take(129)
             .count()

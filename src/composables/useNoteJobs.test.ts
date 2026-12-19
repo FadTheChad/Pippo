@@ -1,12 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
-import { nextTick } from "vue";
+import { nextTick, watch } from "vue";
 import type { NoteEvent } from "../bindings";
 import { commands } from "../bindings";
+import { notifyError } from "../lib/notify";
 import { useNoteJobs } from "./useNoteJobs";
 
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("../bindings", () => ({
-  commands: { generateNote: vi.fn(), cancelNote: vi.fn(), getNote: vi.fn() },
+  commands: {
+    generateNote: vi.fn(),
+    cancelNote: vi.fn().mockResolvedValue(undefined),
+    getNote: vi.fn(),
+  },
 }));
 vi.mock("./useChatModel", () => ({
   useDefaultModel: () => ({
@@ -16,6 +21,70 @@ vi.mock("./useChatModel", () => ({
 vi.mock("../lib/notify", () => ({ notifyError: vi.fn(), notify: vi.fn() }));
 
 describe("note job reconciliation", () => {
+  it.each(["done", "cancelled", "error"] as const)(
+    "publishes bursts in order and keeps the final pending text on %s",
+    (terminal) => {
+      vi.useFakeTimers();
+      let event!: (e: NoteEvent) => void;
+      let finish!: () => void;
+      vi.mocked(commands.generateNote).mockImplementation((_r, ch) => {
+        event = (e) => ch.onmessage(e);
+        return new Promise((resolve) => {
+          finish = () => resolve({ status: "ok", data: null });
+        });
+      });
+      const jobs = useNoteJobs();
+      const id = jobs.start("burst", []);
+      const job = id && jobs.job(id);
+      if (!job) throw new Error("Expected note job");
+      const published = vi.fn();
+      const unwatch = watch(() => job.content, published, { flush: "sync" });
+      try {
+        for (let i = 0; i < 20; i++)
+          event({ event: "reasoningDelta", text: "think " });
+        vi.advanceTimersByTime(100);
+        expect(job.reasoning).toBe("think ".repeat(20));
+        event({ event: "reasoningDelta", text: "hidden tail" });
+        for (const text of ["first ", "😀", " part"])
+          event({ event: "textDelta", text });
+        vi.advanceTimersByTime(100);
+        expect(job.reasoning).toBe("");
+        expect(job.content).toBe("first 😀 part");
+        expect(published).toHaveBeenCalledTimes(1);
+        event({ event: "textDelta", text: ".\n\n" });
+        event({
+          event: "sectionStarted",
+          sectionId: "second",
+          title: "Second",
+          index: 1,
+          total: 2,
+        });
+        expect(job).toMatchObject({
+          phase: "waiting",
+          content: "first 😀 part.\n\n",
+        });
+        event({ event: "textDelta", text: "pending" });
+        if (terminal === "cancelled") {
+          jobs.stop(job.id);
+          expect(commands.cancelNote).toHaveBeenCalledWith(job.requestId);
+        }
+        event(
+          terminal === "error"
+            ? { event: "error", kind: "provider", message: "offline" }
+            : { event: terminal },
+        );
+        event({ event: "textDelta", text: "late" });
+        vi.advanceTimersByTime(1000);
+        expect(job.content).toBe("first 😀 part.\n\npending");
+        expect(job.status).toBe(terminal === "error" ? "failed" : terminal);
+      } finally {
+        unwatch();
+        jobs.discardBook("burst");
+        finish();
+        vi.useRealTimers();
+      }
+    },
+  );
   it("locks edits until terminal confirmation and publishes the persisted note once", async () => {
     let event!: (e: NoteEvent) => void, finish!: () => void;
     vi.mocked(commands.generateNote).mockImplementation((_r, ch) => {
@@ -24,7 +93,6 @@ describe("note job reconciliation", () => {
         finish = () => resolve({ status: "ok", data: null });
       });
     });
-    vi.mocked(commands.cancelNote).mockResolvedValue();
     const jobs = useNoteJobs();
     const published = vi.fn();
     const { off: unsubscribe } = jobs.onFinished(published);
@@ -56,6 +124,38 @@ describe("note job reconciliation", () => {
     await vi.waitFor(() => expect(jobs.job(id)).toBeUndefined());
     expect(published).toHaveBeenCalledExactlyOnceWith(note);
     unsubscribe();
+  });
+  it("shows a continuation failure even when viewing an older cancelled snapshot", async () => {
+    const jobs = useNoteJobs();
+    const note = {
+      id: "old",
+      bookId: "book",
+      title: "Notes",
+      content: "partial",
+      status: "cancelled" as const,
+      error: null,
+      createdAt: 1,
+      updatedAt: 1,
+      sectionIds: [],
+      model: { providerId: "missing", model: "old" },
+      resumable: true,
+    };
+    jobs.setViewed(note.id);
+    vi.mocked(commands.generateNote).mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "notFound", message: "Original provider missing" },
+    });
+    vi.mocked(commands.getNote).mockResolvedValueOnce({
+      status: "ok",
+      data: note,
+    });
+    jobs.start(note.bookId, [], undefined, note);
+    await vi.waitFor(() => expect(jobs.job(note.id)).toBeUndefined());
+    jobs.setViewed(null);
+    expect(notifyError).toHaveBeenCalledWith(
+      "Could not make notes",
+      expect.stringContaining("Original provider missing"),
+    );
   });
   it("removes a placeholder when generation fails before insertion", async () => {
     const error = { kind: "notFound" as const, message: "provider" };

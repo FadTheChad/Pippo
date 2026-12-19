@@ -190,11 +190,6 @@ fn diagnostics(errors: EcoVec<SourceDiagnostic>) -> String {
 }
 
 fn compile(source: String) -> AppResult<PagedDocument> {
-    let result = typst::compile::<PagedDocument>(&world::NoteWorld::new(source)).output;
-    // Age out old documents in the long-lived desktop process, but keep recent
-    // layout work for adjacent preview/export requests.
-    typst::comemo::evict(5);
-    let document = result.map_err(|e| AppError::Invalid(diagnostics(e)))?;
     fn missing(frame: &typst::layout::Frame) -> Option<&str> {
         use typst::layout::FrameItem;
         frame.items().find_map(|(_, item)| match item {
@@ -207,10 +202,29 @@ fn compile(source: String) -> AppResult<PagedDocument> {
             _ => None,
         })
     }
-    if let Some(glyph) = document.pages().iter().find_map(|p| missing(&p.frame)) {
-        return Err(AppError::Invalid(format!("No offline font for “{glyph}”. Install a Noto font for this language and reopen Pippo.")));
+    fn layout(world: &world::NoteWorld) -> AppResult<PagedDocument> {
+        typst::compile::<PagedDocument>(world)
+            .output
+            .map_err(|e| AppError::Invalid(diagnostics(e)))
     }
-    Ok(document)
+    let mut world = world::NoteWorld::new(source);
+    let result = layout(&world).and_then(|document| {
+        if document.pages().iter().all(|p| missing(&p.frame).is_none()) {
+            return Ok(document);
+        }
+        // Avoid scanning all installed fonts for the common bundled-only case.
+        drop(document);
+        world.enable_fallbacks();
+        let document = layout(&world)?;
+        if let Some(glyph) = document.pages().iter().find_map(|p| missing(&p.frame)) {
+            return Err(AppError::Invalid(format!("No offline font for “{glyph}”. Install a Noto font for this language and reopen Pippo.")));
+        }
+        Ok(document)
+    });
+    // Age out old documents in the long-lived desktop process, but keep recent
+    // layout work for adjacent preview/export requests.
+    typst::comemo::evict(5);
+    result
 }
 
 fn pdf(document: &PagedDocument) -> AppResult<Vec<u8>> {
@@ -362,6 +376,51 @@ A #link("https://example.org")[reference] and $x^2$.
                     assert!(pdf(&doc).unwrap().starts_with(b"%PDF"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn display_math_stays_inside_the_printable_area() {
+        use typst::layout::{Abs, Frame, FrameItem, Point};
+        fn inspect(frame: &Frame, origin: Point, page: &Frame, text: &mut String) {
+            for (offset, item) in frame.items() {
+                let pos = origin + *offset;
+                match item {
+                    FrameItem::Group(group) => inspect(&group.frame, pos, page, text),
+                    FrameItem::Text(run) => {
+                        // Allow a point for glyph overhang beyond its advance.
+                        assert!(pos.x >= Abs::cm(2.2) - Abs::pt(1.0));
+                        assert!(pos.x + run.width() <= page.width() - Abs::cm(2.2) + Abs::pt(1.0));
+                        assert!(pos.y >= Abs::cm(2.4));
+                        assert!(pos.y <= page.height() - Abs::cm(2.4) + Abs::pt(1.0));
+                        text.push_str(&run.text);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let options = PdfOptions {
+            page_numbers: false,
+            text_size: PdfTextSize::Large,
+            ..options()
+        };
+        let preamble = theme::preamble(&options, theme::palette(options.theme));
+        let wide = format!("{}12345", "1 + ".repeat(75));
+        let tall = format!(
+            r"\begin{{align*}}{}2 &= 67890\end{{align*}}",
+            r"1 &= 1 \\ ".repeat(80)
+        );
+        for (formula, ending, paginated) in [(wide, "12345", false), (tall, "67890", true)] {
+            let equation = math::to_typst(&formula, true);
+            assert!(equation.starts_with("$ "), "{equation}");
+            let doc = compile(format!("{}\n{preamble}\n{equation}", math::PRELUDE)).unwrap();
+            assert_eq!(doc.pages().len() > 1, paginated);
+            let mut text = String::new();
+            for page in doc.pages() {
+                text.clear();
+                inspect(&page.frame, Point::zero(), &page.frame, &mut text);
+            }
+            assert!(text.ends_with(ending), "{text}");
         }
     }
 

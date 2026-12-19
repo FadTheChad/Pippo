@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import ChatMessageEditor from "./ChatMessageEditor.vue";
 
 describe("editing a chat message", () => {
-  it("does not resend during IME composition or a newline; Enter submits the edited text", async () => {
+  it("preserves edits through IME composition, newlines and pending model changes", async () => {
     const wrapper = mount(ChatMessageEditor, {
       props: { text: "original" },
       global: {
@@ -22,7 +22,10 @@ describe("editing a chat message", () => {
     await field.setValue(" edited ");
     await field.trigger("keydown", { key: "Enter", isComposing: true });
     await field.trigger("keydown", { key: "Enter", shiftKey: true });
+    await wrapper.setProps({ disabled: true });
+    await field.trigger("keydown", { key: "Enter" });
     expect(wrapper.emitted("save")).toBeUndefined();
+    await wrapper.setProps({ disabled: false });
     await field.trigger("keydown", { key: "Enter" });
     expect(wrapper.emitted("save")).toEqual([["edited"]]);
     wrapper.unmount();

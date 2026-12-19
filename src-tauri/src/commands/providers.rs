@@ -43,7 +43,8 @@ pub struct ProviderDto {
     pub kind: ProviderKind,
     pub name: String,
     pub base_url: Option<String>,
-    pub has_api_key: bool,
+    /// None means the keychain could not be queried, not that a key is absent.
+    pub has_api_key: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Type)]
@@ -117,13 +118,7 @@ pub async fn list_providers(
             Ok(providers
                 .into_iter()
                 .map(|p| {
-                    let has_key = store
-                        .get(&p.id)
-                        .map(|key| key.is_some())
-                        .unwrap_or_else(|e| {
-                            eprintln!("Provider unavailable: {e}");
-                            false
-                        });
+                    let has_key = store.get(&p.id).ok().map(|key| key.is_some());
                     to_dto(p, has_key)
                 })
                 .collect())
@@ -289,7 +284,7 @@ async fn save(
         }
     };
     cache.invalidate(&id);
-    Ok(to_dto(provider, has_key))
+    Ok(to_dto(provider, Some(has_key)))
 }
 
 async fn restore_key(secrets: &Secrets, id: String, previous: Option<String>) -> AppResult<()> {
@@ -330,7 +325,7 @@ async fn default_model(db: &Db) -> AppResult<Option<ModelRef>> {
     }
 }
 
-fn to_dto(provider: Provider, has_api_key: bool) -> ProviderDto {
+fn to_dto(provider: Provider, has_api_key: Option<bool>) -> ProviderDto {
     ProviderDto {
         has_api_key,
         kind: provider.kind,
@@ -456,14 +451,14 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(created.name, "Work");
-        assert!(created.has_api_key);
+        assert_eq!(created.has_api_key, Some(true));
         assert_eq!(secrets.get(&created.id).unwrap().as_deref(), Some("sk"));
 
         let id = Some(created.id.as_str());
         let kept = save(&db, &secrets, &cache, input(id, ProviderKind::Openai, None))
             .await
             .unwrap();
-        assert!(kept.has_api_key);
+        assert_eq!(kept.has_api_key, Some(true));
         let cleared = save(
             &db,
             &secrets,
@@ -472,7 +467,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(!cleared.has_api_key);
+        assert_eq!(cleared.has_api_key, Some(false));
         assert!(matches!(
             save(
                 &db,

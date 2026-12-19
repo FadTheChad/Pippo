@@ -178,6 +178,10 @@ const jumps = Object.fromEntries(
 );
 
 const focus = useActiveElement();
+// The note editor owns formatting and link shortcuts while it has focus.
+const inEditor = computed(
+  () => !!focus.value?.closest('[contenteditable="true"]'),
+);
 const modalActive = computed(
   () =>
     !!focus.value?.closest('[role="dialog"],[role="alertdialog"]') ||
@@ -205,13 +209,15 @@ defineShortcuts(
           ctrl_shift_tab: { usingInput: true, handler: () => cycle(-1) },
           ...jumps,
           "meta_,": { usingInput: true, handler: () => openSettings() },
-          meta_b: { usingInput: true, handler: () => toggleSidebar() },
+          ...(!inEditor.value && {
+            meta_b: { usingInput: true, handler: () => toggleSidebar() },
+          }),
         },
   ),
 );
 defineShortcuts(
   computed(() =>
-    modalActive.value && !paletteOpen.value
+    (modalActive.value || inEditor.value) && !paletteOpen.value
       ? {}
       : {
           meta_k: {

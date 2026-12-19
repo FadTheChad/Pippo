@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import type { TreeItem } from "@nuxt/ui";
 import type { TreeItemSelectEvent, TreeItemToggleEvent } from "reka-ui";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import type { SectionDto } from "../../../bindings";
+import { useLibrary } from "../../../composables/useLibrary";
+import { useStudyNavigation } from "../../../composables/useStudyNavigation";
 import {
   effectiveSectionIds,
   type NoteSelection,
-  selectionCount,
   toggleWholeBook,
 } from "../../../lib/notes";
+import { notify, notifyError } from "../../../lib/notify";
 
 type BookTreeItem = TreeItem & {
   id: string;
@@ -17,24 +19,26 @@ type BookTreeItem = TreeItem & {
 };
 
 const props = defineProps<{
+  bookId: string;
   sections: SectionDto[];
   activeSectionId?: string | null;
 }>();
 const emit = defineEmits<{ read: [sectionId: string] }>();
 const selection = defineModel<NoteSelection>("selection", { required: true });
 
-const items = computed<BookTreeItem[]>(() => {
-  const toItem = (section: SectionDto): BookTreeItem => ({
-    id: section.id,
-    label: section.title,
-    section,
-    class:
-      section.id === props.activeSectionId
-        ? "text-primary before:bg-primary/10 hover:text-primary hover:before:bg-primary/15"
-        : undefined,
-  });
+const { ask } = useStudyNavigation();
+const { books } = useLibrary();
+const menuId = ref<string | null>(null);
+const virtualize = computed(() =>
+  props.sections.length > 100 ? { estimateSize: 32 } : false,
+);
+
+const outline = computed(() => {
   const roots: BookTreeItem[] = [];
-  const nodes = new Map(props.sections.map((s) => [s.id, toItem(s)]));
+  const nodes = new Map<string, BookTreeItem>();
+  for (const section of props.sections) {
+    nodes.set(section.id, { id: section.id, label: section.title, section });
+  }
   for (const node of nodes.values()) {
     const parent = node.section.parentId && nodes.get(node.section.parentId);
     if (parent) {
@@ -43,19 +47,19 @@ const items = computed<BookTreeItem[]>(() => {
       parent.defaultExpanded = true;
     } else roots.push(node);
   }
-  return roots;
+  return { roots, nodes };
 });
-
-const flatItems = computed(() =>
-  items.value.flatMap((item) => [item, ...(item.children ?? [])]),
-);
 
 const treeValue = computed<BookTreeItem[]>({
   get: () => {
-    const picked = new Set(
-      effectiveSectionIds(props.sections, selection.value),
-    );
-    return flatItems.value.filter((item) => picked.has(item.id));
+    const { nodes } = outline.value;
+    if (selection.value.wholeBook) return [...nodes.values()];
+    const picked: BookTreeItem[] = [];
+    for (const id of selection.value.sectionIds) {
+      const node = nodes.get(id);
+      if (node) picked.push(node);
+    }
+    return picked;
   },
   set: (next) => {
     if (selection.value.wholeBook) return;
@@ -77,7 +81,51 @@ const wholeBook = computed({
   },
 });
 
-const count = computed(() => selectionCount(props.sections, selection.value));
+async function copyReference(section: SectionDto) {
+  const title = books.value.find((book) => book.id === props.bookId)?.title;
+  const reference = [title, section.title, pages(section)]
+    .filter(Boolean)
+    .join(" · ");
+  try {
+    await navigator.clipboard.writeText(reference);
+    notify({ title: "Reference copied" });
+  } catch (error) {
+    notifyError("Could not copy reference", error);
+  }
+}
+
+function actions(section: SectionDto) {
+  return [
+    {
+      label: "Open section",
+      icon: "i-lucide-book-open",
+      onSelect: () => emit("read", section.id),
+    },
+    {
+      label: "Ask about section",
+      icon: "i-lucide-message-square",
+      onSelect: () =>
+        ask(props.bookId, section.title, { kind: "section", id: section.id }),
+    },
+    {
+      label: "Select for notes",
+      icon: "i-lucide-list-checks",
+      onSelect: () => {
+        selection.value = { wholeBook: false, sectionIds: [section.id] };
+      },
+    },
+    {
+      label: "Copy reference",
+      icon: "i-lucide-copy",
+      onSelect: () => copyReference(section),
+    },
+  ];
+}
+
+function setMenu(id: string, open: boolean) {
+  if (open) menuId.value = id;
+  else if (menuId.value === id) menuId.value = null;
+}
 
 // A row click opens its section; the checkbox selects and the chevron expands.
 function onSelect(event: TreeItemSelectEvent<BookTreeItem>) {
@@ -113,16 +161,16 @@ function pages(section: SectionDto) {
       <UCheckbox v-model="wholeBook" label="Whole book" size="sm" />
       <span class="shrink-0 text-xs text-dimmed tabular-nums">
         {{
-          selection.wholeBook ? `${sections.length} sections` : `${count} selected`
+          selection.wholeBook ? `${sections.length} sections` : `${treeValue.length} selected`
         }}
       </span>
     </div>
 
     <UTree
       v-model="treeValue"
-      :items="items"
+      :items="outline.roots"
+      :virtualize="virtualize"
       :get-key="(item: BookTreeItem) => item.id"
-      :as="{ link: 'div' }"
       multiple
       propagate-select
       bubble-select
@@ -132,60 +180,91 @@ function pages(section: SectionDto) {
       :ui="{
         listWithChildren: 'ms-3.5',
         itemWithChildren: 'ps-1',
-        link: 'min-w-0 gap-2 px-1.5 text-default before:bg-transparent hover:text-highlighted hover:before:bg-elevated/70',
-        linkLabel: 'flex min-w-0 flex-1 items-baseline gap-2',
       }"
       @select="onSelect"
       @toggle="onToggle"
     >
-      <template #item-leading="{ item, selected, indeterminate, handleSelect }">
-        <UCheckbox
-          :model-value="
+      <template
+        #item-wrapper="{ item, level, selected, indeterminate, expanded, handleSelect, handleToggle, ui }"
+      >
+        <!-- Reka attaches the treeitem role and roving focus to this wrapper. -->
+        <!-- biome-ignore lint/a11y/noStaticElementInteractions: The tree supplies the role and keyboard focus. -->
+        <div
+          :class="ui.link({class: 'min-w-0 p-0 before:bg-transparent hover:before:bg-transparent'})"
+          :aria-current="activeSectionId === item.id ? 'true' : undefined"
+          @keydown.shift.f10.stop.prevent="setMenu(item.id,true)"
+          @keydown.context-menu.stop.prevent="setMenu(item.id,true)"
+        >
+          <UContextMenu
+            :open="menuId === item.id"
+            :items="actions(item.section)"
+            @update:open="setMenu(item.id,$event)"
+          >
+            <div
+              class="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5"
+              :style="virtualize && level > 1 ? {paddingInlineStart: `${0.375 + (level - 1) * 1.125}rem`} : undefined"
+              :class="activeSectionId === item.id ? 'bg-primary/10 text-primary hover:bg-primary/15' : 'text-default hover:bg-elevated/70 hover:text-highlighted'"
+            >
+              <UCheckbox
+                :model-value="
             selection.wholeBook
               ? true
               : indeterminate
                 ? 'indeterminate'
                 : selected
           "
-          :disabled="selection.wholeBook"
-          :aria-label="`Include ${item.section.title}`"
-          tabindex="-1"
-          size="sm"
-          @change="handleSelect"
-          @click.stop
-        />
-      </template>
-
-      <template #item-label="{ item }">
-        <span
-          class="min-w-0 flex-1 truncate"
-          :aria-current="activeSectionId === item.id ? 'true' : undefined"
-        >
-          {{ item.section.title }}
-        </span>
-        <span class="shrink-0 text-xs font-normal text-muted">
-          {{ pages(item.section) }}
-        </span>
-      </template>
-
-      <template #item-trailing="{ item, expanded, handleToggle }">
-        <UButton
-          v-if="item.children?.length"
-          icon="i-lucide-chevron-down"
-          color="neutral"
-          variant="ghost"
-          size="xs"
-          tabindex="-1"
-          :aria-label="`${expanded ? 'Collapse' : 'Expand'} ${item.section.title}`"
-          :ui="{
+                :disabled="selection.wholeBook"
+                :aria-label="`Include ${item.section.title}`"
+                tabindex="-1"
+                size="sm"
+                @change="handleSelect"
+                @click.stop
+              />
+              <span class="min-w-0 flex-1 truncate" :title="item.section.title">
+                {{ item.section.title }}
+              </span>
+              <span
+                class="relative flex shrink-0 items-center justify-end min-w-5"
+              >
+                <span
+                  class="text-xs font-normal text-muted [@media(hover:hover)]:group-hover:invisible [@media(hover:hover)]:group-focus-within:invisible"
+                  >{{
+                    pages(item.section)
+                  }}</span
+                >
+                <UButton
+                  icon="i-lucide-ellipsis"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  tabindex="-1"
+                  aria-haspopup="menu"
+                  :aria-expanded="menuId === item.id"
+                  :aria-label="`Section actions: ${item.section.title}`"
+                  class="p-0.5 [@media(hover:hover)]:absolute [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
+                  @click.stop="setMenu(item.id,true)"
+                />
+              </span>
+              <UButton
+                v-if="item.children?.length"
+                icon="i-lucide-chevron-down"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                tabindex="-1"
+                :aria-label="`${expanded ? 'Collapse' : 'Expand'} ${item.section.title}`"
+                :ui="{
             leadingIcon: [
               'size-3.5 transition-transform duration-200 motion-reduce:transition-none',
               expanded && 'rotate-180',
             ],
           }"
-          class="-me-1 p-0.5"
-          @click.stop="handleToggle"
-        />
+                class="-me-1 p-0.5"
+                @click.stop="handleToggle"
+              />
+            </div>
+          </UContextMenu>
+        </div>
       </template>
     </UTree>
   </section>

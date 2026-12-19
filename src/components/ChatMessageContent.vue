@@ -46,6 +46,7 @@ const sources = computed(() => [
         }"
       >
         <AppMarkdown
+          fade-in
           :text="part.text"
           :streaming="streaming && isPartStreaming(part)"
         />
@@ -84,6 +85,7 @@ const sources = computed(() => [
       <template v-else-if="isTextUIPart(part)">
         <AppMarkdown
           v-if="message.role==='assistant'"
+          fade-in
           :text="part.text"
           :streaming="streaming && isPartStreaming(part)"
         />

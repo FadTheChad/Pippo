@@ -3,14 +3,15 @@ import { Math as ComarkMath } from "@comark/plugin-katex/vue";
 import { caret, fade } from "comark/effects";
 
 const components = { math: ComarkMath };
-const effects = [fade({ delay: 0, duration: 120 }), caret()];
+const caretEffects = [caret()];
+const fadeEffects = [fade({ delay: 0, duration: 120 }), ...caretEffects];
 </script>
 <script setup lang="ts">
 import { Markdown } from "@comark/vue";
 import { usePreferredReducedMotion } from "@vueuse/core";
 import { markdownPlugins } from "../lib/markdown";
 
-defineProps<{ text: string; streaming?: boolean }>();
+defineProps<{ text: string; streaming?: boolean; fadeIn?: boolean }>();
 const motion = usePreferredReducedMotion();
 </script>
 <template
@@ -20,7 +21,7 @@ const motion = usePreferredReducedMotion();
       :streaming="!!streaming"
       :plugins="markdownPlugins"
       :components="components"
-      :effects="motion==='reduce'?undefined:effects"
+      :effects="motion==='reduce'?undefined:fadeIn?fadeEffects:caretEffects"
       class="prose max-w-none select-text *:first:mt-0 *:last:mb-0"
     /><template #fallback
       ><p class="whitespace-pre-wrap">{{ text }}</p></template

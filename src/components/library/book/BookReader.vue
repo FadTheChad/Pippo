@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { StageViewState } from "@embedpdf/plugin-stage/contract";
-import type { Viewer } from "@embedpdf/viewer-vue";
+import type { Viewer, ViewerConfig } from "@embedpdf/viewer-vue";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { useColorMode, usePreferredReducedMotion } from "@vueuse/core";
 import {
@@ -32,6 +32,9 @@ const viewerTheme = computed(() =>
 );
 const source = computed(() => convertFileSrc(props.pdfPath));
 const features = { "documents.open": false, "documents.tabs": false };
+// The pages are local: there's no network transfer to justify PNG encoding
+// each freshly rendered page or tile. EmbedPDF bounds its raster cache by bytes.
+const plugins = { render: { format: "bmp" } } satisfies ViewerConfig["plugins"];
 const viewer = shallowRef<Viewer | null>(null);
 let stopOpened: (() => void) | undefined;
 const workspace = readerState(props.bookId);
@@ -116,6 +119,7 @@ onBeforeUnmount(() => {
     :src="source"
     :theme="viewerTheme"
     :features="features"
+    :plugins="plugins"
     :read-only="true"
     :warn-before-leaving="false"
     class="book-pdf"

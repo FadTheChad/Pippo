@@ -6,6 +6,11 @@ const sidebarOpen = ref(false);
 const sidebarCollapsed = ref(false);
 const isDesktop = useMediaQuery("(min-width: 1024px)");
 
+function openPalette() {
+  sidebarOpen.value = false;
+  paletteOpen.value = true;
+}
+
 function toggleSidebar() {
   if (isDesktop.value) sidebarCollapsed.value = !sidebarCollapsed.value;
   else sidebarOpen.value = !sidebarOpen.value;
@@ -14,6 +19,7 @@ function toggleSidebar() {
 export function useShell() {
   return {
     paletteOpen,
+    openPalette,
     sidebarOpen,
     sidebarCollapsed,
     isDesktop,

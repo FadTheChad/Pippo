@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { useMediaQuery } from "@vueuse/core";
+import { ref } from "vue";
 import ModelPicker from "../../ModelPicker.vue";
 
 const short = useMediaQuery("(max-height:600px)");
@@ -12,6 +13,7 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ make: []; stop: [] }>();
 const instructions = defineModel<string>("instructions", { required: true });
+const open = ref(!!instructions.value);
 
 function submit() {
   if (!props.disabled && !props.generating) emit("make");
@@ -20,48 +22,62 @@ function submit() {
 
 <template>
   <div class="mx-auto w-full max-w-3xl">
-    <!-- Instructions are optional, so the button submits even when empty. -->
-    <UChatPrompt
-      v-model="instructions"
-      v-bind="{ autofocus: false }"
-      :disabled="generating"
-      variant="naked"
-      :rows="1"
-      :maxrows="short?2:4"
-      aria-label="Optional note instructions"
-      placeholder="Instructions for these notes (optional)"
-      class="prompt-frame rounded-2xl bg-default px-3 py-2.5 backdrop-filter-none"
-      :ui="{
+    <div v-if="generating" class="flex justify-end">
+      <UButton
+        :label="stopping?'Stopping…':'Stop'"
+        :disabled="stopping"
+        icon="i-lucide-square"
+        color="neutral"
+        variant="ghost"
+        size="sm"
+        @click="emit('stop')"
+      />
+    </div>
+    <UCollapsible
+      v-else
+      v-model:open="open"
+      class="flex flex-col items-stretch"
+    >
+      <UButton
+        :label="label"
+        :title="label"
+        color="neutral"
+        variant="ghost"
+        size="sm"
+        :trailing-icon="open ? 'i-lucide-chevron-down' : 'i-lucide-chevron-up'"
+        :ui="{label:'truncate'}"
+        class="max-w-full self-end text-muted"
+      />
+      <template #content>
+        <!-- Instructions are optional, so the button submits even when empty. -->
+        <UChatPrompt
+          v-model="instructions"
+          v-bind="{ autofocus: false }"
+          variant="naked"
+          :rows="1"
+          :maxrows="short?2:4"
+          aria-label="Optional note instructions"
+          placeholder="Instructions for these notes (optional)"
+          class="prompt-frame mx-1 mt-1 mb-2 rounded-2xl bg-default px-2 py-1.5 backdrop-filter-none"
+          :ui="{
         body: 'items-center gap-2 px-1',
         base: 'px-2 py-1.5 text-sm/6',
         footer: 'flex items-center justify-between gap-2 px-1 pt-1',
       }"
-      @submit="submit"
-    >
-      <template #footer>
-        <ModelPicker :disabled="generating" />
-        <UButton
-          v-if="generating"
-          :label="stopping?'Stopping…':'Stop'"
-          :disabled="stopping"
-          icon="i-lucide-square"
-          color="neutral"
-          variant="outline"
-          size="sm"
-          class="rounded-xl"
-          @click="emit('stop')"
-        />
-        <UButton
-          v-else
-          :label="label"
-          :title="label"
-          :ui="{label:'truncate'}"
-          size="sm"
-          class="min-w-0 max-w-[65%] rounded-xl"
-          :disabled="disabled"
-          @click="submit"
-        />
+          @submit="submit"
+        >
+          <template #footer>
+            <ModelPicker />
+            <UButton
+              label="Make notes"
+              size="sm"
+              class="shrink-0 rounded-xl"
+              :disabled="disabled"
+              @click="submit"
+            />
+          </template>
+        </UChatPrompt>
       </template>
-    </UChatPrompt>
+    </UCollapsible>
   </div>
 </template>

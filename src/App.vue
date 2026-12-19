@@ -1,6 +1,4 @@
 <script setup lang="ts">
-import type { CommandPaletteGroup, CommandPaletteItem } from "@nuxt/ui";
-import { useActiveElement } from "@vueuse/core";
 import { computed, onMounted, watch } from "vue";
 import AppStatusBar from "./components/AppStatusBar.vue";
 import AppTitleBar from "./components/AppTitleBar.vue";
@@ -11,34 +9,31 @@ import DeleteConfirmModal from "./components/DeleteConfirmModal.vue";
 import SettingsModal from "./components/SettingsModal.vue";
 import WindowResizeHandles from "./components/WindowResizeHandles.vue";
 import { useAppearance } from "./composables/useAppearance";
+import { useAppShortcuts } from "./composables/useAppShortcuts";
 import { useDefaultModel } from "./composables/useChatModel";
-import { useConnectWizard } from "./composables/useConnectWizard";
+import { useCommandPalette } from "./composables/useCommandPalette";
 import { useConversationMenu } from "./composables/useConversationMenu";
 import { useConversations } from "./composables/useConversations";
 import { useLibrary } from "./composables/useLibrary";
 import { useNoteJobs } from "./composables/useNoteJobs";
 import { useProviders } from "./composables/useProviders";
-import { useSettings } from "./composables/useSettings";
-import { useShell } from "./composables/useShell";
-import { useStudyNavigation } from "./composables/useStudyNavigation";
 import { useTabs } from "./composables/useTabs";
 import { useWindowState } from "./composables/useWindowState";
-import { useWorkspaceSearch } from "./composables/useWorkspaceSearch";
 import { installNotifier, notifyError } from "./lib/notify";
 
 installNotifier(useToast());
-const { conversations, load, create, select } = useConversations();
-const { tabs, activeTab, closeTab, cycle, jump, openLibrary, restore } =
-  useTabs();
+const { conversations, load, loaded: chatsLoaded } = useConversations();
+const { tabs, activeTab, restore } = useTabs();
 useAppearance();
-const { openSettings, settingsOpen } = useSettings();
+useAppShortcuts();
+const { paletteOpen, term, loading, groups } = useCommandPalette();
 const { load: loadProviders } = useProviders();
 const { loadDefault } = useDefaultModel();
 const {
   books,
   load: loadBooks,
+  loaded: booksLoaded,
   refreshNoteCount,
-  pickAndImport,
   deleteOpen: bookDeleteOpen,
   deleteTarget: bookDeleteTarget,
   confirmDelete: confirmBookDelete,
@@ -47,11 +42,6 @@ const {
   renaming: bookRenaming,
   confirmRename: confirmBookRename,
 } = useLibrary();
-const { paletteOpen, toggleSidebar } = useShell();
-const search = useWorkspaceSearch();
-const { term } = search;
-const { openSource } = useStudyNavigation();
-const { open: wizardOpen } = useConnectWizard();
 const { onFinished } = useNoteJobs();
 onFinished((n) => refreshNoteCount(n.bookId));
 const { deleteOpen, deleteTarget, confirmDelete } = useConversationMenu();
@@ -61,173 +51,11 @@ const showResizeHandles = computed(
   () => isTauri && !isMac && !maximized.value && !fullscreen.value,
 );
 
-const groups = computed<CommandPaletteGroup<CommandPaletteItem>[]>(() => [
-  {
-    id: "chats",
-    label: "Chats",
-    ignoreFilter: !!term.value.trim(),
-    items: (term.value.trim() ? search.chats.value : conversations.value).map(
-      (c) => ({
-        label: c.title || "Untitled",
-        icon: c.pinned ? "i-lucide-pin" : "i-lucide-message-square",
-        onSelect: () => select(c.id),
-      }),
-    ),
-  },
-  {
-    id: "books",
-    label: "Books",
-    items: books.value.map((b) => ({
-      label: b.title,
-      description: b.author ?? undefined,
-      icon: "i-lucide-book-open",
-      onSelect: () => openSource(b.id, null, null),
-    })),
-  },
-  {
-    id: "notes",
-    label: "Notes",
-    ignoreFilter: true,
-    items: search.notes.value.map((n) => ({
-      label: n.title,
-      suffix: books.value.find((b) => b.id === n.bookId)?.title,
-      icon: "i-lucide-notebook",
-      onSelect: () => openSource(n.bookId, null, null, n.id),
-    })),
-  },
-  ...(search.error.value
-    ? [
-        {
-          id: "failed",
-          ignoreFilter: true,
-          items: [
-            {
-              label: "Retry search",
-              description: search.error.value,
-              onSelect: (e: Event) => {
-                e.preventDefault();
-                search.retry();
-              },
-            },
-          ],
-        },
-      ]
-    : []),
-  {
-    id: "actions",
-    label: "Actions",
-    items: [
-      {
-        label: "New chat",
-        icon: "i-lucide-square-pen",
-        kbds: ["meta", "n"],
-        onSelect: () => create(),
-      },
-      {
-        label: "New tab",
-        icon: "i-lucide-square-plus",
-        kbds: ["meta", "t"],
-        onSelect: () => create({ newTab: true }),
-      },
-      {
-        label: "Open library",
-        icon: "i-lucide-book-open",
-        kbds: ["meta", "shift", "n"],
-        onSelect: () => openLibrary(),
-      },
-      {
-        label: "Import PDF",
-        icon: "i-lucide-upload",
-        onSelect: importPdf,
-      },
-      {
-        label: "Close tab",
-        icon: "i-lucide-x",
-        kbds: ["meta", "w"],
-        onSelect: () => closeActive(),
-      },
-      {
-        label: "Settings",
-        icon: "i-lucide-settings",
-        kbds: ["meta", ","],
-        onSelect: () => openSettings(),
-      },
-      {
-        label: "Toggle sidebar",
-        icon: "i-lucide-panel-left",
-        kbds: ["meta", "b"],
-        onSelect: () => toggleSidebar(),
-      },
-    ],
-  },
-]);
-
-function closeActive() {
-  if (activeTab.value) void closeTab(activeTab.value.id);
+function onBookRenameEnter(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  void confirmBookRename();
 }
-
-async function importPdf() {
-  await openLibrary();
-  await pickAndImport();
-}
-
-const jumps = Object.fromEntries(
-  [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [
-    `meta_${n}`,
-    { usingInput: true, handler: () => jump(n) },
-  ]),
-);
-
-const focus = useActiveElement();
-// The note editor owns formatting and link shortcuts while it has focus.
-const inEditor = computed(
-  () => !!focus.value?.closest('[contenteditable="true"]'),
-);
-const modalActive = computed(
-  () =>
-    !!focus.value?.closest('[role="dialog"],[role="alertdialog"]') ||
-    settingsOpen.value ||
-    wizardOpen.value ||
-    paletteOpen.value ||
-    deleteOpen.value ||
-    bookRenameOpen.value ||
-    bookDeleteOpen.value,
-);
-defineShortcuts(
-  computed(() =>
-    modalActive.value
-      ? {}
-      : {
-          // A draft in the current tab; T always opens a new tab.
-          meta_n: { usingInput: true, handler: () => create() },
-          meta_t: { usingInput: true, handler: () => create({ newTab: true }) },
-          meta_shift_n: {
-            usingInput: true,
-            handler: () => openLibrary({ newTab: true }),
-          },
-          meta_w: { usingInput: true, handler: closeActive },
-          ctrl_tab: { usingInput: true, handler: () => cycle(1) },
-          ctrl_shift_tab: { usingInput: true, handler: () => cycle(-1) },
-          ...jumps,
-          "meta_,": { usingInput: true, handler: () => openSettings() },
-          ...(!inEditor.value && {
-            meta_b: { usingInput: true, handler: () => toggleSidebar() },
-          }),
-        },
-  ),
-);
-defineShortcuts(
-  computed(() =>
-    (modalActive.value || inEditor.value) && !paletteOpen.value
-      ? {}
-      : {
-          meta_k: {
-            usingInput: true,
-            handler: () => (paletteOpen.value = !paletteOpen.value),
-          },
-        },
-  ),
-);
 
 onMounted(() => {
   void Promise.all([load(), loadBooks(), loadProviders(), loadDefault()]).catch(
@@ -235,9 +63,9 @@ onMounted(() => {
   );
 });
 watch(
-  [useConversations().loaded, useLibrary().loaded],
-  async ([chatsLoaded, booksLoaded]) => {
-    if (!chatsLoaded || !booksLoaded) return;
+  [chatsLoaded, booksLoaded],
+  async ([chatsReady, booksReady]) => {
+    if (!chatsReady || !booksReady) return;
     const chatIds = new Set(conversations.value.map((chat) => chat.id));
     const bookIds = new Set(books.value.map((book) => book.id));
     await restore(
@@ -301,7 +129,7 @@ watch(
         shortcut=""
         v-model:open="paletteOpen"
         v-model:search-term="term"
-        :loading="search.loading.value"
+        :loading="loading"
         :groups="groups"
         placeholder="Search chats, books, notes and actions…"
       />
@@ -329,7 +157,8 @@ watch(
         <UInput
           v-model="bookRenameTitle"
           aria-label="Book title"
-          @keydown.enter.prevent="confirmBookRename"
+          maxlength="200"
+          @keydown.enter="onBookRenameEnter"
         />
       </template>
       <template #footer>

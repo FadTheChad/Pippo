@@ -1,21 +1,23 @@
-//! Rig tools scoped to the folder granted to this chat. Only user review can apply a proposal.
+//! Rig tools scoped to the folder and write policy granted to this chat.
 
 use rig::agent::AgentBuilder;
 use rig::tool::{Tool, ToolContext, ToolExecutionError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
+    collections::VecDeque,
     sync::{Arc, Mutex},
 };
 
 use super::library::{fit_text, ToolBudget};
 use super::projects::{Grant, ProjectChange, ReviewOutcome};
 use crate::{
+    db::models::MessagePart,
     error::{AppError, AppResult},
     runs::StreamEvent,
 };
 use tauri::ipc::Channel;
+mod discovery;
 
 // Only publish validation messages authored by the project tools. Rig's
 // default hides those too; arbitrary database, OS and provider errors stay private.
@@ -32,19 +34,79 @@ fn project_error(error: AppError) -> ToolExecutionError {
     ToolExecutionError::from_error(error).with_model_feedback(text)
 }
 
-// Per turn, outside Rig's model-facing result. Only one review can be pending
-// per path and applying it invalidates the read required for another edit.
+// Only the compact decision goes to Rig. The desktop keeps each approved
+// revision until Rig projects its result, or the stream ends mid-batch.
 #[derive(Clone, Default)]
-pub(super) struct AppliedEdits(Arc<Mutex<HashMap<String, Value>>>);
+pub(super) struct AppliedEdits(Arc<Mutex<VecDeque<Applied>>>);
+
+struct Applied {
+    id: String,
+    name: &'static str,
+    path: String,
+    result: Value,
+    content: Option<String>,
+}
+
+impl Applied {
+    fn part(&self) -> MessagePart {
+        let mut input = json!({"path":self.path});
+        if let Some(content) = &self.content {
+            input["content"] = json!(content);
+        }
+        MessagePart::Tool {
+            id: self.id.clone(),
+            name: self.name.into(),
+            arguments: input.to_string(),
+            result: Some(self.result.to_string()),
+            is_error: false,
+        }
+    }
+}
 
 impl AppliedEdits {
-    pub(super) fn decorate(&self, receipt: &mut Value) {
-        if receipt["applied"] == true {
-            if let Some(path) = receipt["path"].as_str() {
-                if let Some(context) = self.0.lock().unwrap().remove(path) {
-                    receipt["context"] = context;
-                }
-            }
+    pub(super) fn record(&self, change: ProjectChange, edit: Option<Value>) -> MessagePart {
+        let name = if edit.is_some() {
+            Edit::NAME
+        } else {
+            Write::NAME
+        };
+        let mut result = json!({"path":change.path,"status":"applied","applied":true,"created":change.before.is_none()});
+        let content = if let Some(before) = change.before {
+            result["context"] =
+                edit.unwrap_or_else(|| super::projects::write_context(&before, &change.after));
+            None
+        } else {
+            Some(change.after)
+        };
+        // Neither the review capability nor a model-supplied call ID is a
+        // durable identity for this action.
+        let applied = Applied {
+            id: crate::db::repo::new_id(),
+            name,
+            path: change.path,
+            result,
+            content,
+        };
+        let part = applied.part();
+        self.0.lock().unwrap().push_back(applied);
+        part
+    }
+
+    pub(super) fn decorate(&self, receipt: &mut Value) -> Option<String> {
+        if receipt["applied"] != true {
+            return None;
+        }
+        let path = receipt["path"].as_str()?;
+        let mut queue = self.0.lock().unwrap();
+        let i = queue.iter().position(|entry| entry.path == path)?;
+        let entry = queue.remove(i)?;
+        *receipt = entry.result;
+        Some(entry.id)
+    }
+
+    pub(super) fn finish(&self, record: &mut super::message_parts::RunRecord) {
+        for entry in self.0.lock().unwrap().drain(..) {
+            record.recover_applied(&entry.path, entry.part());
         }
     }
 }
@@ -54,29 +116,41 @@ pub(crate) fn add_tools(
     project: Grant,
     budget: ToolBudget,
     channel: Channel<StreamEvent>,
-    edits: AppliedEdits,
+    db: &toasty::Db,
 ) -> AgentBuilder {
+    let destination = if project.auto_apply() {
+        Destination::Automatic(db.clone())
+    } else {
+        Destination::Review(channel)
+    };
     let tools = ProjectTools {
         project,
         budget,
-        channel,
+        destination,
     };
     let builder = builder
         .tool(List(tools.clone()))
+        .tool(discovery::Glob(tools.clone()))
+        .tool(discovery::Grep(tools.clone()))
         .tool(Read(tools.clone()))
         .tool(Search(tools.clone()));
     if tools.project.writable() {
-        builder.tool(Write(tools.clone())).tool(Edit(tools, edits))
+        builder.tool(Write(tools.clone())).tool(Edit(tools))
     } else {
         builder
     }
 }
 
 #[derive(Clone)]
+enum Destination {
+    Review(Channel<StreamEvent>),
+    Automatic(toasty::Db),
+}
+#[derive(Clone)]
 struct ProjectTools {
     project: Grant,
     budget: ToolBudget,
-    channel: Channel<StreamEvent>,
+    destination: Destination,
 }
 
 impl ProjectTools {
@@ -91,20 +165,28 @@ impl ProjectTools {
             .map_err(|_| AppError::Invalid("Project operation stopped.".into()))?
     }
 
-    async fn review(&self, change: ProjectChange) -> AppResult<Value> {
+    async fn review(&self, change: ProjectChange, edit: Option<Value>) -> AppResult<Value> {
         let created = change.before.is_none();
-        // Reserve the longest receipt before asking the user for a decision.
+        // Reserve receipt space before any write.
         let mut result = self.budget.receipt(
             json!({"path": change.path, "status": "declined", "applied": false,"created":false}),
         )?;
-        let outcome = self
-            .project
-            .review(change, |change| {
-                self.channel
-                    .send(StreamEvent::ProjectReview { change })
-                    .map_err(|_| AppError::ChannelClosed)
-            })
-            .await?;
+        let outcome = match &self.destination {
+            Destination::Automatic(db) => {
+                self.project
+                    .apply_automatically(db.clone(), change, edit)
+                    .await?
+            }
+            Destination::Review(channel) => {
+                self.project
+                    .review(change, edit, |change| {
+                        channel
+                            .send(StreamEvent::ProjectReview { change })
+                            .map_err(|_| AppError::ChannelClosed)
+                    })
+                    .await?
+            }
+        };
         result["status"] = json!(outcome.status());
         result["applied"] = json!(outcome == ReviewOutcome::Applied);
         result["created"] = json!(created && outcome == ReviewOutcome::Applied);
@@ -167,10 +249,53 @@ impl Tool for List {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReadArgs {
     path: String,
     offset: Option<usize>,
     limit: Option<usize>,
+    start_line: Option<usize>,
+    end_line: Option<usize>,
+}
+impl ReadArgs {
+    fn window<'a>(&self, text: &'a str) -> AppResult<(&'a str, usize)> {
+        if self.start_line.is_none() && self.end_line.is_none() {
+            return Ok((text, self.offset.unwrap_or(0)));
+        }
+        if self.offset.is_some() || self.limit.is_some() {
+            return Err(AppError::Invalid(
+                "Use either startLine/endLine or offset/limit, not both.".into(),
+            ));
+        }
+        let start = self.start_line.unwrap_or(1);
+        if start == 0 || self.end_line.is_some_and(|end| end < start) {
+            return Err(AppError::Invalid(
+                "Use one-based lines with endLine at or after startLine.".into(),
+            ));
+        }
+        let mut lines = text.split_inclusive('\n');
+        let mut from = 0;
+        for _ in 1..start {
+            from += lines
+                .next()
+                .ok_or_else(|| AppError::Invalid("startLine is past the end of the file.".into()))?
+                .len();
+        }
+        let Some(first) = lines.next() else {
+            if start == 1 {
+                return Ok((text, 0));
+            }
+            return Err(AppError::Invalid(
+                "startLine is past the end of the file.".into(),
+            ));
+        };
+        let end = if let Some(end) = self.end_line {
+            from + first.len() + lines.take(end - start).map(str::len).sum::<usize>()
+        } else {
+            text.len()
+        };
+        Ok((&text[..end], text[..from].chars().count()))
+    }
 }
 
 struct Read(ProjectTools);
@@ -186,7 +311,7 @@ impl Tool for Read {
     }
 
     fn description(&self) -> String {
-        "Read a UTF-8 project file. Small files return in full. For larger files use nextOffset to continue, or project_search to jump to specific text. If moreInNewTurn is true, do not repeat the read this turn. Offsets and limits count characters.".into()
+        "Read a UTF-8 project file. Request inclusive one-based startLine/endLine OR zero-based character offset/limit. For a budget-cut page continue with nextOffset as offset, without line arguments. If moreInNewTurn is true wait for the next turn.".into()
     }
 
     fn parameters(&self) -> Value {
@@ -194,6 +319,8 @@ impl Tool for Read {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "description": "Project-relative file path"},
+                "startLine":{"type":"integer","minimum":1,"description":"First line, inclusive (default 1)"},
+                "endLine":{"type":"integer","minimum":1,"description":"Last line, inclusive (default EOF)"},
                 "offset": {"type": "integer", "minimum": 0, "description": "Zero-based character offset"},
                 "limit": {"type": "integer", "minimum": 1, "description": "Maximum characters to return"}
             },
@@ -206,8 +333,14 @@ impl Tool for Read {
         self.0
             .run(move |project, budget| {
                 let text = project.read(&args.path)?;
-                let offset = args.offset.unwrap_or(0);
-                budget.fit(|bytes| project_page(&args.path, &text, offset, args.limit, bytes))
+                let (window, offset) = args.window(&text)?;
+                budget.fit(|bytes| {
+                    let mut page = project_page(&args.path, window, offset, args.limit, bytes)?;
+                    if window.len() < text.len() {
+                        page["truncated"] = json!(true);
+                    }
+                    Ok(page)
+                })
             })
             .await
     }
@@ -373,7 +506,7 @@ impl Tool for Write {
     }
 
     fn description(&self) -> String {
-        "Propose a new UTF-8 file or a complete replacement. Read existing files first. Nothing is applied without explicit user approval.".into()
+        "Write a new UTF-8 file or a complete replacement. Read existing files first. The folder’s write policy controls review.".into()
     }
 
     fn parameters(&self) -> Value {
@@ -393,7 +526,7 @@ impl Tool for Write {
             .0
             .run(move |project, _| project.propose(&args.path, args.content))
             .await?;
-        self.0.review(change).await
+        self.0.review(change, None).await
     }
 }
 
@@ -404,7 +537,7 @@ struct EditArgs {
     edits: Vec<super::projects::Replacement>,
 }
 
-struct Edit(ProjectTools, AppliedEdits);
+struct Edit(ProjectTools);
 
 impl Tool for Edit {
     const NAME: &'static str = "project_edit";
@@ -417,7 +550,7 @@ impl Tool for Edit {
     }
 
     fn description(&self) -> String {
-        "After project_read or project_search returns for this path, propose one or more non-overlapping exact replacements against the same original text. One approval applies the entire file batch. Read again after applying. Use separate calls for different files.".into()
+        "After project_read or project_search returns for this path, make one or more non-overlapping exact replacements against the same original text. The file batch is applied together. Read again after applying. Use separate calls for different files.".into()
     }
 
     fn parameters(&self) -> Value {
@@ -443,15 +576,7 @@ impl Tool for Edit {
             .0
             .run(move |project, _| project.edit(&args.path, &args.edits))
             .await?;
-        let receipt = self.0.review(change).await?;
-        if receipt["applied"] == true {
-            self.1
-                 .0
-                .lock()
-                .unwrap()
-                .insert(receipt["path"].as_str().unwrap().into(), context);
-        }
-        Ok(receipt)
+        self.0.review(change, Some(context)).await
     }
 }
 
@@ -461,13 +586,21 @@ mod tests {
 
     use rig::serve::adapters::ToolAdapter;
 
-    fn writable_tools(dir: &tempfile::TempDir, bytes: usize) -> ProjectTools {
+    pub(super) fn writable_tools(dir: &tempfile::TempDir, bytes: usize) -> ProjectTools {
         use crate::ai::projects::Projects;
         use crate::runs::CancelFlag;
         use tauri::ipc::InvokeResponseBody;
         let projects = Projects::default();
         let id = projects.attach(dir.path().to_owned(), "chat").unwrap().id;
-        projects.access(&id, true).unwrap();
+        projects
+            .access(
+                &id,
+                crate::ai::projects::ProjectAccess {
+                    writable: true,
+                    auto_apply: false,
+                },
+            )
+            .unwrap();
         let project = projects.grant(&id, "chat", CancelFlag::default()).unwrap();
         let channel = Channel::new(move |message| {
             let InvokeResponseBody::Json(body) = message else {
@@ -483,8 +616,124 @@ mod tests {
         ProjectTools {
             project,
             budget: ToolBudget::new(bytes).reserve_review(),
-            channel,
+            destination: Destination::Review(channel),
         }
+    }
+
+    #[tokio::test]
+    async fn auto_apply_is_scoped_persistent_and_requires_an_unchanged_file() {
+        use crate::ai::projects::{ProjectAccess, Projects};
+        use crate::db::{
+            models::{MessagePart, MessageRole},
+            repo,
+        };
+        use crate::runs::CancelFlag;
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        let chat = repo::create_conversation(&db).await.unwrap().id;
+        repo::add_message(
+            &db,
+            "u".into(),
+            &chat,
+            MessageRole::User,
+            vec![MessagePart::Text {
+                text: "edit".into(),
+            }],
+        )
+        .await
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let projects = Projects::default();
+        let info = projects.attach(dir.path().into(), &chat).unwrap();
+        assert!(!info.access.writable && info.access.auto_apply);
+        let mode = ProjectAccess {
+            writable: true,
+            ..info.access
+        };
+        projects.access(&info.id, mode).unwrap();
+        let grant = projects
+            .grant(&info.id, &chat, CancelFlag::default())
+            .unwrap();
+        let tools = ProjectTools {
+            project: grant.clone(),
+            budget: ToolBudget::new(10000),
+            destination: Destination::Automatic(db.clone()),
+        };
+        let write = ToolAdapter::new(Write(tools.clone()));
+        let edit = ToolAdapter::new(Edit(tools));
+        let path = dir.path().join("note.txt");
+        let created = write
+            .run(json!({"path":"note.txt","content":"before"}))
+            .await
+            .unwrap();
+        assert_eq!(created.as_json().unwrap()["created"], true);
+        assert_eq!(grant.read("note.txt").unwrap(), "before");
+        let args = json!({"path":"note.txt","edits":[{"old":"before","new":"after"}]});
+        let edited = edit.run(args.clone()).await.unwrap();
+        assert_eq!(edited.as_json().unwrap()["applied"], true);
+        assert_eq!(grant.read("note.txt").unwrap(), "after");
+        std::fs::write(&path, "external").unwrap();
+        assert!(write
+            .run(json!({"path":"note.txt","content":"clobbered"}))
+            .await
+            .is_err());
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "external");
+        let messages = repo::list_messages(&db, &chat).await.unwrap();
+        assert_eq!(messages[1].parts.len(), 2);
+        let pending = grant.propose("later", "new".into()).unwrap();
+        projects
+            .access(
+                &info.id,
+                ProjectAccess {
+                    auto_apply: false,
+                    ..mode
+                },
+            )
+            .unwrap();
+        assert!(grant.apply_automatically(db, pending, None).await.is_err());
+        assert!(!dir.path().join("later").exists());
+    }
+    #[tokio::test]
+    async fn interrupted_batch_keeps_applied_sibling_without_pending_code() {
+        use crate::ai::message_parts::RunRecord;
+        let dir = tempfile::tempdir().unwrap();
+        let tools = writable_tools(&dir, 4096);
+        let mut record = RunRecord::default();
+        let first = json!({"path":"waiting.txt","content":"not approved"});
+        let second = json!({"path":"made.txt","content":"approved text"});
+        for (id, input) in [("a", &first), ("b", &second)] {
+            record.push(&StreamEvent::ToolCall {
+                id: id.into(),
+                name: "project_write".into(),
+                arguments: input.to_string(),
+            });
+        }
+        let edits = tools.project.applied.clone();
+        let _ = ToolAdapter::new(Write(tools)).run(second).await.unwrap();
+        edits.finish(&mut record);
+        assert_eq!(record.parts.len(), 2);
+        assert!(matches!(
+            &record.parts[0],
+            MessagePart::Tool { result: None, .. }
+        ));
+        assert!(!serde_json::to_string(&record.parts)
+            .unwrap()
+            .contains("not approved"));
+        let MessagePart::Tool {
+            arguments,
+            result: Some(result),
+            ..
+        } = &record.parts[1]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(result).unwrap()["created"],
+            true
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments).unwrap()["content"],
+            "approved text"
+        );
     }
 
     #[tokio::test]
@@ -525,7 +774,7 @@ mod tests {
         );
         let old = "  <title>Counter</title>";
         let new = "  <title>Test Application</title>";
-        let receipt = ToolAdapter::new(Edit(tools, AppliedEdits::default()))
+        let receipt = ToolAdapter::new(Edit(tools))
             .run(json!({"path":path,"edits":[{"old":old,"new":new}]}))
             .await
             .unwrap();
@@ -544,8 +793,8 @@ mod tests {
         let source = "éclair\r\napple pear\r\nend";
         std::fs::write(&file, source).unwrap();
         let tools = writable_tools(&dir, 4096);
-        let edits = AppliedEdits::default();
-        let edit = ToolAdapter::new(Edit(tools.clone(), edits.clone()));
+        let edits = tools.project.applied.clone();
+        let edit = ToolAdapter::new(Edit(tools.clone()));
         ToolAdapter::new(Read(tools))
             .run(json!({"path":"names.txt"}))
             .await
@@ -624,8 +873,8 @@ mod tests {
         let page = format!("<head>\n{old}\n</head>\n{}", "x".repeat(4000));
         std::fs::write(&file, &page).unwrap();
         let tools = writable_tools(&dir, 1650);
-        let edits = AppliedEdits::default();
-        let edit = ToolAdapter::new(Edit(tools.clone(), edits.clone()));
+        let edits = tools.project.applied.clone();
+        let edit = ToolAdapter::new(Edit(tools.clone()));
         let read = ToolAdapter::new(Read(tools));
         let args = json!({"path":"counter.html","edits":[{"old":old,"new":new}]});
         let error = edit.run(args.clone()).await.unwrap_err();
@@ -705,6 +954,43 @@ mod tests {
         assert!(read_page("a", "abc", 0, Some(0), 512).is_err());
     }
 
+    #[tokio::test]
+    async fn inclusive_line_ranges_use_file_coordinates_and_keep_original_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("sample"), "界\r\n\r\nthird\nlast").unwrap();
+        let read = ToolAdapter::new(Read(writable_tools(&dir, 8192)));
+        for (args, expected, start, offset) in [
+            (
+                json!({"path":"sample","startLine":2,"endLine":3}),
+                "\r\nthird\n",
+                2,
+                3,
+            ),
+            (json!({"path":"sample","endLine":1}), "界\r\n", 1, 0),
+            (
+                json!({"path":"sample","startLine":4,"endLine":30}),
+                "last",
+                4,
+                11,
+            ),
+            (json!({"path":"sample","startLine":3}), "third\nlast", 3, 5),
+        ] {
+            let reply = read.run(args).await.unwrap();
+            let page = reply.as_json().unwrap();
+            assert_eq!(page["text"], expected);
+            assert_eq!(page["startLine"], start);
+            assert_eq!(page["offset"], offset);
+            assert!(page["nextOffset"].is_null());
+        }
+        for args in [
+            json!({"path":"sample","startLine":5}),
+            json!({"path":"sample","startLine":0}),
+            json!({"path":"sample","endLine":2,"startLine":3}),
+            json!({"path":"sample","startLine":1,"offset":0}),
+        ] {
+            assert!(read.run(args).await.is_err());
+        }
+    }
     #[test]
     fn literal_search_pages_keep_absolute_line_and_character_positions() {
         let text = "éAX\r\nA. A.\na.\n界A.";

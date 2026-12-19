@@ -3,10 +3,10 @@ import * as T from "../lib/tabs";
 import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
-import { forgetProject } from "./useProject";
+import { forgetProject, useProject } from "./useProject";
 import { useSettings } from "./useSettings";
-import { forgetContext } from "./useStudyState";
-import { forgetThinking } from "./useThinking";
+import { forgetContext, hasDraftContext } from "./useStudyState";
+import { forgetThinking, hasDraftThinking } from "./useThinking";
 
 export type { BookTab, ChatTab, DraftTab, Tab } from "../lib/tabs";
 
@@ -41,6 +41,24 @@ async function navigate(path: string, replace = false) {
   await (replace ? router.replace(path) : router.push(path));
 }
 
+const draftKey = computed(() =>
+  T.isDraft(activeTab.value) ? `new:${activeTab.value.id}` : "",
+);
+const folder = useProject(() => draftKey.value);
+function occupiedDraft() {
+  const key = draftKey.value;
+  return (
+    !!key &&
+    !!(
+      useDrafts().get(key) ||
+      hasDraftContext(key) ||
+      hasDraftThinking(key) ||
+      folder.project.value ||
+      folder.busy.value
+    )
+  );
+}
+
 function start() {
   if (started) return;
   started = true;
@@ -51,7 +69,12 @@ function start() {
       () => router.currentRoute.value,
       () => {
         const target = routeTarget();
-        state.value = T.applyTarget(state.value, target, newId);
+        state.value = T.applyTarget(
+          state.value,
+          target,
+          newId,
+          occupiedDraft(),
+        );
         if (target.kind === "home" && activeTab.value) {
           void navigate(T.tabPath(activeTab.value), true);
         }
@@ -118,7 +141,9 @@ async function openBook(
 
 /** Opens a chat draft (see `T.openDraft`) and focuses its prompt. */
 async function openDraft(opts: { newTab?: boolean } = {}) {
-  state.value = T.openDraft(state.value, newId, opts);
+  state.value = T.openDraft(state.value, newId, {
+    newTab: opts.newTab || occupiedDraft(),
+  });
   if (activeTab.value) await navigate(T.tabPath(activeTab.value));
   promptFocus.value++;
 }
@@ -194,7 +219,13 @@ async function restore(
 ) {
   if (restored) return;
   restored = true;
-  if (!useSettings().restoreTabs.value) return;
+  // Startup IPC can finish after the user has already started writing or navigating.
+  if (
+    !useSettings().restoreTabs.value ||
+    occupiedDraft() ||
+    tabs.value.length > 1
+  )
+    return;
   let saved: unknown = null;
   try {
     saved = JSON.parse(localStorage.getItem(SAVED_KEY) ?? "null");

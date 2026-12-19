@@ -88,6 +88,20 @@ describe("tabs", () => {
     expect(s.activeTabId).toBe("t4");
   });
 
+  it.each([
+    targetOf("/c/a", { id: "a" }),
+    targetOf("/books/b", { id: "b" }),
+    targetOf("/library", {}),
+    targetOf("/new/old", { draftId: "old" }),
+  ])("preserves an occupied draft when navigating to $kind", (target) => {
+    const id = ids();
+    const draft = openDraft(initialState(), id);
+    const opened = applyTarget(draft, target, id, true);
+    expect(opened.tabs[0]).toEqual(draft.tabs[0]);
+    expect(opened.tabs[1].kind).toBe(target.kind);
+    expect(closeTab(opened, opened.activeTabId, id)).toEqual(draft);
+  });
+
   it("closes to the right neighbour, else the left", () => {
     const id = ids();
     let s = openChat(initialState(), "a", id);

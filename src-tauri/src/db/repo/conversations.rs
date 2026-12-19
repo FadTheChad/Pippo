@@ -6,6 +6,9 @@ use crate::error::{AppError, AppResult};
 use std::collections::HashSet;
 use toasty::{schema::Load, stmt::Type, Db, Json};
 
+mod history;
+pub(crate) use history::{has_history, history_page, replacement_sequence};
+
 /// Default title for fresh conversations.
 pub const DEFAULT_TITLE: &str = "New chat";
 
@@ -257,6 +260,62 @@ pub async fn add_message(
     .await
 }
 
+// The owner registry allows one running turn per conversation. Append to the
+// active answer without replacing it, or start an assistant row if this turn
+// has none yet. A deleted conversation has no last message to attach to.
+pub(crate) async fn record_project_change(
+    db: &Db,
+    chat: &str,
+    receipt: MessagePart,
+) -> AppResult<()> {
+    super::transaction(db, async move |tx| {
+        let last = Message::filter_by_conversation_id(chat)
+            .order_by(Message::fields().sequence().desc())
+            .first()
+            .exec(tx)
+            .await?
+            .ok_or_else(|| AppError::NotFound("conversation".into()))?;
+        if last.role == MessageRole::Assistant {
+            let mut parts = last.parts;
+            parts.0.push(receipt);
+            Message::filter_by_id(last.id)
+                .update()
+                .parts(parts)
+                .exec(tx)
+                .await?;
+        } else {
+            Message::create()
+                .id(new_id())
+                .conversation_id(chat)
+                .role(MessageRole::Assistant)
+                .parts(Json(vec![receipt]))
+                .sequence(Some(last.sequence.unwrap_or(0) + 1))
+                .created_at(now_ms())
+                .exec(tx)
+                .await?;
+        }
+        Ok(())
+    })
+    .await
+}
+
+// Remove only this run's provisional receipts in the same transaction that
+// commits their in-order counterparts. A rollback leaves the approvals visible.
+pub(crate) async fn commit_reviewed_reply(
+    db: &Db,
+    chat: &str,
+    user: &str,
+    text: String,
+    reply: String,
+    parts: Vec<MessagePart>,
+    revisions: Vec<String>,
+) -> AppResult<()> {
+    super::transaction(db, async move |tx| {
+        replace_in(tx, chat, user, text, reply, parts, &revisions).await
+    })
+    .await
+}
+
 /// Replace only the exchange that was actually streamed against. Never hold a DB lock across inference.
 pub async fn replace_exchange(
     db: &Db,
@@ -266,9 +325,15 @@ pub async fn replace_exchange(
     reply_id: String,
     parts: Vec<MessagePart>,
 ) -> AppResult<()> {
-    super::transaction(db, async move |tx| {
-        replace_in(tx, conversation_id, user_id, text, reply_id, parts).await
-    })
+    commit_reviewed_reply(
+        db,
+        conversation_id,
+        user_id,
+        text,
+        reply_id,
+        parts,
+        Vec::new(),
+    )
     .await
 }
 
@@ -279,6 +344,7 @@ async fn replace_in(
     text: String,
     reply_id: String,
     parts: Vec<MessagePart>,
+    revisions: &[String],
 ) -> AppResult<()> {
     let mut user = Message::filter_by_id(user_id)
         .first()
@@ -297,11 +363,23 @@ async fn replace_in(
     )
     .exec(tx)
     .await?;
-    for message in later {
+    for mut message in later {
         if message.role != MessageRole::Assistant {
             return Err(AppError::Invalid(
                 "Conversation changed. Reopen it and try again.".into(),
             ));
+        }
+        if !revisions.is_empty() {
+            message
+                .parts
+                .0
+                .retain(|p| !matches!(p, MessagePart::Tool { id, .. } if revisions.contains(id)));
+            if message.parts.0.is_empty() {
+                // This turn started with no prior answer. Don't create a
+                // spurious empty reply version from the approval-only row.
+                Message::filter_by_id(&message.id).delete().exec(tx).await?;
+                continue;
+            }
         }
         let original = user
             .parts
@@ -338,13 +416,13 @@ async fn replace_in(
     Ok(())
 }
 
-pub async fn reply_variants(db: &Db, chat: &str, user: &str) -> AppResult<Vec<String>> {
+pub async fn reply_variants(db: &Db, chat: &str, user: &str) -> AppResult<Vec<(String, i64)>> {
     let f = ReplyVariant::fields();
     run(
         db,
         ReplyVariant::filter(f.conversation_id().eq(chat).and(f.user_id().eq(user)))
             .order_by((f.created_at().desc(), f.id().desc()))
-            .select(f.id()),
+            .select((f.id(), f.created_at())),
     )
     .await
 }
@@ -364,6 +442,7 @@ pub async fn restore_variant(db: &Db, chat: &str, user: &str, id: &str) -> AppRe
             variant.user_text,
             variant.id,
             variant.parts.0,
+            &[],
         )
         .await
     })

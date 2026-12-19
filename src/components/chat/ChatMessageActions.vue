@@ -6,6 +6,7 @@ import {
   onScopeDispose,
   ref,
 } from "vue";
+import type { ReplyVersionDto } from "../../bindings";
 import { textOf } from "../../lib/messages";
 import { notifyError } from "../../lib/notify";
 
@@ -15,7 +16,7 @@ const props = defineProps<{
   hidden: boolean;
   editable: boolean;
   canRegenerate: boolean;
-  versions?: string[];
+  versions?: ReplyVersionDto[];
 }>();
 const emit = defineEmits<{
   edit: [];
@@ -84,11 +85,15 @@ const actions = computed(() => {
 const history = computed(() => {
   const versions = props.versions;
   if (!versions?.length) return;
+  const time = new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeStyle: "medium",
+  });
   return {
     label: "Reply versions",
     icon: "i-lucide-history",
-    children: versions.map((id, i) => ({
-      label: `Previous reply ${versions.length - i}`,
+    children: versions.map(({ id, createdAt }, i) => ({
+      label: `${versions.length - i} · ${time.format(createdAt)}`,
       onSelect: () => emit("restore", id),
     })),
   };

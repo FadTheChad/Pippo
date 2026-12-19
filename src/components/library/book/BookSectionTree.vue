@@ -157,8 +157,13 @@ function pages(section: SectionDto) {
 
 <template>
   <section class="flex min-h-0 flex-1 flex-col" aria-label="Book sections">
-    <div class="flex items-center justify-between gap-2 px-3 py-2">
-      <UCheckbox v-model="wholeBook" label="Whole book" size="sm" />
+    <div class="flex flex-wrap items-center justify-between gap-1 px-3 py-1.5">
+      <UCheckbox
+        v-model="wholeBook"
+        label="Whole book"
+        size="sm"
+        color="neutral"
+      />
       <span class="shrink-0 text-xs text-dimmed tabular-nums">
         {{
           selection.wholeBook ? `${sections.length} sections` : `${treeValue.length} selected`
@@ -214,6 +219,7 @@ function pages(section: SectionDto) {
                 : selected
           "
                 :disabled="selection.wholeBook"
+                color="neutral"
                 :aria-label="`Include ${item.section.title}`"
                 tabindex="-1"
                 size="sm"
@@ -227,6 +233,13 @@ function pages(section: SectionDto) {
                 class="relative flex shrink-0 items-center justify-end min-w-5"
               >
                 <span
+                  v-if="activeSectionId === item.id"
+                  class="text-xs font-medium text-primary [@media(hover:hover)]:group-hover:invisible [@media(hover:hover)]:group-focus-within:invisible"
+                  :title="pages(item.section)"
+                  >Current</span
+                >
+                <span
+                  v-else
                   class="text-xs font-normal text-muted [@media(hover:hover)]:group-hover:invisible [@media(hover:hover)]:group-focus-within:invisible"
                   >{{
                     pages(item.section)

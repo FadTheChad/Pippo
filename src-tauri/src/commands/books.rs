@@ -130,8 +130,10 @@ pub async fn get_book(id: String, app: AppHandle, db: State<'_, Db>) -> AppResul
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rename_book(id: String, title: String, db: State<'_, Db>) -> AppResult<()> {
-    repo::rename_book(&db, &id, crate::text::clean_title(&title)?).await
+pub async fn rename_book(id: String, title: String, db: State<'_, Db>) -> AppResult<String> {
+    let title = crate::text::clean_title(&title)?;
+    repo::rename_book(&db, &id, title.clone()).await?;
+    Ok(title)
 }
 
 // Two concurrent deletions must not interpret each other's staged file as a

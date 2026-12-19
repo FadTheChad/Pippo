@@ -9,9 +9,9 @@ const SUFFIX_KEYS = [
   "command",
   "url",
   "path",
+  "pattern",
   "dir",
   "file_path",
-  "pattern",
   "q",
 ];
 
@@ -19,6 +19,8 @@ const toolLabels: Record<string, string> = {
   project_write: "Propose file",
   project_edit: "Propose edit",
   project_list: "List folder",
+  project_glob: "Find files",
+  project_grep: "Search files",
   project_read: "Read file",
   project_search: "Search file",
 };
@@ -98,8 +100,6 @@ export function formatToolPart(part: ToolPart) {
   }
   if (part.state === "output-available") {
     sections.push(`Output\n${part.output}`);
-  } else if (part.state === "output-error") {
-    sections.push(`Error\n${part.errorText}`);
   }
   return sections.join("\n\n");
 }

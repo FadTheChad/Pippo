@@ -28,6 +28,10 @@ export function thinkingFor(
   return store(conversationId)[conversationId]?.[modelKey(model)] ?? null;
 }
 
+export function hasDraftThinking(key: string) {
+  return !!drafts[key];
+}
+
 export function promoteThinking(from: string, to: string) {
   const choices = store(from)[from];
   if (choices) {

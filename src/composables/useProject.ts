@@ -1,11 +1,18 @@
 import { computed, shallowReactive } from "vue";
-import { commands, type ProjectChange, type ProjectInfo } from "../bindings";
-import { notifyError } from "../lib/notify";
+import {
+  commands,
+  type ProjectChange,
+  type ProjectInfo_Serialize as ProjectInfo,
+} from "../bindings";
+import { notify, notifyError } from "../lib/notify";
 
 // Folder handles live only in Rust. Never persist capability IDs with tabs.
 const attached = shallowReactive(new Map<string, ProjectInfo>());
 const pending = shallowReactive(new Map<string, symbol>());
 const waiting = shallowReactive(new Map<string, ProjectChange[]>());
+export function hasPendingReview(id: string) {
+  return waiting.has(id);
+}
 export function projectId(key: string) {
   return attached.get(key)?.id ?? null;
 }
@@ -74,7 +81,12 @@ export function receiveReview(
   change: ProjectChange | null,
 ) {
   const current = attached.get(key);
-  if (!current?.writable || current.id !== grant) return;
+  if (
+    !current?.access.writable ||
+    current.access.autoApply ||
+    current.id !== grant
+  )
+    return;
   if (!change) {
     waiting.delete(key);
     return;
@@ -108,7 +120,12 @@ export function useProject(context: () => string) {
       }
       attached.set(key, result);
       unavailable.delete(key);
-      if (!result.writable || current?.id !== result.id) waiting.delete(key);
+      if (
+        !result.access.writable ||
+        result.access.autoApply ||
+        current?.id !== result.id
+      )
+        waiting.delete(key);
       if (current && current.id !== result.id) await revoke(current.id);
     } catch (error) {
       notifyError("Could not update project", error);
@@ -144,10 +161,13 @@ export function useProject(context: () => string) {
       if (pending.get(key) === token) pending.delete(key);
     }
   }
-  function setWritable(value: boolean) {
+  function setAccess(change: Partial<ProjectInfo["access"]>) {
     return operation(async (_, current) => {
       if (!current) return null;
-      const result = await commands.projectAccess(current.id, value);
+      const result = await commands.projectAccess(current.id, {
+        ...current.access,
+        ...change,
+      });
       if (result.status === "error") throw result.error;
       return result.data;
     });
@@ -155,12 +175,8 @@ export function useProject(context: () => string) {
   async function resolve(revision: string, apply: boolean) {
     const key = context();
     const id = projectId(key);
-    if (
-      !id ||
-      busy.value ||
-      !reviews.value.some((c) => c.revision === revision)
-    )
-      return;
+    const review = reviews.value.find((c) => c.revision === revision);
+    if (!id || busy.value || !review) return;
     const token = Symbol();
     pending.set(key, token);
     try {
@@ -169,7 +185,23 @@ export function useProject(context: () => string) {
       const rest = waiting.get(key)?.filter((c) => c.revision !== revision);
       if (rest?.length) waiting.set(key, rest);
       else waiting.delete(key);
-      if (result.status === "error") throw result.error;
+      if (result.status === "error") {
+        if (apply && result.error.kind === "database") {
+          notifyError(
+            "Change applied, but history could not be saved",
+            result.error,
+          );
+          return;
+        }
+        throw result.error;
+      }
+      if (apply)
+        notify({
+          title: "Change applied",
+          description: review.path,
+          color: "success",
+          ui: { description: "break-all" },
+        });
     } catch (error) {
       notifyError(
         apply ? "Could not apply change" : "Could not decline change",
@@ -186,7 +218,7 @@ export function useProject(context: () => string) {
     restoreError,
     attach,
     disconnect,
-    setWritable,
+    setAccess,
     resolve,
   };
 }

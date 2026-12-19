@@ -20,18 +20,13 @@ import {
 import { useConnectWizard } from "../composables/useConnectWizard";
 import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
+import { useDraftPromotion } from "../composables/useDraftPromotion";
 import { useDrafts } from "../composables/useDrafts";
 import { useLibrary } from "../composables/useLibrary";
-import { promoteProject, useProject } from "../composables/useProject";
+import { useProject } from "../composables/useProject";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
-import {
-  chatContext,
-  promoteContext,
-  setContext,
-} from "../composables/useStudyState";
 import { useTabs } from "../composables/useTabs";
-import { promoteThinking } from "../composables/useThinking";
 import type { CommandId } from "../lib/commands";
 import { lastWithRole, textOf } from "../lib/messages";
 import { ChatError, errorText } from "../transport";
@@ -55,20 +50,13 @@ const {
   resolve,
 } = useProject(() => contextKey.value);
 const { openProviderSettings, openSettings, settingsSection } = useSettings();
-const { usable: hasModel } = useChatModel(id);
-const {
-  conversations,
-  create,
-  createConversation,
-  remove,
-  togglePin,
-  exportMarkdown,
-} = useConversations();
+const { usable: hasModel, model } = useChatModel(id);
+const { conversations, create, togglePin, exportMarkdown } = useConversations();
 const { renameRequest } = useConversationMenu();
 const { start: connect } = useConnectWizard();
 const { providers } = useProviders();
 const { pickAndImport } = useLibrary();
-const { promptFocus, promoteDraft, openLibrary } = useTabs();
+const { promptFocus, openLibrary } = useTabs();
 const drafts = useDrafts();
 
 // Retained, never stopped here: replies keep streaming after the view goes.
@@ -80,7 +68,7 @@ function attach(conversationId: string) {
 }
 if (id.value) attach(id.value);
 
-const starting = ref(false);
+const { starting, start } = useDraftPromotion(() => props.draftId);
 const messages = computed(() => chat.value?.messages.value ?? []);
 const status = computed(
   () => chat.value?.status.value ?? (starting.value ? "submitted" : "ready"),
@@ -107,17 +95,6 @@ const editingId = ref<string | null>(null);
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
 const scrollEl = useTemplateRef<HTMLElement>("scrollEl");
-// Approval can arrive before Rig emits a visible tool call or any text.
-const reviewEl = useTemplateRef<HTMLElement>("reviewEl");
-watch(
-  reviewEl,
-  (el) => {
-    if (!el || !scrollEl.value) return;
-    const viewport = scrollEl.value;
-    viewport.scrollTop = viewport.scrollHeight;
-  },
-  { flush: "post" },
-);
 const motion = usePreferredReducedMotion();
 const savedScroll = drafts.position(contextKey.value);
 const dockEl = useTemplateRef<HTMLElement>("dockEl");
@@ -130,6 +107,16 @@ const { height: rootHeight } = useElementSize(rootEl);
 const { height: dockHeight } = useElementSize(dockEl, undefined, {
   box: "border-box",
 });
+// The dock is measured after mount. Scroll again when its padding lands,
+// including when a background review is reopened in a different window size.
+watch(
+  [() => reviews.value.at(-1)?.revision, dockHeight],
+  ([revision]) => {
+    const viewport = scrollEl.value;
+    if (revision && viewport) viewport.scrollTop = viewport.scrollHeight;
+  },
+  { flush: "post" },
+);
 const { height: heroHeight } = useElementSize(heroEl, undefined, {
   box: "border-box",
 });
@@ -137,8 +124,17 @@ const { height: heroHeight } = useElementSize(heroEl, undefined, {
 const started = computed(() => hasStarted.value || messages.value.length > 0);
 const showHero = computed(() => loaded.value && !started.value);
 
+const heroFits = computed(
+  () => rootHeight.value >= dockHeight.value + heroHeight.value + 16,
+);
 const emptyOffset = computed(() =>
-  Math.max(0, (rootHeight.value - dockHeight.value - heroHeight.value) / 2),
+  Math.max(
+    0,
+    (rootHeight.value -
+      dockHeight.value -
+      (heroFits.value ? heroHeight.value : 0)) /
+      2,
+  ),
 );
 
 const dockStyle = computed(() => ({
@@ -207,6 +203,21 @@ const notConfigured = computed(
 const errorMessage = computed(() =>
   error.value ? errorText(error.value) : "",
 );
+const errorTitle = computed(() => {
+  const reason = error.value;
+  if (!(reason instanceof ChatError)) return "Could not finish the reply";
+  return {
+    notConfigured: "AI provider not configured",
+    database: "Could not access chat storage",
+    provider: "The provider could not complete the reply",
+    invalid: "Check the message or chat settings",
+    notFound: "A requested item was not found",
+    keychain: "Unlock your system keychain and retry",
+    io: "Could not access a file",
+    channelClosed: "Connection to Pippo was interrupted",
+    unknown: "Could not finish the reply",
+  }[reason.kind];
+});
 
 onMounted(async () => {
   await load();
@@ -232,60 +243,21 @@ watch(promptFocus, () => focusPrompt(true));
 function onSubmit() {
   if (projectBusy.value) return;
   if (!chat.value) {
-    void startChat();
+    if (hasModel.value)
+      void start(input.value.trim(), (conversation, remaining) => {
+        if (disposed) return;
+        draftKey = conversation;
+        input.value = remaining;
+        id.value = conversation;
+        attach(conversation);
+        hasStarted.value = true;
+        emit("promoting", conversation);
+      });
     return;
   }
   if (!chat.value.submit(input.value)) return;
   input.value = "";
   hasStarted.value = true;
-}
-
-/**
- * A draft's first send creates the chat. This view shows it right away;
- * the stable chat shell lets the dock animate independently of navigation.
- */
-async function startChat() {
-  const text = input.value.trim();
-  const tabId = props.draftId;
-  if (!text || !tabId || starting.value || !hasModel.value) return;
-  starting.value = true;
-  try {
-    const created = await createConversation();
-    if (!created) return;
-    if (!(await promoteProject(draftKey, created.id))) {
-      await remove(created.id);
-      return;
-    }
-    // Bind the draft folder before session load tries to restore it.
-    sessions.retain(created.id);
-    promoteContext(draftKey, created.id);
-    promoteThinking(draftKey, created.id);
-    if (!(await sessions.send(created.id, text))) {
-      await promoteProject(created.id, draftKey);
-      promoteThinking(created.id, draftKey);
-      setContext(draftKey, chatContext(created.id));
-      sessions.release(created.id);
-      await remove(created.id);
-      return;
-    }
-    // A remounted draft may have newer edits than this view after the await.
-    const latest = drafts.get(draftKey);
-    const remaining = latest.trim() === text ? "" : latest;
-    drafts.forget(draftKey);
-    draftKey = created.id;
-    if (remaining) drafts.set(draftKey, remaining);
-    if (!disposed && !remaining) input.value = "";
-    if (disposed) sessions.release(created.id);
-    else {
-      id.value = created.id;
-      chat.value = sessions.session(created.id);
-      hasStarted.value = true;
-    }
-    emit("promoting", created.id);
-    await promoteDraft(tabId, created.id);
-  } finally {
-    starting.value = false;
-  }
 }
 
 function cancelEdit() {
@@ -351,9 +323,9 @@ onBeforeUnmount(() => {
           <div v-if="loaded && messages.length">
             <UChatMessages
               :messages="messages"
-              :status="motion==='reduce' && status==='submitted'?'streaming':status"
+              :status="reviews.length?'ready':motion==='reduce' && status==='submitted'?'streaming':status"
               :should-scroll-to-bottom="savedScroll===undefined"
-              should-auto-scroll
+              :should-auto-scroll="!reviews.length"
             >
               <template #viewport="{ onClick }">
                 <!-- Keep the control outside the scrolling content. -->
@@ -420,7 +392,6 @@ onBeforeUnmount(() => {
 
         <section
           v-if="reviews.length"
-          ref="reviewEl"
           aria-label="Review project changes"
           class="mt-3 space-y-2 pb-2"
         >
@@ -452,7 +423,7 @@ onBeforeUnmount(() => {
           variant="subtle"
           icon="i-lucide-circle-alert"
           close
-          :title="notConfigured ? 'AI provider not configured' : 'Something went wrong'"
+          :title="errorTitle"
           :description="errorMessage"
           :actions="[
             notConfigured
@@ -482,8 +453,12 @@ onBeforeUnmount(() => {
             v-if="showHero"
             ref="heroEl"
             class="pointer-events-auto absolute inset-x-0 bottom-full"
+            :class="{invisible:!heroFits}"
           >
-            <ChatEmptyState />
+            <ChatEmptyState
+              :choose-model="!model?.model"
+              @choose="modelPickerOpen=true"
+            />
           </div>
         </Transition>
 

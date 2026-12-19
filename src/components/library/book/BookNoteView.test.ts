@@ -2,7 +2,11 @@
 import { flushPromises, mount } from "@vue/test-utils";
 import { afterEach, expect, it, vi } from "vitest";
 import { commands, type NoteDto } from "../../../bindings";
-import { discardBookDrafts } from "../../../composables/useNoteDraft";
+import {
+  discardBookDrafts,
+  hasNoteDraft,
+  onNoteSaved,
+} from "../../../composables/useNoteDraft";
 import BookNoteView from "./BookNoteView.vue";
 
 vi.mock("../../../bindings", () => ({ commands: { saveNote: vi.fn() } }));
@@ -84,6 +88,8 @@ function open(current = note("A"), startEditing = false) {
 
 it("preserves drafts across note changes and applies a deferred save to the submitted note", async () => {
   const done = deferredSave();
+  const saved = vi.fn();
+  const { off } = onNoteSaved(saved);
   const { w, click, body } = open();
   await click("Edit");
   await body().setValue("draft A $x$");
@@ -95,7 +101,11 @@ it("preserves drafts across note changes and applies a deferred save to the subm
   await click("Edit");
   await body().setValue("draft B $y$");
   await done();
-  expect(w.emitted("saved")).toEqual([["A", "Canonical", "draft A $x$"]]);
+  off();
+  expect(saved).toHaveBeenCalledWith({
+    note: expect.objectContaining({ id: "A", title: "Canonical" }),
+    content: "draft A $x$",
+  });
   expect(body().element).toHaveProperty("value", "draft B $y$");
   expect(localStorage.getItem("pippo:note-draft:A")).toBeNull();
   w.unmount();
@@ -110,10 +120,26 @@ it("doesn't discard newer edits when a previous save completes", async () => {
   await w.setProps({ note: note("A") });
   await body().setValue("second $x$");
   await done();
-  expect(w.emitted("saved")).toEqual([["A", "Canonical", "first $x$"]]);
+  expect(commands.saveNote).toHaveBeenLastCalledWith("A", "A", "first $x$");
+  expect(w.text()).toContain("Unsaved changes");
   expect(body().element).toHaveProperty("value", "second $x$");
   w.unmount();
   expect(localStorage.getItem("pippo:note-draft:A")).toContain("second $x$");
+});
+
+it("clears a restored dirty marker when edits return to the saved text", async () => {
+  const first = open(note("A"), true);
+  expect(first.w.text()).toContain("Editing");
+  await first.body().setValue("draft A $x$");
+  expect(hasNoteDraft("A")).toBe(true);
+  first.w.unmount();
+  const back = open();
+  expect(back.w.text()).toContain("Unsaved changes");
+  await back.body().setValue(note("A").content);
+  expect(back.w.text()).not.toContain("Unsaved changes");
+  expect(hasNoteDraft("A")).toBe(false);
+  back.w.unmount();
+  expect(localStorage.getItem("pippo:note-draft:A")).toBeNull();
 });
 
 it("opens new notes directly, reports mode, and keeps generation read-only", async () => {

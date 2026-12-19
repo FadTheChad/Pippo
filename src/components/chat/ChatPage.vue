@@ -94,7 +94,7 @@ async function commit(value: string) {
           <button
             v-else-if="activeConversation"
             type="button"
-            class="-mx-2 max-w-full truncate rounded-md px-2 py-1 text-sm font-medium text-highlighted transition-colors hover:bg-elevated"
+            class="max-w-full truncate rounded-md px-2 py-1 text-sm font-medium text-highlighted transition-colors hover:bg-elevated"
             title="Rename chat"
             :disabled="!activeConversation"
             @click="editing = true"

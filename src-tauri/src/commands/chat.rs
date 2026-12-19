@@ -1,8 +1,5 @@
-use rig::completion::Message as RigMessage;
-use rig::message::{
-    AssistantContent, AssistantMessage, ToolCall as RigToolCall, ToolFunction, ToolName,
-    ToolResult as RigToolResult, ToolResultContent,
-};
+mod history;
+
 use serde::Deserialize;
 use specta::Type;
 use tauri::{ipc::Channel, State};
@@ -12,7 +9,7 @@ use super::providers::{self, ModelRef};
 use crate::ai::chat_stream::{self, ChatPrompt};
 use crate::ai::library::{self, LibraryScope};
 use crate::ai::message_parts::RunRecord;
-use crate::db::models::{Message, MessagePart, MessageRole, NoteStatus};
+use crate::db::models::{MessagePart, MessageRole, NoteStatus};
 use crate::db::repo;
 use crate::error::{AppError, AppResult};
 use crate::runs::{self, CancelFlag, CancelRegistry, Completion, StreamEvent};
@@ -70,8 +67,11 @@ pub async fn send_message(
             return Err(e);
         }
     };
-    runs::execute(registration, &channel, |cancel| {
-        run(request, &channel, &db, &secrets, &projects, cancel)
+    runs::execute(registration, &channel, |cancel| async {
+        channel
+            .send(StreamEvent::Registered)
+            .map_err(|_| AppError::ChannelClosed)?;
+        run(request, &channel, &db, &secrets, &projects, cancel).await
     })
     .await
 }
@@ -123,12 +123,8 @@ async fn run(
         .map(|id| projects.grant(&id, conversation_id, cancel.clone()))
         .transpose()?;
     let has_books = library != LibraryScope::Off && supports_tools && library.has_books(db).await?;
-    let tool_reserve = if has_books || project.is_some() {
-        window / 3
-    } else {
-        0
-    };
-    let prompt_budget = window - tool_reserve;
+    let budget = history::PromptBudget::new(window, project.is_some(), has_books);
+    let prompt_budget = budget.prompt_limit();
     let (prompt, attached) = if let Some(source) = source {
         let (prompt, citation) =
             attach_source(db, &library, source, &text, prompt_budget, has_books).await?;
@@ -136,64 +132,20 @@ async fn run(
     } else {
         (text.clone(), None)
     };
-    let mut messages = repo::list_messages(db, conversation_id).await?;
-    // Project code is local evidence, never a source of current file contents.
-    // Keep only compact change receipts with an attached project; re-read before editing.
-    for m in &mut messages {
-        filter_history(
-            &mut m.parts.0,
-            project.is_some(),
+    let history::Prepared {
+        history,
+        replacing,
+        is_first,
+        tool_budget,
+    } = budget
+        .prepare(
+            db,
+            conversation_id,
+            replace.then_some(user_message_id.as_str()),
+            prompt.len(),
             has_books && library == LibraryScope::All,
-        );
-    }
-    // An initial send rejected before persistence can still be retried.
-    let replacing = replace && messages.iter().any(|m| m.id == user_message_id);
-    if replacing {
-        let index = messages
-            .iter()
-            .rposition(|m| m.role == MessageRole::User)
-            .filter(|&i| messages[i].id == user_message_id)
-            .ok_or_else(|| AppError::Invalid("Only the latest exchange can be replaced.".into()))?;
-        messages.truncate(index);
-    }
-    let is_first = messages.is_empty();
-    let mut budget = prompt_budget.checked_sub(prompt.len()).ok_or_else(|| {
-        AppError::Invalid(
-            "Message too long for this model. Shorten it or choose another model.".into(),
         )
-    })?;
-    // Preserve enough working room for reads and verification in long project chats.
-    // A large explicit prompt can still use the original prompt allowance.
-    let mut unused = budget;
-    let history_floor = if project.is_some() {
-        window / 2 - tool_reserve
-    } else {
-        0
-    };
-    let mut start = messages.len();
-    for (i, message) in messages.iter().enumerate().rev() {
-        let cost = serde_json::to_vec(&message.parts.0)
-            .map_err(|e| AppError::Invalid(e.to_string()))?
-            .len()
-            + 32;
-        if cost > budget.saturating_sub(history_floor) {
-            break;
-        }
-        budget -= cost;
-        if message.role == MessageRole::User {
-            start = i;
-            unused = budget;
-        }
-    }
-    // Count only complete exchanges. The rest of the input window is available
-    // for this run's file tools, even if the oldest exchange did not fit.
-    let tool_budget = if project.is_some() {
-        library::project_output_bytes(tool_reserve + unused)
-    } else {
-        tool_reserve
-    };
-    messages.drain(..start);
-    let history: Vec<RigMessage> = messages.into_iter().flat_map(message_history).collect();
+        .await?;
 
     if !replacing {
         repo::add_message(
@@ -227,6 +179,13 @@ async fn run(
     )
     .await;
 
+    // A resolve command can still be committing the receipt even though its
+    // filesystem write is complete. Serialize only this final handoff.
+    let _reviews = if record.applied.is_empty() {
+        None
+    } else {
+        Some(super::projects::BOOKMARKS.lock().await)
+    };
     // The chat may have been deleted mid-stream; never leave orphaned rows.
     if matches!(
         repo::get_conversation(db, conversation_id).await,
@@ -235,27 +194,44 @@ async fn run(
         return result;
     }
 
-    if replacing {
-        if matches!(result, Ok(Completion::Done)) {
-            if !record
-                .parts
-                .iter()
-                .any(|p| matches!(p,MessagePart::Text{text} if !text.trim().is_empty()))
-            {
-                return Err(AppError::Provider(
-                    "No replacement received. Previous reply kept.".into(),
-                ));
-            }
-            repo::replace_exchange(
-                db,
-                conversation_id,
-                &user_message_id,
-                text,
-                assistant_message_id,
-                record.parts,
-            )
-            .await?;
-        }
+    // A failed regeneration keeps the authoritative answer, including any
+    // approvals already appended by resolve_project_change. Never save a
+    // rejected prompt or partial replacement text alongside those receipts.
+    if replacing && !matches!(result, Ok(Completion::Done)) {
+        repo::touch_conversation(db, conversation_id).await?;
+        return result;
+    }
+    if replacing
+        && !record
+            .parts
+            .iter()
+            .any(|p| matches!(p, MessagePart::Text { text } if !text.trim().is_empty()))
+    {
+        return Err(AppError::Provider(
+            "No replacement received. Previous reply kept.".into(),
+        ));
+    }
+    if !record.applied.is_empty() {
+        repo::commit_reviewed_reply(
+            db,
+            conversation_id,
+            &user_message_id,
+            text,
+            assistant_message_id,
+            record.parts,
+            record.applied,
+        )
+        .await?;
+    } else if replacing {
+        repo::replace_exchange(
+            db,
+            conversation_id,
+            &user_message_id,
+            text,
+            assistant_message_id,
+            record.parts,
+        )
+        .await?;
     } else if !record.parts.is_empty() {
         repo::add_message(
             db,
@@ -268,25 +244,6 @@ async fn run(
     }
     repo::touch_conversation(db, conversation_id).await?;
     result
-}
-
-fn filter_history(parts: &mut Vec<MessagePart>, project: bool, books: bool) {
-    parts.retain_mut(|part| {
-        let MessagePart::Tool{name,result,..}=part else{return true};
-        if !name.starts_with("project_"){return books;}
-        if !project || !matches!(name.as_str(),"project_edit"|"project_write"){return false;}
-        let Some(decision)=result.as_deref().and_then(|s|serde_json::from_str::<serde_json::Value>(s).ok()) else{return false};
-        let action=match (decision["status"].as_str(),decision["applied"].as_bool()) {
-            (Some("applied"),Some(true)) if decision["created"]==true=>"Created",
-            (Some("applied"),Some(true))=>"Edited",
-            (Some("declined"),Some(false))=>"Declined",
-            (Some("conflict"),Some(false))=>"Not applied",
-            _=>return false,
-        };
-        let Some(path)=decision["path"].as_str() else{return false};
-        *part=MessagePart::Text{text:format!("\n[Past project action: {action} {path:?}. Verify the current folder and file before relying on it.]\n")};
-        true
-    });
 }
 
 /// Return only provenance to the UI, never a second copy of the source body.
@@ -397,91 +354,6 @@ async fn attach_source(
     }
 }
 
-fn message_history(message: Message) -> Vec<RigMessage> {
-    match message.role {
-        MessageRole::User => {
-            let content = message
-                .parts
-                .0
-                .into_iter()
-                .filter_map(|part| match part {
-                    MessagePart::Text { text } => Some(rig::message::UserContent::text(text)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            if content.is_empty() {
-                Vec::new()
-            } else {
-                vec![RigMessage::User { content }]
-            }
-        }
-        MessageRole::Assistant => assistant_history(message.parts.0),
-    }
-}
-
-/// Rebuilds provider history, placing tool results between the assistant turn
-/// that requested them and any text/reasoning produced afterwards.
-fn assistant_history(parts: Vec<MessagePart>) -> Vec<RigMessage> {
-    let mut history = Vec::new();
-    let mut assistant = Vec::new();
-    let mut results = Vec::new();
-
-    for part in parts {
-        match part {
-            MessagePart::Text { text } if !text.is_empty() => {
-                if !results.is_empty() {
-                    flush_assistant_turn(&mut history, &mut assistant, &mut results);
-                }
-                assistant.push(AssistantContent::text(text));
-            }
-            MessagePart::Reasoning { text } if !text.is_empty() => {
-                if !results.is_empty() {
-                    flush_assistant_turn(&mut history, &mut assistant, &mut results);
-                }
-                assistant.push(AssistantContent::reasoning(text));
-            }
-            // Never replay a cancelled call for which we didn't receive a result.
-            MessagePart::Tool {
-                id,
-                name,
-                arguments,
-                result: Some(text),
-                is_error,
-            } => {
-                if name == "selected_source" || name.starts_with("project_") {
-                    continue;
-                }
-                let Ok(name) = ToolName::new(name) else {
-                    continue;
-                };
-                let call = RigToolCall::from_wire(id, ToolFunction::parse(name, &arguments));
-                let mut result = call.result(vec![ToolResultContent::text(text)]);
-                result.is_error = is_error;
-                assistant.push(AssistantContent::ToolCall(call));
-                results.push(result);
-            }
-            _ => {}
-        }
-    }
-    flush_assistant_turn(&mut history, &mut assistant, &mut results);
-    history
-}
-
-fn flush_assistant_turn(
-    history: &mut Vec<RigMessage>,
-    assistant: &mut Vec<AssistantContent>,
-    results: &mut Vec<RigToolResult>,
-) {
-    if !assistant.is_empty() {
-        history.push(RigMessage::Assistant(AssistantMessage::new(
-            std::mem::take(assistant),
-        )));
-    }
-    if !results.is_empty() {
-        history.push(RigMessage::tool_results(std::mem::take(results)));
-    }
-}
-
 /// Titles a fresh conversation after its first user message and bumps `updated_at`.
 async fn auto_title(
     db: &Db,
@@ -514,8 +386,6 @@ fn make_title(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use rig::message::UserContent;
-
     use super::*;
 
     #[tokio::test]
@@ -645,147 +515,6 @@ mod tests {
     }
 
     #[test]
-    fn model_sees_only_action_summaries_with_an_attached_project() {
-        let mut parts = vec![MessagePart::Tool {
-            id: "t".into(),
-            name: "project_edit".into(),
-            arguments: r#"{"new":"private"}"#.into(),
-            result: Some(r#"{"path":"index.html","status":"applied","applied":true}"#.into()),
-            is_error: false,
-        }];
-        let mut detached = parts.clone();
-        filter_history(&mut detached, false, true);
-        assert!(detached.is_empty());
-        filter_history(&mut parts, true, false);
-        let history = format!("{:?}", assistant_history(parts));
-        assert!(history.contains("Edited") && history.contains("index.html"));
-        assert!(!history.contains("private"));
-    }
-
-    #[test]
-    fn project_calls_and_results_stay_out_of_future_turns() {
-        let history = assistant_history(vec![MessagePart::Tool {
-            id: "edit".into(),
-            name: "project_edit".into(),
-            arguments: r#"{"old":"private"}"#.into(),
-            result: Some(
-                r#"{"path":"secret","status":"applied","applied":true,"after":"private"}"#.into(),
-            ),
-            is_error: false,
-        }]);
-        assert!(history.is_empty());
-    }
-
-    #[test]
-    fn replays_ordered_tool_calls_and_results() {
-        let mut record = RunRecord::default();
-        record.push(&StreamEvent::TextDelta {
-            text: "before".into(),
-        });
-        record.push(&StreamEvent::ToolCall {
-            id: "t1".into(),
-            name: "lookup".into(),
-            arguments: r#"{"query":"x"}"#.into(),
-        });
-        record.push(&StreamEvent::ToolResult {
-            id: "t1".into(),
-            result: "found".into(),
-            is_error: false,
-        });
-        record.push(&StreamEvent::TextDelta {
-            text: "after".into(),
-        });
-        let history = assistant_history(record.parts);
-
-        assert_eq!(history.len(), 3);
-        let RigMessage::Assistant(before) = &history[0] else {
-            panic!("expected assistant tool turn");
-        };
-        assert_eq!(before.content.len(), 2);
-        assert!(matches!(
-            &before.content[0],
-            AssistantContent::Text(text) if text.text == "before"
-        ));
-        let AssistantContent::ToolCall(call) = &before.content[1] else {
-            panic!("expected tool call");
-        };
-        assert_eq!(call.id.to_string(), "t1");
-        assert_eq!(call.function.name.as_str(), "lookup");
-        assert_eq!(call.function.arguments["query"], "x");
-
-        let RigMessage::User { content } = &history[1] else {
-            panic!("expected tool result turn");
-        };
-        assert_eq!(content.len(), 1);
-        let UserContent::ToolResult(result) = &content[0] else {
-            panic!("expected tool result");
-        };
-        assert_eq!(result.call.to_string(), "t1");
-        assert_eq!(result.name.as_str(), "lookup");
-        assert_eq!(result.content, vec![ToolResultContent::text("found")]);
-        assert!(!result.is_error);
-
-        let RigMessage::Assistant(after) = &history[2] else {
-            panic!("expected final assistant turn");
-        };
-        assert_eq!(after.content.len(), 1);
-        assert!(matches!(
-            &after.content[0],
-            AssistantContent::Text(text) if text.text == "after"
-        ));
-    }
-
-    #[test]
-    fn replays_reasoning_and_failed_tools_in_order() {
-        let history = assistant_history(vec![
-            MessagePart::Reasoning {
-                text: "thinking".into(),
-            },
-            MessagePart::Tool {
-                id: "t1".into(),
-                name: "lookup".into(),
-                arguments: "{}".into(),
-                result: Some("not found".into()),
-                is_error: true,
-            },
-            MessagePart::Text {
-                text: "answer".into(),
-            },
-        ]);
-
-        assert_eq!(history.len(), 3);
-        let RigMessage::Assistant(call_turn) = &history[0] else {
-            panic!("expected assistant tool turn");
-        };
-        assert_eq!(call_turn.content.len(), 2);
-        assert!(matches!(
-            &call_turn.content[0],
-            AssistantContent::Reasoning(reasoning) if reasoning.text == "thinking"
-        ));
-        assert!(matches!(
-            &call_turn.content[1],
-            AssistantContent::ToolCall(_)
-        ));
-
-        let RigMessage::User { content } = &history[1] else {
-            panic!("expected tool result turn");
-        };
-        let UserContent::ToolResult(result) = &content[0] else {
-            panic!("expected tool result");
-        };
-        assert!(result.is_error);
-
-        let RigMessage::Assistant(answer) = &history[2] else {
-            panic!("expected final assistant turn");
-        };
-        assert_eq!(answer.content.len(), 1);
-        assert!(matches!(
-            &answer.content[0],
-            AssistantContent::Text(text) if text.text == "answer"
-        ));
-    }
-
-    #[test]
     fn titles_collapse_whitespace_and_cut_on_char_boundaries() {
         assert_eq!(make_title("  hello \n  world "), "hello world");
         let long = "é".repeat(60);
@@ -793,37 +522,5 @@ mod tests {
             make_title(&long),
             format!("{}…", "é".repeat(TITLE_MAX_CHARS))
         );
-    }
-
-    #[test]
-    fn unfinished_calls_do_not_hide_partial_reasoning_or_text() {
-        let history = assistant_history(vec![
-            MessagePart::Reasoning {
-                text: "thinking".into(),
-            },
-            MessagePart::Tool {
-                id: "unfinished".into(),
-                name: "lookup".into(),
-                arguments: "{}".into(),
-                result: None,
-                is_error: false,
-            },
-            MessagePart::Text {
-                text: "answer".into(),
-            },
-        ]);
-        assert_eq!(history.len(), 1);
-        let RigMessage::Assistant(assistant) = &history[0] else {
-            panic!("expected assistant turn");
-        };
-        assert_eq!(assistant.content.len(), 2);
-        assert!(matches!(
-            &assistant.content[0],
-            AssistantContent::Reasoning(reasoning) if reasoning.text == "thinking"
-        ));
-        assert!(matches!(
-            &assistant.content[1],
-            AssistantContent::Text(text) if text.text == "answer"
-        ));
     }
 }

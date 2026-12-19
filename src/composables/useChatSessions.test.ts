@@ -19,6 +19,7 @@ vi.mock("../bindings", () => ({
     sendMessage: vi.fn(),
     cancelMessage: vi.fn(),
     replyVersions: vi.fn().mockResolvedValue({ status: "ok", data: [] }),
+    restoreReply: vi.fn(),
   },
 }));
 
@@ -65,6 +66,8 @@ const assistant = {
   parts: [{ type: "text" as const, text: "original" }],
 };
 const exchange = [user, assistant];
+const older = { id: "old", createdAt: 1700000000000 };
+const latest = { id: "latest", createdAt: 1700000000010 };
 const replyVersions = vi.mocked(commands.replyVersions);
 const getMessages = vi.mocked(commands.getMessages);
 const sendMessage = vi.mocked(commands.sendMessage);
@@ -270,13 +273,13 @@ describe("useChatSessions", () => {
         status: "error",
         error: { kind: "database", message: "unavailable" },
       })
-      .mockResolvedValueOnce({ status: "ok", data: ["old"] });
+      .mockResolvedValueOnce({ status: "ok", data: [older] });
     s.retain("c1");
     const session = s.session("c1");
     await session.load();
     await until(() => session.versionsError.value === "unavailable");
     session.reloadVersions();
-    await until(() => session.versions.value[0] === "old");
+    await until(() => session.versions.value[0]?.id === older.id);
     expect(session.versionsError.value).toBe("");
   });
 
@@ -291,7 +294,7 @@ describe("useChatSessions", () => {
           error: { kind: "database", message: "stale" },
         };
       })
-      .mockResolvedValueOnce({ status: "ok", data: ["latest"] });
+      .mockResolvedValueOnce({ status: "ok", data: [latest] });
     s.retain("c1");
     const session = s.session("c1");
     await session.load();
@@ -299,11 +302,218 @@ describe("useChatSessions", () => {
     session.submit("follow-up");
     await until(() => !!channel);
     finishStream();
-    await until(() => session.versions.value[0] === "latest");
+    await until(() => session.versions.value[0]?.id === latest.id);
     stale.resolve();
     await replyVersions.mock.results[0].value;
     expect(session.versionsError.value).toBe("");
-    expect(session.versions.value).toEqual(["latest"]);
+    expect(session.versions.value).toEqual([latest]);
+  });
+
+  it("keeps a pending send alive when its last tab closes during load", async () => {
+    s.retain("c1");
+    const accepted = s.send("c1", "hello");
+    s.release("c1");
+    expect(await accepted).toBe(true);
+    await until(() => !!channel);
+    expect(cancelMessage).not.toHaveBeenCalled();
+    finishStream();
+    await until(() => !s.peek("c1"));
+  });
+
+  it("does not send if the conversation was discarded while loading", async () => {
+    const loading = Promise.withResolvers<void>();
+    getMessages.mockImplementationOnce(async () => {
+      await loading.promise;
+      return { status: "ok", data: [] };
+    });
+    const accepted = s.send("c1", "hello");
+    s.discard("c1");
+    loading.resolve();
+    expect(await accepted).toBe(false);
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("does not start a replacement stopped while the SDK prepares history", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.resend(session.messages.value[0], "edit");
+    await Promise.resolve();
+    await session.stop();
+    await pending;
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(cancelMessage).not.toHaveBeenCalled();
+    expect(session.locked.value).toBe(false);
+    expect(session.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+  });
+
+  it("reloads the committed exchange when Stop races a successful replacement", async () => {
+    getMessages.mockResolvedValueOnce({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.resend(session.messages.value[0], "edited");
+    await until(() => !!channel);
+    channel?.onmessage({ event: "textDelta", text: "partial" });
+    await session.stop();
+    expect(session.locked.value).toBe(true);
+    expect(getMessages).toHaveBeenCalledTimes(1);
+    channel?.onmessage({ event: "registered" });
+    expect(cancelMessage).toHaveBeenCalledTimes(2);
+    getMessages.mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { ...user, parts: [{ type: "text", text: "edited" }] },
+        {
+          ...assistant,
+          id: "committed",
+          parts: [{ type: "text", text: "complete" }],
+        },
+      ],
+    });
+    finishSend?.({ status: "ok", data: null });
+    await pending;
+    expect(session.messages.value.map(textOf)).toEqual(["edited", "complete"]);
+    expect(session.failedAttempt.value).toBeUndefined();
+    expect(session.locked.value).toBe(false);
+  });
+
+  it("offers reload instead of staying locked when Stop gets no native response", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.regenerate();
+    await until(() => !!channel);
+    vi.useFakeTimers();
+    try {
+      await session.stop();
+      await vi.advanceTimersByTimeAsync(11_000);
+      await pending;
+      expect(session.locked.value).toBe(false);
+      expect(session.canSend.value).toBe(false);
+      expect(session.loadError.value).toContain("confirm the stop");
+      expect(getMessages).toHaveBeenCalledTimes(1);
+      channel?.onmessage({ event: "registered" });
+      expect(cancelMessage).toHaveBeenCalledTimes(2);
+      channel?.onmessage({ event: "cancelled" });
+      finishSend?.({ status: "ok", data: null });
+      await session.load();
+      expect(session.messages.value.map(textOf)).toEqual([
+        "question",
+        "original",
+      ]);
+      expect(session.canSend.value).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reloads on native cancellation even without a local abort", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.regenerate();
+    await until(() => !!channel);
+    channel?.onmessage({ event: "textDelta", text: "discard me" });
+    channel?.onmessage({ event: "cancelled" });
+    finishSend?.({ status: "ok", data: null });
+    await pending;
+    expect(getMessages).toHaveBeenCalledTimes(2);
+    expect(session.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    expect(session.retry()).toBeUndefined();
+  });
+
+  it("keeps an unsaved first question retryable across a failed reload", async () => {
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    session.submit("question");
+    await until(() => !!channel);
+    const attempt = sendMessage.mock.calls[0][0];
+    getMessages.mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "database", message: "busy" },
+    });
+    failStream();
+    await until(() => !session.locked.value);
+    expect(session.canSend.value).toBe(false);
+    await session.load();
+    expect(session.messages.value.map(textOf)).toEqual(["question"]);
+    const retry = session.retry();
+    await until(() => sendMessage.mock.calls.length === 2);
+    expect(sendMessage.mock.calls[1][0].userMessageId).toBe(
+      attempt.userMessageId,
+    );
+    finishStream();
+    await retry;
+  });
+
+  it("requires a fresh load after an interrupted edit cannot be reconciled", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    const pending = session.resend(session.messages.value[0], "revised");
+    await until(() => !!channel);
+    getMessages.mockRejectedValueOnce(new Error("offline"));
+    failStream();
+    await pending;
+    expect(session.loadError.value).toBe("offline");
+    expect(session.canSend.value).toBe(false);
+    expect(session.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    await session.load();
+    expect(session.canSend.value).toBe(true);
+    expect(session.failedAttempt.value?.parts).toEqual([
+      { type: "text", text: "revised" },
+    ]);
+  });
+
+  it("restores the selected version once and refreshes the list for the swapped exchange", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    replyVersions
+      .mockResolvedValueOnce({ status: "ok", data: [older, latest] })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: [{ id: assistant.id, createdAt: 1 }],
+      });
+    vi.mocked(commands.restoreReply).mockResolvedValueOnce({
+      status: "ok",
+      data: [
+        { ...user, parts: [{ type: "text", text: "older question" }] },
+        {
+          ...assistant,
+          id: older.id,
+          parts: [{ type: "text", text: "older answer" }],
+        },
+      ],
+    });
+    s.retain("c1");
+    const session = s.session("c1");
+    await session.load();
+    await until(() => session.versions.value.length === 2);
+    await session.restoreReply("not listed");
+    const pending = session.restoreReply(older.id);
+    await session.restoreReply(latest.id);
+    await pending;
+    expect(commands.restoreReply).toHaveBeenCalledTimes(1);
+    expect(commands.restoreReply).toHaveBeenCalledWith("c1", user.id, older.id);
+    expect(session.messages.value.map(textOf)).toEqual([
+      "older question",
+      "older answer",
+    ]);
+    await until(() => session.versions.value[0]?.id === assistant.id);
   });
 
   it("keeps the original exchange after a failed regeneration", async () => {

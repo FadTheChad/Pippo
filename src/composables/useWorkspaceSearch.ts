@@ -16,14 +16,15 @@ export function useWorkspaceSearch() {
     notes.value = [];
     chats.value = [];
     error.value = "";
-    loading.value = !!text.trim();
-    if (!text.trim()) return;
+    const query = text.trim();
+    loading.value = !!query;
+    if (!query) return;
     let current = true;
     const timer = setTimeout(async () => {
       try {
         const [c, n] = await Promise.all([
-          commands.searchConversations(text),
-          commands.searchNotes(text),
+          commands.searchConversations(query),
+          commands.searchNotes(query),
         ]);
         if (!current) return;
         if (c.status === "error") throw c.error;

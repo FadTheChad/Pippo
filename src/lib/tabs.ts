@@ -261,10 +261,12 @@ export function applyTarget(
   state: TabState,
   target: TabTarget,
   newId: () => string,
+  preserveDraft = false,
 ): TabState {
-  if (target.kind === "chat") return openChat(state, target.id, newId);
-  if (target.kind === "library") return openLibrary(state, newId);
-  if (target.kind === "book") return openBook(state, target.id, newId);
+  const options = { newTab: preserveDraft };
+  if (target.kind === "chat") return openChat(state, target.id, newId, options);
+  if (target.kind === "library") return openLibrary(state, newId, options);
+  if (target.kind === "book") return openBook(state, target.id, newId, options);
   if (target.kind === "home") {
     return openDraft(state, newId, { newTab: !isDraft(activeOf(state)) });
   }
@@ -272,7 +274,7 @@ export function applyTarget(
   if (isDraft(tab)) return { tabs: state.tabs, activeTabId: tab.id };
   // History back to a tab that was a draft, or to a closed draft.
   if (tab) return replaceTab(state, tab.id, { id: tab.id, kind: "draft" });
-  return draftAt(state, target.id, false);
+  return draftAt(state, target.id, preserveDraft);
 }
 
 /** Right neighbour, else left; none for the last tab. */

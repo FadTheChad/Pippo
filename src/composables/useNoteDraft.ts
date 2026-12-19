@@ -1,11 +1,35 @@
-import { useDebounceFn, useEventListener } from "@vueuse/core";
-import { onScopeDispose, ref, watch } from "vue";
-import type { NoteDto } from "../bindings";
+import { createEventHook, useDebounceFn, useEventListener } from "@vueuse/core";
+import { computed, onScopeDispose, ref, shallowReactive, watch } from "vue";
+import { commands, type NoteDto, type NoteSummary } from "../bindings";
 
 type Draft = { title: string; content: string; bookId: string };
 // One storage key per dirty note, so unrelated drafts aren't serialized per edit.
 const prefix = "pippo:note-draft:";
 const drafts = new Map<string, Draft>();
+const dirtyIds = shallowReactive(new Set<string>());
+let indexed = false;
+function storedDraftIds() {
+  if (!indexed) {
+    indexed = true;
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith(prefix)) dirtyIds.add(key.slice(prefix.length));
+      }
+    } catch {
+      /* keep using the in-memory drafts */
+    }
+  }
+  return dirtyIds;
+}
+const savingIds = shallowReactive(new Set<string>());
+const saved = createEventHook<{ note: NoteSummary; content: string }>();
+export const onNoteSaved = saved.on;
+export function isSavingNote(id: string) {
+  return savingIds.has(id);
+}
+export function hasNoteDraft(id: string) {
+  return storedDraftIds().has(id);
+}
 function stored(id: string) {
   try {
     const raw = localStorage.getItem(prefix + id);
@@ -23,6 +47,7 @@ function stored(id: string) {
 }
 function clear(id: string) {
   drafts.delete(id);
+  dirtyIds.delete(id);
   try {
     localStorage.removeItem(prefix + id);
   } catch {
@@ -46,6 +71,12 @@ export function useNoteDraft(note: () => NoteDto) {
   const editing = ref(false),
     title = ref(""),
     content = ref("");
+  const saving = computed(() => isSavingNote(note().id));
+  const dirty = computed(
+    () =>
+      editing.value &&
+      (title.value !== note().title || content.value !== note().content),
+  );
   const persist = useDebounceFn(
     (id: string) => {
       // The book or draft may have been discarded since the last keystroke.
@@ -69,8 +100,18 @@ export function useNoteDraft(note: () => NoteDto) {
       editing.value = false;
       if (generating) return;
       const draft = drafts.get(id) ?? stored(id);
+      if (!draft) dirtyIds.delete(id);
       if (draft) {
+        if (
+          !saving.value &&
+          draft.title === note().title &&
+          draft.content === note().content
+        ) {
+          clear(id);
+          return;
+        }
         drafts.set(id, draft);
+        dirtyIds.add(id);
         title.value = draft.title;
         content.value = draft.content;
         editing.value = true;
@@ -82,12 +123,19 @@ export function useNoteDraft(note: () => NoteDto) {
     [title, content],
     () => {
       if (editing.value) {
+        // Reverting while a save is pending is still a change to that submission.
+        if (!dirty.value && !saving.value) {
+          persist.cancel();
+          clear(note().id);
+          return;
+        }
         const draft = {
           title: title.value,
           content: content.value,
           bookId: note().bookId,
         };
         drafts.set(note().id, draft);
+        dirtyIds.add(note().id);
         persist(note().id);
       }
     },
@@ -106,18 +154,33 @@ export function useNoteDraft(note: () => NoteDto) {
       editing.value = false;
     }
   }
-  function snapshot() {
+  // A save can outlive this editor. Publish its canonical summary to the
+  // current workspace even if the submitting component has since unmounted.
+  onNoteSaved(({ note: savedNote }) => {
+    if (savedNote.id === note().id && !drafts.has(savedNote.id)) {
+      persist.cancel();
+      editing.value = false;
+    }
+  });
+  async function save() {
     const { id } = note();
-    // Every edit replaces this object, even after leaving and reopening a note.
     const submitted = drafts.get(id);
-    return {
-      id,
-      title: title.value.trim(),
-      content: content.value,
-      discardIfUnchanged() {
-        if (drafts.get(id) === submitted) discard(id);
-      },
-    };
+    const submittedTitle = title.value.trim();
+    const submittedContent = content.value;
+    if (!submittedTitle || savingIds.has(id)) return;
+    savingIds.add(id);
+    try {
+      const result = await commands.saveNote(
+        id,
+        submittedTitle,
+        submittedContent,
+      );
+      if (result.status === "error") throw result.error;
+      if (drafts.get(id) === submitted) clear(id);
+      await saved.trigger({ note: result.data, content: submittedContent });
+    } finally {
+      savingIds.delete(id);
+    }
   }
-  return { editing, title, content, start, discard, snapshot };
+  return { editing, dirty, saving, title, content, start, discard, save };
 }

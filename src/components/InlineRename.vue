@@ -37,8 +37,9 @@ function cancel() {
     size="sm"
     class="w-full"
     :aria-label="label"
+    :maxlength="200"
     @keydown.enter="(e:KeyboardEvent)=>{if(!e.isComposing && e.keyCode!==229){e.preventDefault();commit()}}"
-    @keydown.esc.prevent.stop="cancel"
+    @keydown.esc.stop="(e:KeyboardEvent)=>{if(!e.isComposing && e.keyCode!==229){e.preventDefault();cancel()}}"
     @blur="commit"
   />
 </template>

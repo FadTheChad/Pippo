@@ -64,6 +64,19 @@ describe("tools", () => {
     expect(toolSuffix(saved)).toBeUndefined();
   });
 
+  it("summarizes file discovery by pattern and text search by query", () => {
+    const input = { dir: "src", pattern: "**/*.vue" };
+    const glob = part({ toolName: "project_glob", input });
+    const grep = part({
+      toolName: "project_grep",
+      input: { ...input, query: "useTabs" },
+    });
+    expect(toolStatusText(glob)).toBe("Find files…");
+    expect(toolSuffix(glob)).toBe(input.pattern);
+    expect(toolStatusText(grep)).toBe("Search files…");
+    expect(toolSuffix(grep)).toBe("useTabs");
+  });
+
   it("picks and truncates the most relevant argument", () => {
     expect(toolSuffix(part({}))).toBe("rust tauri");
     expect(

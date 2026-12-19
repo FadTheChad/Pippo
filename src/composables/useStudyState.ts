@@ -29,6 +29,9 @@ function normalize(c: Context | undefined): Context {
     };
   return c;
 }
+export function hasDraftContext(key: string) {
+  return drafts.has(key);
+}
 export function chatContext(id: string): Context {
   return normalize(id.startsWith("new:") ? drafts.get(id) : saved.value[id]);
 }

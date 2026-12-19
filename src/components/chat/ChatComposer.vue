@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import { useMediaQuery } from "@vueuse/core";
 import type { ChatStatus } from "ai";
 import { computed, useTemplateRef } from "vue";
 import { useChatCommands } from "../../composables/useChatCommands";
+import { useLibrary } from "../../composables/useLibrary";
+import { useProject } from "../../composables/useProject";
 import { chatContext, setContext } from "../../composables/useStudyState";
 import type { CommandContext, CommandId } from "../../lib/commands";
 import ModelPicker from "../ModelPicker.vue";
@@ -30,6 +33,15 @@ const prompt = useTemplateRef<{ textareaRef?: HTMLTextAreaElement | null }>(
   "prompt",
 );
 const context = computed(() => chatContext(props.contextKey));
+const { books } = useLibrary();
+const { project, restoreError } = useProject(() => props.contextKey);
+const contextOnly = computed(
+  () =>
+    !project.value &&
+    !restoreError.value &&
+    context.value.library.mode === "off",
+);
+const short = useMediaQuery("(max-height: 600px)");
 const {
   listId,
   promptFocused,
@@ -71,7 +83,7 @@ defineExpose({ focus });
           :disabled="!ready"
           variant="naked"
           :rows="1"
-          :maxrows="8"
+          :maxrows="short ? 3 : 8"
           placeholder="Message Pippo…"
           aria-label="Message Pippo"
           aria-autocomplete="list"
@@ -93,6 +105,7 @@ defineExpose({ focus });
               trailing-icon="i-lucide-x"
               :aria-label="`Remove source: ${context.attachment.label}`"
               class="max-w-full"
+              :disabled="locked"
               @click="setContext(contextKey,{library:context.library})"
               ><span class="truncate">{{
                 context.attachment.label
@@ -100,20 +113,34 @@ defineExpose({ focus });
             ></template
           >
           <template #footer
-            ><div class="flex min-w-0 items-center gap-1">
+            ><div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
               <ModelPicker
                 v-model:open="modelOpen"
                 :hide-connect="empty"
                 :disabled="locked"
                 :conversation-id="conversationId??undefined"
-              /><LibraryScopePicker
+              />
+              <LibraryScopePicker
+                v-if="!contextOnly"
                 :context-id="contextKey"
                 :disabled="locked"
               />
               <ProjectPicker
                 :context-key="contextKey"
                 :disabled="locked || starting"
-              />
+                :context-only="contextOnly"
+              >
+                <div
+                  v-if="books.length"
+                  class="flex items-center justify-between border-b border-default pb-3"
+                >
+                  <span class="text-sm font-medium">Library access</span>
+                  <LibraryScopePicker
+                    :context-id="contextKey"
+                    :disabled="locked"
+                  />
+                </div>
+              </ProjectPicker>
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <ThinkingPicker

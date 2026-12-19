@@ -11,18 +11,18 @@ export const commands = {
 	sendMessage: (request: SendMessage_Deserialize, channel: Channel<StreamEvent_Deserialize>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
 	thinkingOptions: (kind: ProviderKind, model: string) => __TAURI_INVOKE<ThinkingOptions>("thinking_options", { kind, model }),
-	attachProject: (context: string) => typedError<ProjectInfo | null, AppError>(__TAURI_INVOKE("attach_project", { context })),
-	restoreProject: (conversationId: string) => typedError<ProjectInfo | null, AppError>(__TAURI_INVOKE("restore_project", { conversationId })),
+	attachProject: (context: string) => typedError<ProjectInfo_Serialize | null, AppError>(__TAURI_INVOKE("attach_project", { context })),
+	restoreProject: (conversationId: string) => typedError<ProjectInfo_Serialize | null, AppError>(__TAURI_INVOKE("restore_project", { conversationId })),
 	promoteProject: (id: string, conversationId: string) => typedError<null, AppError>(__TAURI_INVOKE("promote_project", { id, conversationId })),
 	forgetSavedProject: (conversationId: string) => typedError<null, AppError>(__TAURI_INVOKE("forget_saved_project", { conversationId })),
 	disconnectProject: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("disconnect_project", { id })),
-	projectAccess: (id: string, writable: boolean) => typedError<ProjectInfo, AppError>(__TAURI_INVOKE("project_access", { id, writable })),
+	projectAccess: (id: string, permissions: ProjectAccess_Deserialize) => typedError<ProjectInfo_Serialize, AppError>(__TAURI_INVOKE("project_access", { id, permissions })),
 	resolveProjectChange: (id: string, revision: string, apply: boolean) => typedError<null, AppError>(__TAURI_INVOKE("resolve_project_change", { id, revision, apply })),
 	listBooks: () => typedError<BookDto_Serialize[], AppError>(__TAURI_INVOKE("list_books")),
 	bookNoteCount: (id: string) => typedError<number, AppError>(__TAURI_INVOKE("book_note_count", { id })),
 	importBook: (path: string) => typedError<BookDto_Serialize, AppError>(__TAURI_INVOKE("import_book", { path })),
 	getBook: (id: string) => typedError<BookDetailDto_Serialize, AppError>(__TAURI_INVOKE("get_book", { id })),
-	renameBook: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_book", { id, title })),
+	renameBook: (id: string, title: string) => typedError<string, AppError>(__TAURI_INVOKE("rename_book", { id, title })),
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
 	listNotes: (bookId: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
@@ -40,13 +40,13 @@ export const commands = {
 	cancelNote: (requestId: string) => __TAURI_INVOKE<void>("cancel_note", { requestId }),
 	listConversations: () => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("list_conversations")),
 	createConversation: () => typedError<ConversationDto_Serialize, AppError>(__TAURI_INVOKE("create_conversation")),
-	renameConversation: (id: string, title: string) => typedError<null, AppError>(__TAURI_INVOKE("rename_conversation", { id, title })),
+	renameConversation: (id: string, title: string) => typedError<string, AppError>(__TAURI_INVOKE("rename_conversation", { id, title })),
 	setConversationPinned: (id: string, pinned: boolean) => typedError<null, AppError>(__TAURI_INVOKE("set_conversation_pinned", { id, pinned })),
 	deleteConversation: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_conversation", { id })),
 	getMessages: (conversationId: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("get_messages", { conversationId })),
 	/**  Case-insensitive match on title or any message content. */
 	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
-	replyVersions: (chat: string, user: string) => typedError<string[], AppError>(__TAURI_INVOKE("reply_versions", { chat, user })),
+	replyVersions: (chat: string, user: string) => typedError<ReplyVersionDto[], AppError>(__TAURI_INVOKE("reply_versions", { chat, user })),
 	restoreReply: (chat: string, user: string, id: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("restore_reply", { chat, user, id })),
 	/**
 	 *  Asks the user where to save, then writes the Markdown transcript there.
@@ -324,6 +324,18 @@ export type PdfTypeface =
 /**  New Computer Modern. */
 "classic";
 
+export type ProjectAccess = ProjectAccess_Serialize | ProjectAccess_Deserialize;
+
+export type ProjectAccess_Deserialize = {
+	writable: boolean,
+	autoApply?: boolean,
+};
+
+export type ProjectAccess_Serialize = {
+	writable: boolean,
+	autoApply: boolean,
+};
+
 export type ProjectChange = ProjectChange_Serialize | ProjectChange_Deserialize;
 
 export type ProjectChange_Deserialize = {
@@ -340,11 +352,20 @@ export type ProjectChange_Serialize = {
 	revision: string,
 };
 
-export type ProjectInfo = {
+export type ProjectInfo = ProjectInfo_Serialize | ProjectInfo_Deserialize;
+
+export type ProjectInfo_Deserialize = {
 	id: string,
 	name: string,
 	root: string,
-	writable: boolean,
+	access: ProjectAccess_Deserialize,
+};
+
+export type ProjectInfo_Serialize = {
+	id: string,
+	name: string,
+	root: string,
+	access: ProjectAccess_Serialize,
 };
 
 /**  A provider profile as shown in the UI. The API key never leaves the backend. */
@@ -371,6 +392,12 @@ export type ProviderDto_Serialize = {
 };
 
 export type ProviderKind = "openai" | "anthropic" | "gemini" | "openrouter" | "ollama" | "deepseek" | "openaiCompatible";
+
+export type ReplyVersionDto = {
+	id: string,
+	/**  Original reply time, in Unix milliseconds. */
+	createdAt: number,
+};
 
 export type SaveProvider = SaveProvider_Serialize | SaveProvider_Deserialize;
 
@@ -460,7 +487,9 @@ export type SendMessage_Serialize = {
 export type StreamEvent = StreamEvent_Serialize | StreamEvent_Deserialize;
 
 /**  A single chunk streamed from the AI backend to the frontend. */
-export type StreamEvent_Deserialize = ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
+export type StreamEvent_Deserialize = 
+/**  The request is now visible to `cancel_message`, before any provider work. */
+({ event: "registered" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
 /**  Provider counts for one completed request, never summed across tool calls. */
 ({ event: "usage"; input?: number | null; output?: number | null; limit?: number | null }) & { arguments?: never; change?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
 /**  A project proposal awaiting the user's decision during this run. */
@@ -471,7 +500,9 @@ export type StreamEvent_Deserialize = ({ event: "textDelta"; text: string }) & {
 ({ event: "titleUpdated"; title: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never } | FinalEvent;
 
 /**  A single chunk streamed from the AI backend to the frontend. */
-export type StreamEvent_Serialize = ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
+export type StreamEvent_Serialize = 
+/**  The request is now visible to `cancel_message`, before any provider work. */
+({ event: "registered" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
 /**  Provider counts for one completed request, never summed across tool calls. */
 ({ event: "usage"; input: number | null; output: number | null; limit: number | null }) & { arguments?: never; change?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
 /**  A project proposal awaiting the user's decision during this run. */

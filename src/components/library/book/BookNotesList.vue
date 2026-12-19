@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import type { NoteSummary as NoteDto } from "../../../bindings";
-import { useStudyNavigation } from "../../../composables/useStudyNavigation";
+import { computed } from "vue";
+import type { NoteSummary } from "../../../bindings";
+import type { NoteActions } from "../../../composables/useBookNotes";
+import { hasNoteDraft, isSavingNote } from "../../../composables/useNoteDraft";
 
 const props = defineProps<{
-  notes: NoteDto[];
+  notes: NoteSummary[];
+  noteActions: NoteActions;
   activeNoteId?: string | null;
 }>();
 const emit = defineEmits<{
@@ -11,47 +14,50 @@ const emit = defineEmits<{
   create: [];
   edit: [noteId: string];
 }>();
-const { ask } = useStudyNavigation();
-function actions(note: NoteDto) {
-  return [
+function actions(note: NoteSummary) {
+  const items = [
     {
       label: "Open",
       icon: "i-lucide-notebook",
       onSelect: () => emit("open", note.id),
     },
-    ...(note.status === "generating"
-      ? []
-      : [
-          {
-            label: "Edit",
-            icon: "i-lucide-pencil",
-            onSelect: () => emit("edit", note.id),
-          },
-          {
-            label: "Ask about note",
-            icon: "i-lucide-message-square",
-            onSelect: () =>
-              ask(note.bookId, note.title, { kind: "note", id: note.id }),
-          },
-        ]),
   ];
+  if (note.status !== "generating") {
+    items.push({
+      label: "Edit",
+      icon: "i-lucide-pencil",
+      onSelect: () => emit("edit", note.id),
+    });
+    if (props.noteActions.askable(note.id)) {
+      items.push({
+        label: "Ask about note",
+        icon: "i-lucide-message-square",
+        onSelect: () => props.noteActions.askNote(note.id),
+      });
+    }
+  }
+  return items;
 }
 
-function stamp(note: NoteDto) {
-  return note.updatedAt;
-}
+const rows = computed(() =>
+  props.notes.map((note) => ({
+    note,
+    items: actions(note),
+    state: status(note),
+  })),
+);
 
-function date(note: NoteDto) {
-  const timestamp = stamp(note);
-  if (!timestamp) return "";
-  return new Date(timestamp).toLocaleDateString(undefined, {
+function date(note: NoteSummary) {
+  return new Date(note.updatedAt).toLocaleDateString(undefined, {
     day: "numeric",
     month: "short",
   });
 }
 
-function status(note: NoteDto) {
+function status(note: NoteSummary) {
   if (note.status === "generating") return "Writing";
+  if (isSavingNote(note.id)) return "Saving…";
+  if (hasNoteDraft(note.id)) return "Unsaved";
   if (note.status === "failed") return "Failed";
   if (note.status === "cancelled") return "Stopped";
   return "";
@@ -60,7 +66,7 @@ function status(note: NoteDto) {
 
 <template>
   <section
-    class="flex h-[35%] min-h-40 shrink-0 flex-col border-t border-default"
+    class="flex h-[35%] min-h-28 shrink-0 flex-col border-t border-default"
     aria-label="Notes"
   >
     <div class="flex items-center justify-between pl-4 pr-2 pt-2 pb-1">
@@ -78,8 +84,15 @@ function status(note: NoteDto) {
       No notes yet.
     </p>
     <ul v-else class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2">
-      <li v-for="note in props.notes" :key="note.id" class="group relative">
-        <UContextMenu :items="actions(note)">
+      <li
+        v-for="{ note, items, state } in rows"
+        :key="note.id"
+        class="group relative"
+      >
+        <UContextMenu
+          :items="items"
+          @update:open="noteActions.checkMenu(note,$event)"
+        >
           <button
             type="button"
             class="w-full min-w-0 rounded-md py-2 pr-9 pl-2.5 text-left transition-colors"
@@ -101,21 +114,22 @@ function status(note: NoteDto) {
                 aria-hidden="true"
               />
               <span
-                v-if="status(note)"
-                :class="note.status === 'failed' ? 'text-error' : ''"
+                v-if="state"
+                :class="state === 'Failed' ? 'text-error' : ''"
               >
-                {{ status(note) }}
+                {{ state }}
               </span>
-              <span v-if="status(note)" aria-hidden="true">·</span>
-              <time
-                :datetime="stamp(note) ? new Date(stamp(note)).toISOString() : undefined"
-              >
+              <span v-if="state" aria-hidden="true">·</span>
+              <time :datetime="new Date(note.updatedAt).toISOString()">
                 {{ date(note) }}
               </time>
             </span>
           </button>
         </UContextMenu>
-        <UDropdownMenu :items="actions(note)">
+        <UDropdownMenu
+          :items="items"
+          @update:open="noteActions.checkMenu(note,$event)"
+        >
           <UButton
             icon="i-lucide-ellipsis"
             aria-label="Note actions"

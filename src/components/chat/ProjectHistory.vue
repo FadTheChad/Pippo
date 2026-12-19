@@ -32,10 +32,8 @@ const source = computed<SourceView | undefined>(() => {
       truncated: !!data.truncated,
     };
   if (data.applied !== true || data.status !== "applied") return;
-  const input = props.part.input;
-  if (!input || typeof input !== "object") return;
-  if ("content" in input && typeof input.content === "string")
-    return { path: path.value, before: null, after: input.content };
+  // Live writes still carry the full proposal. Prefer the reviewed diff, as
+  // on reload, and only fall back to content for creations and older chats.
   const context = data.context;
   if (
     context &&
@@ -53,6 +51,10 @@ const source = computed<SourceView | undefined>(() => {
       after: context.after,
       startLine: context.startLine,
     };
+  const input = props.part.input;
+  if (!input || typeof input !== "object") return;
+  if ("content" in input && typeof input.content === "string")
+    return { path: path.value, before: null, after: input.content };
   if (
     "old" in input &&
     typeof input.old === "string" &&
@@ -66,10 +68,14 @@ const source = computed<SourceView | undefined>(() => {
       excerpt: true,
     };
 });
+const searching = computed(
+  () => name.value === "project_search" || name.value === "project_grep",
+);
 const label = computed(() => {
   if (name.value === "project_read") return "Read";
   if (name.value === "project_list") return "Listed";
-  if (name.value === "project_search") return "Searched";
+  if (name.value === "project_glob") return "Looked for files";
+  if (searching.value) return "Searched";
   return action.value;
 });
 const entries = computed(() =>
@@ -77,16 +83,29 @@ const entries = computed(() =>
 );
 const matches = computed(() =>
   Array.isArray(result.value.matches)
-    ? (result.value.matches as { line: number; snippet: string }[])
+    ? (result.value.matches as {
+        path?: string;
+        line: number;
+        snippet: string;
+      }[])
     : [],
 );
-const target = computed(
-  () =>
-    path.value ||
-    (typeof result.value.dir === "string"
-      ? result.value.dir || "Project root"
-      : ""),
-);
+const target = computed(() => {
+  const { dir, pattern, query } = result.value;
+  const scope =
+    path.value || (typeof dir === "string" ? dir || "Project root" : "");
+  if (name.value === "project_glob") return `${pattern} · ${scope}`;
+  if (!searching.value) return scope;
+  // Single-file searches only return the path and matches, not the query.
+  const input = props.part.input;
+  const term =
+    query ??
+    (input && typeof input === "object" && "query" in input
+      ? input.query
+      : null);
+  const filter = typeof pattern === "string" ? ` · ${pattern}` : "";
+  return typeof term === "string" ? `“${term}”${filter} · ${scope}` : scope;
+});
 </script>
 <template>
   <ProjectDiffView v-if="source" :label="label" :change="source" />
@@ -94,10 +113,10 @@ const target = computed(
     v-else
     :text="label"
     :suffix="target"
-    :icon="name==='project_search'?'i-lucide-search':name==='project_list'?'i-lucide-folder-open':'i-lucide-file'"
+    :icon="searching || name==='project_glob'?'i-lucide-search':name==='project_list'?'i-lucide-folder-open':'i-lucide-file'"
     :unmount-on-hide="true"
-    class="my-1"
-    :ui="{trigger:'gap-2 py-1.5',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'truncate font-mono text-xs',body:'max-h-64 overflow-auto p-2',trailingIcon:'size-3.5'}"
+    class="my-1 min-w-0"
+    :ui="{trigger:'max-w-full gap-2 py-1.5 text-left',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'min-w-0 truncate font-mono text-xs select-text group-data-[state=open]:break-all group-data-[state=open]:whitespace-pre-wrap',body:'max-h-64 overflow-auto p-2 text-default select-text',trailingIcon:'size-3.5'}"
   >
     <template
       v-if="Array.isArray(result.entries)||Array.isArray(result.matches)"
@@ -106,7 +125,7 @@ const target = computed(
       <div
         v-for="entry in entries"
         :key="entry"
-        class="flex items-center gap-2 py-0.5 font-mono text-xs break-all"
+        class="flex items-baseline gap-2 py-0.5 font-mono text-xs break-all whitespace-pre-wrap"
       >
         <UIcon
           :name="entry.endsWith('/')?'i-lucide-folder':'i-lucide-file'"
@@ -116,15 +135,34 @@ const target = computed(
       <div
         v-for="(match, index) in matches"
         :key="index"
-        class="flex gap-3 py-1 font-mono text-xs"
+        class="py-1 font-mono text-xs"
       >
-        <span class="shrink-0 text-muted">L{{ match.line }}</span
-        ><code class="break-all whitespace-pre-wrap">{{ match.snippet }}</code>
+        <div class="flex items-baseline gap-2 text-muted">
+          <span
+            v-if="match.path"
+            class="min-w-0 break-all whitespace-pre-wrap text-toned"
+            >{{
+              match.path
+            }}</span
+          >
+          <span class="shrink-0">L{{ match.line }}</span>
+        </div>
+        <code class="block break-all whitespace-pre-wrap">{{
+          match.snippet
+        }}</code>
       </div>
-      <p v-if="!entries.length && !matches.length" class="text-xs text-muted">
+      <p v-if="result.scanLimited" class="text-xs text-muted">
+        Scan limit reached. Not all files were checked.
+      </p>
+      <p v-else-if="result.truncated" class="text-xs text-muted">
+        Partial results
+      </p>
+      <p
+        v-else-if="!entries.length && !matches.length"
+        class="text-xs text-muted"
+      >
         {{ name==='project_list'?'No entries':'No matches' }}
       </p>
-      <p v-if="result.truncated" class="text-xs text-muted">Partial results</p>
     </template>
   </UChatTool>
 </template>

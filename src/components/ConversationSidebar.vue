@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { useConversations } from "../composables/useConversations";
 import { groupByDate } from "../composables/useDate";
 import { useSettings } from "../composables/useSettings";
@@ -21,7 +21,7 @@ const {
   create,
 } = useConversations();
 const { openSettings } = useSettings();
-const { sidebarOpen, sidebarCollapsed, paletteOpen } = useShell();
+const { sidebarOpen, sidebarCollapsed, isDesktop, openPalette } = useShell();
 const { activeTab, openLibrary } = useTabs();
 
 const groups = computed(() => groupByDate(visibleConversations.value));
@@ -33,11 +33,41 @@ function showLibrary(event: MouseEvent) {
   });
 }
 
-function clearSearch(event: KeyboardEvent) {
-  if (!search.value) return;
-  event.preventDefault();
-  event.stopPropagation();
+const filterOpen = ref(false);
+let filterTrigger: HTMLElement | null = null;
+
+// The desktop rail and mobile drawer render separate copies of this slot.
+// Don't keep focus on a trigger after its copy has gone away.
+watch([isDesktop, sidebarCollapsed, sidebarOpen], () => {
+  filterTrigger = null;
+  filterOpen.value = false;
   search.value = "";
+});
+
+function closeFilter() {
+  search.value = "";
+  filterOpen.value = false;
+  filterTrigger?.focus();
+  filterTrigger = null;
+}
+
+function toggleFilter(event: MouseEvent) {
+  if (filterOpen.value) return closeFilter();
+  filterTrigger = event.currentTarget as HTMLElement;
+  filterOpen.value = true;
+  void nextTick(() =>
+    filterTrigger
+      ?.closest('[data-slot="body"]')
+      ?.querySelector<HTMLInputElement>('input[aria-label="Filter chats"]')
+      ?.focus(),
+  );
+}
+
+function onFilterEscape(event: KeyboardEvent) {
+  event.stopPropagation();
+  if (event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  closeFilter();
 }
 </script>
 
@@ -50,11 +80,11 @@ function clearSearch(event: KeyboardEvent) {
     collapsible
     :menu="{ portal: false }"
     :min-size="14"
-    :default-size="18"
+    :default-size="16"
     :max-size="30"
     :ui="{
       root: 'pippo-sidebar min-h-0 bg-muted',
-      body: 'gap-3 overflow-hidden p-3',
+      body: '@container gap-1 overflow-hidden p-3',
       header: 'px-3',
       footer: 'border-t border-default p-3',
       overlay: 'top-(--titlebar-height) z-40',
@@ -94,6 +124,24 @@ function clearSearch(event: KeyboardEvent) {
       <UButton
         color="neutral"
         variant="ghost"
+        icon="i-lucide-search"
+        :label="collapsed ? undefined : 'Search workspace'"
+        :aria-label="collapsed ? 'Search workspace' : undefined"
+        :square="collapsed"
+        block
+        :class="{ 'justify-start': !collapsed }"
+        @click="openPalette"
+      >
+        <template v-if="!collapsed" #trailing>
+          <span class="ml-auto hidden items-center gap-0.5 @min-[14rem]:flex">
+            <UKbd value="meta" size="sm" />
+            <UKbd value="K" size="sm" />
+          </span>
+        </template>
+      </UButton>
+      <UButton
+        color="neutral"
+        variant="ghost"
         active-variant="soft"
         icon="i-lucide-book-open"
         :label="collapsed ? undefined : 'Library'"
@@ -108,44 +156,44 @@ function clearSearch(event: KeyboardEvent) {
         @mousedown.middle.prevent
       />
 
-      <UButton
-        color="neutral"
-        variant="ghost"
-        icon="i-lucide-search"
-        :label="collapsed ? undefined : 'Search workspace'"
-        :aria-label="collapsed ? 'Search workspace' : undefined"
-        :square="collapsed"
-        block
-        @click="paletteOpen = true"
-      >
-        <template v-if="!collapsed" #trailing>
-          <span class="ml-auto flex items-center gap-0.5">
-            <UKbd value="meta" size="sm" />
-            <UKbd value="K" size="sm" />
-          </span>
-        </template>
-      </UButton>
-      <UInput
+      <div
         v-if="!collapsed"
+        class="mt-2 flex items-center justify-between pl-2"
+      >
+        <h2 class="text-xs font-medium">Chats</h2>
+        <UTooltip :text="filterOpen ? 'Close filter' : 'Filter chats'">
+          <UButton
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            icon="i-lucide-list-filter"
+            aria-label="Filter chats"
+            :aria-expanded="filterOpen"
+            :active="filterOpen"
+            active-variant="soft"
+            @click="toggleFilter"
+          />
+        </UTooltip>
+      </div>
+      <UInput
+        v-if="!collapsed && filterOpen"
         v-model="search"
         :loading="searching"
-        icon="i-lucide-list-filter"
-        placeholder="Search chats"
-        aria-label="Search chats"
+        placeholder="Filter chats"
+        aria-label="Filter chats"
         size="sm"
         variant="subtle"
-        class="w-full"
-        @keydown.esc="clearSearch"
+        class="mb-1 w-full"
+        @keydown.esc="onFilterEscape"
       >
         <template #trailing>
           <UButton
-            v-if="search"
             color="neutral"
             variant="link"
             size="xs"
             icon="i-lucide-x"
-            aria-label="Clear search"
-            @click="search = ''"
+            aria-label="Close chat filter"
+            @click="closeFilter"
           />
         </template>
       </UInput>
@@ -168,7 +216,7 @@ function clearSearch(event: KeyboardEvent) {
         />
         <p
           v-else-if="searching || !groups.length"
-          class="px-2 py-6 text-center text-xs text-muted"
+          class="px-2 py-6 text-center text-xs wrap-anywhere text-muted"
           role="status"
         >
           {{

@@ -132,8 +132,8 @@ async function rename(id: string, title: string) {
     const result = await commands.renameBook(id, nextTitle);
     if (result.status === "error") throw result.error;
     const book = books.value.find((b) => b.id === id);
-    if (book) book.title = nextTitle;
-    if (renameTarget.value?.id === id) renameTarget.value.title = nextTitle;
+    if (book) book.title = result.data;
+    if (renameTarget.value?.id === id) renameTarget.value.title = result.data;
     return true;
   } catch (error) {
     notifyError("Could not rename book", error);

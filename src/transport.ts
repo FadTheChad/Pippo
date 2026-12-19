@@ -254,9 +254,13 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
     let closed = false;
     let streamEnded = false;
     let terminalError: ChatError | undefined;
-    let resolveTerminal!: () => void;
-    const terminal = new Promise<void>((r) => {
-      resolveTerminal = r;
+    let registered = false;
+    let stopping = false;
+    let returned = false;
+    // Safari 16.4 and Chromium 111 don't have Promise.withResolvers.
+    let resolvePersisted!: () => void;
+    this.persisted = new Promise<void>((resolve) => {
+      resolvePersisted = resolve;
     });
 
     // Enqueue at most one chunk per pull. In particular, error() is only called
@@ -283,38 +287,56 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
       pump();
     };
 
-    const close = (reason: "stop" | "other") => {
-      if (closed) return;
-      closed = true;
-      emit(mapper.finish(reason));
-      resolveTerminal();
-      pump();
-    };
-
-    const fail = (error: ChatError) => {
-      if (closed) return;
+    const close = (error?: ChatError) => {
       closed = true;
       terminalError = error;
-      emit(mapper.flush());
-      resolveTerminal();
+      abortSignal?.removeEventListener("abort", cancel);
+      if (sources.projectId) this.review?.(sources.projectId, null);
       pump();
     };
 
-    const cancel = () => {
-      if (closed) return;
+    const requestStop = () => {
       void commands
         .cancelMessage(requestId)
         .catch((error) => console.error("Stop failed", error));
-      close("other");
+    };
+    const cancel = () => {
+      if (closed) return;
+      stopping = true;
+      emit(mapper.finish("other"));
+      close();
+      if (returned) resolvePersisted();
+      else requestStop();
     };
 
     const run = async () => {
-      if (abortSignal?.aborted) return cancel();
+      if (abortSignal?.aborted) {
+        returned = true;
+        cancel();
+        return;
+      }
       abortSignal?.addEventListener("abort", cancel, { once: true });
 
       try {
         const channel = new Channel<StreamEvent>();
         channel.onmessage = (event) => {
+          // Rust sends terminal events after persistence and registry release.
+          // Even after local Stop, this is enough to reload if invoke stalls.
+          if (
+            event.event === "done" ||
+            event.event === "cancelled" ||
+            event.event === "error"
+          ) {
+            stopping = false;
+            resolvePersisted();
+          }
+          if (event.event === "registered") {
+            // The first Stop may have arrived before registration. Replay it
+            // once, without waiting for a provider delta or the command result.
+            if (!registered && stopping && !returned) requestStop();
+            registered = true;
+            return;
+          }
           if (closed) return;
           if (event.event === "usage") {
             this.onUsage?.(event);
@@ -328,12 +350,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
           if (event.event === "titleUpdated") onTitle?.(event.title);
           const result = mapper.push(event);
           emit(result.chunks);
-          if (result.error) fail(result.error);
-          else if (result.done) {
-            closed = true;
-            resolveTerminal();
-            pump();
-          }
+          if (result.error || result.done) close(result.error);
         };
 
         await commands.sendMessage(
@@ -350,24 +367,23 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
           channel,
         );
         // Fulfilled AppResult errors also deliver their terminal channel event.
-        if (!closed) await terminal;
+        // Don't truncate queued deltas when invoke beats the channel.
       } catch (error) {
-        fail(toChatError(error));
+        if (!closed) {
+          emit(mapper.flush());
+          close(toChatError(error));
+        }
       } finally {
-        abortSignal?.removeEventListener("abort", cancel);
-        if (sources.projectId) this.review?.(sources.projectId, null);
+        returned = true;
+        if (closed) resolvePersisted();
       }
     };
 
-    let resolvePersisted!: () => void;
-    this.persisted = new Promise<void>((resolve) => {
-      resolvePersisted = resolve;
-    });
     return new ReadableStream<UIMessageChunk>({
       start(c) {
         controller = c;
         emit(mapper.start());
-        void run().finally(resolvePersisted);
+        void run();
       },
       pull() {
         pullRequested = true;

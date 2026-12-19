@@ -26,7 +26,6 @@ const props = defineProps<{
   pdfExport?: boolean;
 }>();
 const emit = defineEmits<{
-  saved: [id: string, title: string, content: string];
   deleted: [id: string];
   resume: [];
   editing: [editing: boolean];
@@ -39,9 +38,10 @@ const {
   content: editContent,
   start: startEdit,
   discard,
-  snapshot,
+  dirty,
+  saving,
+  save,
 } = useNoteDraft(() => props.note);
-const saving = ref(false);
 const exporting = ref(false);
 const discardOpen = ref(false);
 const pdfOpen = ref(false);
@@ -78,18 +78,10 @@ watch(
 );
 
 async function saveEdit() {
-  const { id, title, content, discardIfUnchanged } = snapshot();
-  if (!title || saving.value) return;
-  saving.value = true;
   try {
-    const result = await commands.saveNote(id, title, content);
-    if (result.status === "error") throw result.error;
-    discardIfUnchanged();
-    emit("saved", id, result.data.title, content);
+    await save();
   } catch (error) {
     notifyError("Could not save notes", error);
-  } finally {
-    saving.value = false;
   }
 }
 
@@ -159,17 +151,26 @@ onScopeDispose(() => clearTimeout(copyTimer));
 
 <template>
   <article class="flex h-full flex-col">
-    <div class="note-head shrink-0 px-4 pt-5">
-      <header class="mx-auto w-full max-w-3xl border-b border-default pb-4">
-        <UButton
-          color="neutral"
-          variant="link"
-          size="xs"
-          icon="i-lucide-arrow-left"
-          label="Back to source"
-          class="mb-2 px-0"
-          @click="emit('source')"
-        />
+    <div class="shrink-0 px-4 pt-4 [@media(max-height:600px)]:pt-1">
+      <header
+        class="mx-auto w-full max-w-3xl border-b border-default pb-3 [@media(max-height:600px)]:pb-1.5"
+      >
+        <div
+          class="mb-1 flex items-center justify-between gap-2 [@media(max-height:600px)]:mb-0"
+        >
+          <UButton
+            color="neutral"
+            variant="link"
+            size="xs"
+            icon="i-lucide-arrow-left"
+            label="Back to source"
+            class="px-0"
+            @click="emit('source')"
+          />
+          <span v-if="editing" role="status" class="text-xs text-muted">
+            {{ saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Editing' }}
+          </span>
+        </div>
         <div v-if="editing" class="flex flex-wrap items-center gap-2">
           <UInput
             v-model="editTitle"
@@ -183,7 +184,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
             variant="ghost"
             size="sm"
             :disabled="saving"
-            @click="editTitle!==note.title || editContent!==note.content ? discardOpen=true : discard()"
+            @click="dirty ? discardOpen=true : discard()"
           />
           <UButton
             label="Save"
@@ -194,22 +195,24 @@ onScopeDispose(() => clearTimeout(copyTimer));
           />
           <UAlert
             v-if="note.resumable || continuable"
-            class="w-full"
+            class="w-full [@media(max-height:600px)]:p-2"
+            :ui="{title:'text-xs'}"
             color="warning"
             variant="subtle"
             title="Saving these edits will prevent you from continuing note generation."
           />
         </div>
         <div v-else class="flex flex-wrap items-start justify-between gap-2">
-          <div class="min-w-0">
+          <div class="min-w-0 flex-1 basis-32">
             <h2
-              class="text-xl font-light tracking-tight break-words text-highlighted"
+              :title="note.title"
+              class="line-clamp-2 text-xl font-light tracking-tight [overflow-wrap:anywhere] text-highlighted [@media(max-height:600px)]:line-clamp-1 [@media(max-height:600px)]:text-base"
             >
               {{ note.title || "Untitled notes" }}
             </h2>
             <p
               v-if="generating || note.status === 'failed' || note.status === 'cancelled'"
-              class="mt-1.5 text-xs"
+              class="mt-1 text-xs [@media(max-height:600px)]:mt-0"
               :class="note.status === 'failed' ? 'text-error' : 'text-dimmed'"
             >
               {{
@@ -281,13 +284,15 @@ onScopeDispose(() => clearTimeout(copyTimer));
           :model-value="progress && progress.total>1 ? progress.index : null"
           :max="progress?.total || 100"
           size="2xs"
-          class="mt-4"
+          class="mt-3 [@media(max-height:600px)]:mt-1"
           :get-value-text="() => progressText"
         />
       </header>
     </div>
-    <div class="min-h-0 flex-1 overflow-y-auto px-6 pb-8 sm:px-10">
-      <div class="mx-auto w-full max-w-3xl pt-6">
+    <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-8 sm:px-6">
+      <div
+        class="mx-auto w-full max-w-3xl pt-5 [@media(max-height:600px)]:pt-2"
+      >
         <UAlert
           v-if="note.status === 'failed' && note.error"
           class="mb-5"

@@ -7,7 +7,7 @@ import ProjectHistory from "./ProjectHistory.vue";
 
 function render(
   name: string,
-  input: Record<string, string>,
+  input: Record<string, unknown>,
   receipt: Record<string, unknown>,
 ) {
   const message = toUiMessage({
@@ -76,6 +76,102 @@ it("renders old fragments without bogus end-of-file warnings", async () => {
   expect(view.text()).not.toContain("newline");
   expect(view.text()).not.toContain("Apply");
 });
+it("numbers a ranged read from the returned source line", async () => {
+  const view = render(
+    "project_read",
+    { path: "a.rs", startLine: 37, endLine: 38 },
+    { path: "a.rs", startLine: 37, text: "one\ntwo\n" },
+  );
+  await view.get("button").trigger("click");
+  expect(view.findAll(".rail").map((cell) => cell.text())).toEqual([
+    "37",
+    "38",
+  ]);
+});
+it("shows the original query even when a file search returns no matches", () => {
+  const view = render(
+    "project_search",
+    { path: "a.vue", query: "<header>" },
+    { path: "a.vue", matches: [], truncated: false },
+  );
+  expect(view.text()).toContain("<header>");
+  expect(view.text()).toContain("a.vue");
+  expect(view.text()).toContain("No matches");
+  expect(view.find("header").exists()).toBe(false);
+});
+it("keeps glob paths literal and distinguishes pagination from a limited scan", () => {
+  const input = { dir: "src", pattern: "**/*.html" };
+  const path = `src/${"long/".repeat(35)}<em>.html`;
+  const view = render("project_glob", input, {
+    ...input,
+    entries: [path],
+    truncated: true,
+    nextOffset: 1,
+    scanLimited: false,
+  });
+  expect(view.text()).toContain(input.pattern);
+  expect(view.text()).toContain(path);
+  expect(view.find("em").exists()).toBe(false);
+  expect(view.text()).toContain("Partial results");
+  expect(view.text()).not.toContain("Scan limit");
+});
+it("pairs each grep snippet with its own path and line, without interpreting markup", () => {
+  const input = { dir: "src", query: "<img", pattern: "**/*.vue" };
+  const matches = [
+    {
+      path: `src/${"widgets/".repeat(20)}a.vue`,
+      line: 16,
+      snippet: "  <img src='a'>\nnext",
+      offset: 42,
+    },
+    { path: "src/b.vue", line: 3, snippet: "<img src='b'>", offset: 12 },
+  ];
+  const view = render("project_grep", input, {
+    ...input,
+    matches,
+    truncated: true,
+    nextOffset: null,
+    scanLimited: true,
+  });
+  expect(view.text()).toContain(input.query);
+  expect(view.text()).toContain(input.pattern);
+  expect(view.text()).toContain("Scan limit");
+  expect(view.find("img").exists()).toBe(false);
+  const snippets = view.findAll("code");
+  for (const [i, match] of matches.entries()) {
+    const snippet = snippets[i].element;
+    expect(snippet.textContent).toBe(match.snippet);
+    expect(snippet.parentElement?.textContent).toContain(match.path);
+    expect(snippet.parentElement?.textContent).toContain(`L${match.line}`);
+  }
+});
+it.each(["project_glob", "project_grep"])(
+  "does not report a limited %s scan as exhaustive",
+  (name) => {
+    const glob = name === "project_glob";
+    const input = glob ? { pattern: "*.rs" } : { query: "foo" };
+    const page = {
+      ...input,
+      dir: "",
+      [glob ? "entries" : "matches"]: [],
+      nextOffset: null,
+    };
+    const limited = render(name, input, {
+      ...page,
+      truncated: true,
+      scanLimited: true,
+    });
+    expect(limited.text()).toContain("Scan limit");
+    expect(limited.text()).not.toContain("No matches");
+    const empty = render(name, input, {
+      ...page,
+      truncated: false,
+      scanLimited: false,
+    });
+    expect(empty.text()).toContain("No matches");
+    expect(empty.text()).not.toContain("Scan limit");
+  },
+);
 it("does not display declined code or invent a snapshot in an older chat", () => {
   const declined = render(
     "project_write",

@@ -1,5 +1,7 @@
 //! File access for a single native folder selection. Model paths never reach ambient I/O.
 
+mod walk;
+
 use std::io::{self, Read, Write};
 use std::sync::Mutex;
 
@@ -56,48 +58,6 @@ impl Folder {
             created: meta.created().ok().map(|time| time.into_std()),
         };
         Ok(Self { root, identity })
-    }
-
-    pub(crate) fn list(&self, directory: &str) -> AppResult<Vec<String>> {
-        // Directory names returned by this tool may be fed straight back to it.
-        if directory.starts_with('/') {
-            return Err(denied());
-        }
-        let directory = directory.strip_suffix('/').unwrap_or(directory);
-        let dir = self.directory(directory)?;
-        let mut paths = Vec::new();
-        for entry in dir.entries().map_err(io_error)?.take(MAX_SCANNED) {
-            let name = entry.map_err(io_error)?.file_name();
-            let Some(name) = name.to_str().filter(|s| allowed_name(s)) else {
-                continue;
-            };
-            let meta = match dir.symlink_metadata(name) {
-                Ok(meta) => meta,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Err(e) => return Err(io_error(e)),
-            };
-            let is_dir = visible_dir(&meta);
-            if !is_dir && !regular_file(&meta) {
-                continue;
-            }
-            let mut path = if directory.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{directory}/{name}")
-            };
-            if path.len() > MAX_PATH_BYTES {
-                continue;
-            }
-            if is_dir {
-                path.push('/');
-            }
-            paths.push(path);
-            if paths.len() == MAX_ENTRIES {
-                break;
-            }
-        }
-        paths.sort_unstable();
-        Ok(paths)
     }
 
     pub(crate) fn read(&self, path: &str) -> AppResult<String> {
@@ -160,33 +120,6 @@ impl Folder {
         }
         Ok(())
     }
-
-    fn file_parent<'a>(&self, path: &'a str) -> AppResult<(Dir, &'a str)> {
-        if path.len() > MAX_PATH_BYTES || path.starts_with('/') {
-            return Err(denied());
-        }
-        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if !allowed_name(name) {
-            return Err(denied());
-        }
-        Ok((self.directory(parent)?, name))
-    }
-
-    fn directory(&self, path: &str) -> AppResult<Dir> {
-        if path.is_empty() {
-            return self.root.try_clone().map_err(io_error);
-        }
-        if path.len() > MAX_PATH_BYTES || !path.split('/').all(allowed_name) {
-            return Err(denied());
-        }
-        // NOFOLLOW applies only to the last component, so resolve one at a time.
-        let mut parts = path.split('/');
-        let mut dir = open_child_dir(&self.root, parts.next().ok_or_else(denied)?)?;
-        for part in parts {
-            dir = open_child_dir(&dir, part)?;
-        }
-        Ok(dir)
-    }
 }
 
 fn open_child_dir(parent: &Dir, name: impl AsRef<std::path::Path>) -> AppResult<Dir> {
@@ -202,7 +135,11 @@ fn open_child_dir(parent: &Dir, name: impl AsRef<std::path::Path>) -> AppResult<
     Ok(dir)
 }
 
-fn read_at(dir: &Dir, name: &str) -> AppResult<(String, Metadata)> {
+/// Read one basename in its pinned parent. Only policy loading may use .gitignore.
+pub(super) fn read_at(dir: &Dir, name: &str) -> AppResult<(String, Metadata)> {
+    if name.contains('/') || (name != ".gitignore" && !allowed_name(name)) {
+        return Err(denied());
+    }
     if !regular_file(&dir.symlink_metadata(name).map_err(io_error)?) {
         return Err(denied());
     }
@@ -415,6 +352,171 @@ mod tests {
         );
     }
 
+    fn walked(folder: &Folder, dir: &str) -> AppResult<Vec<String>> {
+        let mut files = Vec::new();
+        let limited = folder.walk(
+            dir,
+            || Ok(()),
+            |path, parent, name| {
+                assert_eq!(read_at(parent, name)?.0, folder.read(path)?);
+                files.push(path.to_owned());
+                Ok(true)
+            },
+        )?;
+        assert!(!limited);
+        Ok(files)
+    }
+
+    #[test]
+    fn nested_rules_apply_to_known_paths_subtrees_and_proposals() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        fs::create_dir_all(root.join("src/deep")).unwrap();
+        fs::create_dir_all(root.join("src/cache")).unwrap();
+        fs::create_dir(root.join("tests")).unwrap();
+        fs::write(root.join("tests/keep.log"), "excluded in this sibling").unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "\u{feff}*.log\r\n/cache/\nsrc/cache/\n!src/cache/keep\n/src/deep/root\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("src/.gitignore"),
+            "!keep.log\n/local\n/deep/local-only\n",
+        )
+        .unwrap();
+        fs::write(root.join("src/deep/.gitignore"), "keep.log\n!ok.log\n").unwrap();
+        for path in [
+            "keep.log",
+            "src/keep.log",
+            "src/local",
+            "src/cache/keep",
+            "src/deep/root",
+            "src/deep/local",
+            "src/deep/local-only",
+            "src/deep/keep.log",
+            "src/deep/ok.log",
+            "src/deep/drop.log",
+        ] {
+            fs::write(root.join(path), path).unwrap();
+        }
+        let expected = ["src/deep/local", "src/deep/ok.log", "src/keep.log"];
+        assert_eq!(walked(&folder, "").unwrap(), expected);
+        assert_eq!(walked(&folder, "src/").unwrap(), expected);
+        assert_eq!(walked(&folder, "src/deep").unwrap(), expected[..2]);
+        assert_eq!(folder.list("").unwrap(), ["src/", "tests/"]);
+        assert_eq!(folder.list("src").unwrap(), ["src/deep/", "src/keep.log"]);
+        assert_eq!(folder.list("src/deep").unwrap(), expected[..2]);
+        for path in ["src/cache", "src/cache/", "src//", "/", "../project"] {
+            assert!(folder.list(path).is_err(), "{path}");
+            assert!(walked(&folder, path).is_err(), "{path}");
+        }
+        for path in [
+            ".gitignore",
+            "keep.log",
+            "src/local",
+            "src/cache/keep",
+            "src/deep/root",
+            "src/deep/local-only",
+            "src/deep/keep.log",
+            "src/deep/drop.log",
+            "src//keep.log",
+        ] {
+            assert!(folder.read(path).is_err(), "{path}");
+        }
+        assert!(folder.check_new("src/new.log").is_err());
+        assert!(folder.apply("src/new.log", None, "new").is_err());
+        assert!(folder
+            .apply("src/local", Some("src/local"), "changed")
+            .is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("src/local")).unwrap(),
+            "src/local"
+        );
+    }
+
+    #[test]
+    fn walks_in_path_order_and_never_unignores_private_or_generated_files() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        fs::write(root.join(".gitignore"), "*\n!*\n").unwrap();
+        for dir in ["a", ".internal", "dist", "node_modules", "credentials"] {
+            fs::create_dir(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join("z"), dir).unwrap();
+        }
+        for path in [
+            "z",
+            "a/b",
+            "a.txt",
+            "a0",
+            "a/private.pem",
+            "a/.hidden",
+            "a/access-token.json",
+        ] {
+            fs::write(root.join(path), path).unwrap();
+        }
+        assert_eq!(
+            walked(&folder, "").unwrap(),
+            ["a.txt", "a/b", "a/z", "a0", "z"]
+        );
+        for dir in [".internal", "dist", "node_modules", "credentials"] {
+            assert!(walked(&folder, dir).is_err());
+        }
+    }
+
+    #[test]
+    fn walk_stops_across_levels_and_propagates_both_callback_errors() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        fs::create_dir(root.join("a")).unwrap();
+        for path in ["a/first", "a/second", "last"] {
+            fs::write(root.join(path), path).unwrap();
+        }
+        let mut seen = Vec::new();
+        assert!(!folder
+            .walk(
+                "",
+                || Ok(()),
+                |path, _, _| {
+                    seen.push(path.to_owned());
+                    Ok(false)
+                }
+            )
+            .unwrap());
+        assert_eq!(seen, ["a/first"]);
+        let cancelled = std::cell::Cell::new(false);
+        let result = folder.walk(
+            "",
+            || {
+                if cancelled.get() {
+                    Err(AppError::ChannelClosed)
+                } else {
+                    Ok(())
+                }
+            },
+            |_, _, _| {
+                assert!(!cancelled.replace(true));
+                Ok(true)
+            },
+        );
+        assert!(matches!(result, Err(AppError::ChannelClosed)));
+        let result = folder.walk("", || Ok(()), |_, _, _| Err(AppError::Io("visitor".into())));
+        assert!(matches!(result, Err(AppError::Io(message)) if message == "visitor"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_ignore_file_is_never_loaded_or_silently_bypassed() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        fs::write(tmp.path().join("outside"), "unrelated").unwrap();
+        fs::write(root.join("file"), "inside").unwrap();
+        std::os::unix::fs::symlink("../outside", root.join(".gitignore")).unwrap();
+        assert!(folder.list("").is_err());
+        assert!(folder.read("file").is_err());
+        assert!(walked(&folder, "").is_err());
+    }
+
     #[test]
     fn rejects_unsafe_paths_for_reads_creates_and_replacements() {
         let (tmp, folder) = project();
@@ -554,6 +656,8 @@ mod tests {
         symlink("..", root.join("parent")).unwrap();
         let _socket = UnixListener::bind(root.join("socket")).unwrap();
         assert_eq!(folder.list("").unwrap(), ["plain"]);
+        assert_eq!(walked(&folder, "").unwrap(), ["plain"]);
+        assert!(walked(&folder, "parent").is_err());
         assert!(folder.list("parent").is_err());
         for path in [
             "link",
@@ -575,6 +679,9 @@ mod tests {
         symlink(tmp.path(), &root).unwrap();
         assert!(Folder::open(root).is_err());
         assert_eq!(folder.read("plain").unwrap(), "inside");
+        fs::write(tmp.path().join("moved/.gitignore"), "plain\n").unwrap();
+        assert!(walked(&folder, "").unwrap().is_empty());
+        assert!(folder.read("plain").is_err());
         assert!(folder.read("outside").is_err());
     }
 

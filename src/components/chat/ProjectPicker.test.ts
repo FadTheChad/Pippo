@@ -12,12 +12,12 @@ vi.mock("../../composables/useProject", () => ({
       id: "grant",
       name: "notes",
       root: "/notes",
-      writable: true,
+      access: { writable: true, autoApply: false },
     })),
     busy: computed(() => false),
     restoreError: computed(() => undefined),
     disconnect,
-    setWritable: vi.fn(),
+    setAccess: vi.fn(),
   }),
 }));
 it("allows disconnect while a running chat waits for review", async () => {

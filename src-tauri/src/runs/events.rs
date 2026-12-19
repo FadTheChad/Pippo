@@ -6,6 +6,8 @@ use specta::Type;
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "event", rename_all = "camelCase")]
 pub enum StreamEvent {
+    /// The request is now visible to `cancel_message`, before any provider work.
+    Registered,
     TextDelta {
         text: String,
     },
@@ -97,6 +99,14 @@ impl From<FinalEvent> for NoteEvent {
 mod tests {
     use super::*;
     use serde_json::{json, to_value};
+
+    #[test]
+    fn registration_is_a_chat_control_event() {
+        assert_eq!(
+            to_value(StreamEvent::Registered).unwrap(),
+            json!({"event": "registered"})
+        );
+    }
 
     #[test]
     fn project_review_has_a_revision_scoped_payload() {

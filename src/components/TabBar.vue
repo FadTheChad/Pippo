@@ -1,19 +1,12 @@
 <script setup lang="ts">
 import type { ContextMenuItem } from "@nuxt/ui";
-import { useEventListener, useResizeObserver, useScroll } from "@vueuse/core";
-import {
-  computed,
-  nextTick,
-  onMounted,
-  onScopeDispose,
-  ref,
-  useTemplateRef,
-  watch,
-} from "vue";
+import { computed, useTemplateRef } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
 import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
 import { useLibrary } from "../composables/useLibrary";
+import { hasPendingReview } from "../composables/useProject";
+import { useTabStrip } from "../composables/useTabStrip";
 import { useTabs } from "../composables/useTabs";
 import type { Tab } from "../lib/tabs";
 
@@ -129,145 +122,30 @@ function menu(tab: Tab, i: number): ContextMenuItem[][] {
   ];
 }
 
-const els = new Map<string, HTMLElement>();
-function setEl(id: string, el: unknown) {
-  if (el instanceof HTMLElement) els.set(id, el);
-  else els.delete(id);
-}
-
-// Overflow: tabs shrink to their minimum width, then the strip scrolls.
 const scroller = useTemplateRef<HTMLElement>("scroller");
-const { arrivedState, measure } = useScroll(scroller);
-const fade = computed(() => {
-  const l = arrivedState.left ? "#000" : "transparent";
-  const r = arrivedState.right ? "#000" : "transparent";
-  const mask = `linear-gradient(to right, ${l}, #000 1.5rem, #000 calc(100% - 1.5rem), ${r})`;
-  return { maskImage: mask, WebkitMaskImage: mask };
-});
+const {
+  setEl,
+  fade,
+  onWheel,
+  focusId,
+  tabIndex,
+  onFocusOut,
+  onKeydown,
+  dragging,
+  displacement,
+  onPointerDown,
+} = useTabStrip(scroller, closable);
 
-onMounted(measure);
-useResizeObserver(scroller, () => measure());
-
-function onWheel(e: WheelEvent) {
-  const el = scroller.value;
-  if (!el || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
-  el.scrollLeft += e.deltaY;
+function awaitingReview(tab: Tab) {
+  return tab.kind === "chat" && hasPendingReview(tab.conversationId);
 }
 
-watch(
-  [activeTabId, () => tabs.value.length],
-  async () => {
-    await nextTick();
-    measure();
-    els
-      .get(activeTabId.value)
-      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  },
-  { flush: "post" },
-);
-
-// Roving focus: Tab lands on the focused (else active) tab, arrows move.
-const focusId = ref<string | null>(null);
-const tabIndex = (tab: Tab) =>
-  (focusId.value ?? activeTabId.value) === tab.id ? 0 : -1;
-
-function focusAt(i: number) {
-  const n = tabs.value.length;
-  const tab = tabs.value[(i + n) % n];
-  if (tab) els.get(tab.id)?.focus();
+function tabLabel(tab: Tab) {
+  if (awaitingReview(tab)) return `${title(tab)} · Awaiting review`;
+  if (tab.kind === "chat" && isStreaming(tab.conversationId))
+    return `${title(tab)} · Replying`;
+  return title(tab);
 }
-
-function onKeydown(e: KeyboardEvent, i: number) {
-  const tab = tabs.value[i];
-  if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
-    move(i, i + (e.key === "ArrowRight" ? 1 : -1));
-    void nextTick(() => els.get(tab.id)?.focus());
-  } else if (e.key === "ArrowRight") focusAt(i + 1);
-  else if (e.key === "ArrowLeft") focusAt(i - 1);
-  else if (e.key === "Home") focusAt(0);
-  else if (e.key === "End") focusAt(tabs.value.length - 1);
-  else if (e.key === "Enter" || e.key === " ") void activate(tab.id);
-  else if (e.key === "Delete" && closable(tab)) {
-    void closeTab(tab.id);
-    // closeTab updates the list synchronously; focus what took its place.
-    void nextTick(() => focusAt(Math.min(i, tabs.value.length - 1)));
-  } else return;
-  e.preventDefault();
-}
-
-function onFocusOut(e: FocusEvent) {
-  const root = e.currentTarget as HTMLElement;
-  if (!root.contains(e.relatedTarget as Node | null)) focusId.value = null;
-}
-
-// Drag reorder with pointer events: Tauri's native file-drop handler
-// swallows HTML drag and drop on Windows.
-const dragging = ref<string | null>(null);
-let drag: { id: string; x: number; offset: number } | null = null;
-const displacement = ref(0);
-let pointer = 0,
-  frame = 0;
-
-function onPointerDown(e: PointerEvent, tab: Tab) {
-  if (e.button !== 0) return;
-  void activate(tab.id);
-  if (tabs.value.length > 1) {
-    pointer = e.clientX;
-    drag = {
-      id: tab.id,
-      x: pointer,
-      offset:
-        pointer - (e.currentTarget as HTMLElement).getBoundingClientRect().left,
-    };
-  }
-}
-
-// Window listeners rather than pointer capture: reordering moves the
-// dragged node, which drops its capture.
-function track() {
-  frame = 0;
-  if (!drag || !scroller.value) return;
-  const strip = scroller.value.getBoundingClientRect();
-  const before = scroller.value.scrollLeft;
-  if (pointer < strip.left + 22) scroller.value.scrollLeft -= 8;
-  else if (pointer > strip.right - 22) scroller.value.scrollLeft += 8;
-  dragging.value = drag.id;
-  const from = tabs.value.findIndex((t) => t.id === drag?.id);
-  let to = from;
-  tabs.value.forEach((t, i) => {
-    const el = els.get(t.id);
-    if (i === from || !el) return;
-    const r = el.getBoundingClientRect();
-    const mid = r.left + r.width / 2;
-    if (i > from && pointer > mid) to = Math.max(to, i);
-    if (i < from && pointer < mid) to = Math.min(to, i);
-  });
-  if (to !== from) move(from, to);
-  const slot = els.get(drag.id)?.closest(".tab-slot");
-  if (slot)
-    displacement.value =
-      pointer - drag.offset - slot.getBoundingClientRect().left - 2;
-  if (to !== from || before !== scroller.value.scrollLeft)
-    frame = requestAnimationFrame(track);
-}
-useEventListener(window, "pointermove", (e: PointerEvent) => {
-  pointer = e.clientX;
-  if (!drag || frame || (Math.abs(pointer - drag.x) < 4 && !dragging.value))
-    return;
-  frame = requestAnimationFrame(track);
-});
-
-function endDrag() {
-  drag = null;
-  dragging.value = null;
-  cancelAnimationFrame(frame);
-  frame = 0;
-  displacement.value = 0;
-}
-onScopeDispose(endDrag);
-useEventListener(window, "pointerup", endDrag);
-useEventListener(window, "pointercancel", endDrag);
-useEventListener(window, "blur", endDrag);
 
 function onAuxClick(e: MouseEvent, tab: Tab) {
   if (e.button === 1 && closable(tab)) void closeTab(tab.id);
@@ -300,11 +178,11 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
               :id="`tab-${tab.id}`"
               :aria-controls="`panel-${tab.id}`"
               aria-haspopup="menu"
-              :aria-label="title(tab)"
+              :aria-label="tabLabel(tab)"
               :style="dragging===tab.id?{translate:`${displacement}px 0`}:undefined"
               :aria-selected="activeTabId === tab.id"
               :tabindex="tabIndex(tab)"
-              :title="title(tab)"
+              :title="tabLabel(tab)"
               class="tab flex h-full w-full min-w-0 items-center gap-2 pr-1 pl-3 text-xs"
               :class="{ dragging: dragging === tab.id }"
               @pointerdown="onPointerDown($event, tab)"
@@ -314,11 +192,16 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
               @focus="focusId = tab.id"
               @keydown="onKeydown($event, i)"
             >
+              <UIcon
+                v-if="awaitingReview(tab)"
+                name="i-lucide-file-clock"
+                class="size-3.5 shrink-0 text-warning"
+                aria-hidden="true"
+              />
               <span
-                v-if="tab.kind === 'chat' && isStreaming(tab.conversationId)"
+                v-else-if="tab.kind === 'chat' && isStreaming(tab.conversationId)"
                 class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
-                role="status"
-                aria-label="Replying"
+                aria-hidden="true"
               />
               <UIcon
                 v-else-if="tab.kind === 'library' || tab.kind === 'book'"

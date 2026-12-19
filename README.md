@@ -12,11 +12,15 @@ Pippo is a local-first desktop AI chat app with a PDF library and notes. Chats, 
 
 ## Working with a project
 
-Choose **Project off → Choose folder** in a chat. Pick a dedicated working directory, not your home folder. Pippo can list folders, read UTF-8 text files and search for literal text within a file. Try “List the chapters and find where the narrator first appears in chapter 2.” This is separate from book library access. The selected provider receives requested file content.
+Choose **Context → Choose folder** in a chat. If library access is already on, use **Project off** beside it. Pick a dedicated working directory, not your home folder. Pippo can list folders, read UTF-8 text files and search for literal text within a file. Try “List the chapters and find where the narrator first appears in chapter 2.” This is separate from book library access. The selected provider receives requested file content.
 
-Enable **Propose changes** to let the model prepare a new file or edit a file it has read. Pippo pauses in chat and shows the file path and diff. **Apply** writes that revision; **Decline** leaves the file alone. The model receives the outcome and can continue the same reply. If the file changed on disk, the write is refused. Stop or disconnect to cancel outstanding reviews. Folder access belongs to one chat and does not include shell commands or deletion.
+New folders are read-only. Open the folder in the composer and enable **Allow file changes** to create or edit files. **Auto-apply changes** is on by default for new folders: writes happen immediately and the diff stays in chat. Turn it off for **Apply** and **Decline** on each file. Pippo remembers both choices per chat. If the file changed on disk, the write is refused. Stop or disconnect to cancel pending work; this does not undo completed writes. Folder access does not include shell commands or deletion.
 
-Ask for several changes together, for example “Update the title, heading and footer in `index.html`, then update the stylesheet.” Pippo can group replacements in one file into a single diff. Each match must be unique in the original file and must not overlap another replacement. Review each file separately; declining a later file does not undo earlier approvals.
+Ask Pippo to find files by glob (`src/**/*.vue`), search across files with literal text or a regular expression, and read specific lines. Patterns are relative to the project root. Search results include paths, line numbers and surrounding text. If a scan hits its limit, narrow the folder or pattern. Pippo respects nested `.gitignore` rules and skips hidden files, dependency folders and build output.
+
+An applied edit stays in chat history even if the reply is stopped or fails. There is no default model-call cap. Set `PIPPO_MAX_MODEL_CALLS` to a positive integer to bound provider requests per reply, including the final answer. One request can contain several tool calls. Stop, context budgets and repeated or failing tool-round guards still apply.
+
+Ask for several changes together, for example “Update the title, heading and footer in `index.html`, then update the stylesheet.” Pippo can group replacements in one file into a single diff. Each match must be unique in the original file and must not overlap another replacement. In review mode, approve each file separately; declining a later file does not undo earlier approvals.
 
 Replies can continue past ten tool rounds. Pippo stops after three identical rounds with unchanged results or four consecutive rounds where every call failed. Longer runs can consume more provider tokens. **Stop** is available throughout; model context and file limits still apply.
 
@@ -24,7 +28,7 @@ Saved chats remember the folder and access mode across restarts. Disconnect to f
 
 Open **Thinking** beside Send to set the next reply’s reasoning effort. Pippo uses the model’s own levels when available. If none are listed, any provider can try **Off**, **Minimal**, **Low**, **Medium**, **High**, **Extra high** (`xhigh`) or **Max**. These unverified levels may be ignored or rejected. Off requests no reasoning; **Auto** sends no override. Each saved chat remembers your choice per provider profile and model, as well as unfinished prompt text.
 
-The status bar shows activity and message count. When the provider reports usage, it also shows input and output tokens for the latest model request in this session. The context meter compares input tokens with the model’s known input limit. It does not estimate unsent drafts or add multiple tool calls together.
+The status bar shows activity and message count. Open background activity to jump to another reply, a pending review, notes or imports. When the provider reports usage, it also shows input and output tokens for the latest model request in this session. The context meter compares input tokens with the model’s known input limit. It does not estimate unsent drafts or add multiple tool calls together.
 
 ## Reading and writing
 

@@ -9,12 +9,52 @@ use std::collections::HashMap;
 #[derive(Debug, Default)]
 pub struct RunRecord {
     pub parts: Vec<MessagePart>,
+    // Locally minted receipt IDs, never provider call IDs. These are the
+    // provisional receipts superseded by this ordered run on commit.
+    pub(crate) applied: Vec<String>,
     reasoning_open: bool,
     // Never serialize unreviewed input, including on interruption.
     project_inputs: HashMap<String, String>,
 }
 
 impl RunRecord {
+    pub(super) fn recover_applied(&mut self, path: &str, receipt: MessagePart) {
+        let MessagePart::Tool {
+            id: revision,
+            name: tool,
+            ..
+        } = &receipt
+        else {
+            unreachable!()
+        };
+        self.applied.push(revision.clone());
+        // Rig emits all calls before the ordered results. Keep the original
+        // slot even when an earlier, still-pending sibling held this result up.
+        for part in &mut self.parts {
+            let MessagePart::Tool {
+                id,
+                name,
+                result: None,
+                ..
+            } = part
+            else {
+                continue;
+            };
+            if name == tool
+                && self
+                    .project_inputs
+                    .get(id)
+                    .and_then(|input| serde_json::from_str::<Value>(input).ok())
+                    .is_some_and(|input| input["path"] == path)
+            {
+                self.project_inputs.remove(id);
+                *part = receipt;
+                return;
+            }
+        }
+        self.parts.push(receipt);
+    }
+
     /// Folds one forwarded event into the record.
     pub fn push(&mut self, event: &StreamEvent) {
         match event {
@@ -112,22 +152,29 @@ fn project_details(
     }
     let mut input: Value = serde_json::from_str(arguments).ok()?;
     let mut receipt: Value = serde_json::from_str(result).ok()?;
-    let page = match name {
-        "project_read" => receipt["text"].is_string(),
-        "project_list" => receipt["entries"].is_array(),
-        "project_search" => receipt["matches"].is_array(),
-        "project_edit" | "project_write" => false,
+    let parameters: &[&str] = match name {
+        "project_read" if receipt["text"].is_string() => {
+            &["path", "offset", "limit", "startLine", "endLine"]
+        }
+        "project_list" if receipt["entries"].is_array() => &["dir", "offset"],
+        "project_glob" if receipt["entries"].is_array() => &["pattern", "dir", "offset"],
+        "project_search" if receipt["matches"].is_array() => &["path", "query", "offset"],
+        "project_grep" if receipt["matches"].is_array() => &[
+            "query",
+            "dir",
+            "pattern",
+            "offset",
+            "regex",
+            "caseSensitive",
+            "context",
+        ],
+        "project_edit" | "project_write" => &[],
         _ => return None,
     };
-    if page {
-        input.as_object_mut()?.retain(|key, _| match key.as_str() {
-            "offset" => true,
-            "dir" => name == "project_list",
-            "path" => name != "project_list",
-            "limit" => name == "project_read",
-            "query" => name == "project_search",
-            _ => false,
-        });
+    if !parameters.is_empty() {
+        input
+            .as_object_mut()?
+            .retain(|key, _| parameters.contains(&key.as_str()));
         return Some((input.to_string(), result.to_owned()));
     }
     let path = receipt["path"].as_str()?;
@@ -137,7 +184,10 @@ fn project_details(
     let status = receipt["status"].as_str()?;
     let applied = receipt["applied"].as_bool()?;
     let saved = match (status, applied, name) {
-        ("applied", true, "project_edit") => {
+        ("applied", true, "project_write") if receipt["created"] == true => {
+            json!({"path":path,"content":input["content"].as_str()?})
+        }
+        ("applied", true, "project_edit" | "project_write") => {
             // The numbered context already holds the reviewed changes. Avoid
             // duplicating every replacement in the saved tool input.
             if !receipt["context"].is_object() {
@@ -145,15 +195,12 @@ fn project_details(
             }
             json!({"path":path})
         }
-        ("applied", true, "project_write") => {
-            json!({"path":path,"content":input["content"].as_str()?})
-        }
         ("declined" | "conflict", false, _) => json!({"path":path}),
         _ => return None,
     };
     let created = applied && name == "project_write" && receipt["created"] == true;
     let mut decision = json!({"path":path,"status":status,"applied":applied,"created":created});
-    if applied && name == "project_edit" && receipt["context"].is_object() {
+    if applied && !created && receipt["context"].is_object() {
         decision["context"] = receipt["context"].take();
     }
     Some((saved.to_string(), decision.to_string()))
@@ -253,6 +300,21 @@ mod tests {
                 json!({"path":"a","offset":4,"startLine":2,"text":"a\r\n","nextOffset":7,"truncated":true}),
             ),
             (
+                "project_read",
+                json!({"path":"a","startLine":15,"endLine":16}),
+                json!({"path":"a","startLine":15,"text":"one\ntwo\n","nextOffset":null,"truncated":false}),
+            ),
+            (
+                "project_glob",
+                json!({"dir":"src","pattern":"**/*.rs","offset":3}),
+                json!({"dir":"src","pattern":"**/*.rs","entries":["src/a.rs"],"truncated":true,"nextOffset":4,"scanLimited":false}),
+            ),
+            (
+                "project_grep",
+                json!({"dir":"src","query":"fn .*","pattern":"*.rs","offset":1,"regex":true,"caseSensitive":false,"context":2}),
+                json!({"dir":"src","query":"fn .*","pattern":"*.rs","matches":[{"path":"src/a.rs","line":3,"snippet":"fn a() {}","offset":10}],"truncated":true,"nextOffset":null,"scanLimited":true}),
+            ),
+            (
                 "project_list",
                 json!({"dir":"src/","offset":1}),
                 json!({"dir":"src","entries":["src/a"],"nextOffset":null,"truncated":false}),
@@ -266,6 +328,13 @@ mod tests {
         for &(name, ref args, ref page) in &pages {
             let mut input = args.clone();
             input["extra"] = json!("secret");
+            if matches!(name, "project_glob" | "project_grep") {
+                input["path"] = json!("secret");
+                input["startLine"] = json!(8);
+            }
+            if name == "project_glob" {
+                input["query"] = json!("secret");
+            }
             record.push(&StreamEvent::ToolCall {
                 id: name.into(),
                 name: name.into(),
@@ -335,6 +404,24 @@ mod tests {
             serde_json::from_str::<Value>(arguments).unwrap(),
             json!({"path":"index.html"})
         );
+    }
+
+    #[test]
+    fn a_full_replacement_keeps_only_the_numbered_diff() {
+        let receipt = json!({"status":"applied","applied":true,"created":false,"path":"a",
+            "context":{"before":"initial\n","after":"changed\n","startLine":17}});
+        let (input, saved) = project_details(
+            "project_write",
+            r#"{"path":"a","content":"entire file"}"#,
+            &receipt.to_string(),
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&input).unwrap(),
+            json!({"path":"a"})
+        );
+        assert_eq!(serde_json::from_str::<Value>(&saved).unwrap(), receipt);
     }
 
     #[test]

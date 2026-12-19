@@ -1,6 +1,7 @@
-//! In-memory folder capabilities. Tool calls can only prepare changes. Applying a
-//! specific reviewed revision is a separate desktop command, never a Rig tool.
+//! In-memory folder capabilities. Only a writable grant can apply a revision,
+//! automatically or after a decision on the exact pending change.
 use super::project_files::{Folder, FolderIdentity, MAX_BYTES};
+use super::project_tools::AppliedEdits;
 use crate::{
     db::repo::new_id,
     error::{AppError, AppResult},
@@ -9,7 +10,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::PathBuf,
     sync::{Arc, Mutex},
 };
@@ -17,6 +18,30 @@ use tokio::sync::oneshot;
 
 const MAX_CHANGES: usize = 12;
 const MAX_SNAPSHOTS: usize = 32;
+// A bounded recency queue protects memory without making long turns unreadable.
+// Evicted files must be read again before an edit can be proposed.
+#[derive(Default)]
+struct Snapshots(VecDeque<(String, String)>);
+impl Snapshots {
+    fn remove(&mut self, path: &str) {
+        if let Some(i) = self.0.iter().position(|(key, _)| key == path) {
+            self.0.remove(i);
+        }
+    }
+    fn insert(&mut self, path: &str, text: String) {
+        self.remove(path);
+        if self.0.len() == MAX_SNAPSHOTS {
+            self.0.pop_front();
+        }
+        self.0.push_back((path.into(), text));
+    }
+    fn get(&self, path: &str) -> Option<&String> {
+        self.0
+            .iter()
+            .find(|(key, _)| key == path)
+            .map(|(_, body)| body)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -32,12 +57,20 @@ pub struct ProjectChange {
     pub after: String,
     pub revision: String,
 }
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectAccess {
+    pub writable: bool,
+    // A missing permission must never remove an existing review requirement.
+    #[serde(default)]
+    pub auto_apply: bool,
+}
 #[derive(Serialize, Type)]
 pub struct ProjectInfo {
     pub id: String,
     pub name: String,
     pub root: String,
-    pub writable: bool,
+    pub access: ProjectAccess,
 }
 
 // Only the native folder choice and mode are durable. Handles, review state and
@@ -46,7 +79,8 @@ pub struct ProjectInfo {
 struct Bookmark<P> {
     root: P,
     identity: FolderIdentity,
-    writable: bool,
+    #[serde(flatten)]
+    access: ProjectAccess,
 }
 
 struct Project {
@@ -59,7 +93,7 @@ struct Project {
 struct State {
     owner: Option<String>,
     provisional: bool,
-    writable: bool,
+    access: ProjectAccess,
     revoked: bool,
     epoch: u64,
     // Key by the opaque revision, never by a model-supplied path or call id.
@@ -67,10 +101,12 @@ struct State {
 }
 struct Pending {
     change: ProjectChange,
+    edit: Option<serde_json::Value>,
+    applied: AppliedEdits,
     sender: oneshot::Sender<AppResult<ReviewOutcome>>,
     cancel: CancelFlag,
     closed: CancelFlag,
-    reads: Arc<Mutex<HashMap<String, String>>>,
+    reads: Arc<Mutex<Snapshots>>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReviewOutcome {
@@ -88,6 +124,23 @@ impl ReviewOutcome {
     }
 }
 impl Project {
+    fn apply(
+        &self,
+        state: &State,
+        change: ProjectChange,
+        edit: Option<serde_json::Value>,
+        reads: &Mutex<Snapshots>,
+        applied: &AppliedEdits,
+    ) -> AppResult<Receipt> {
+        let owner = state.owner.clone().ok_or_else(disconnected)?;
+        let result = self
+            .folder
+            .apply(&change.path, change.before.as_deref(), &change.after);
+        reads.lock().unwrap().remove(&change.path);
+        result?;
+        // Publish before releasing the state lock, even if the stream ends mid-batch.
+        Ok((owner, applied.record(change, edit)))
+    }
     fn info(&self, state: &State) -> ProjectInfo {
         ProjectInfo {
             id: self.id.clone(),
@@ -98,7 +151,7 @@ impl Project {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            writable: state.writable,
+            access: state.access,
         }
     }
 }
@@ -111,6 +164,30 @@ fn invalid(message: &str) -> AppError {
 fn disconnected() -> AppError {
     invalid("Project disconnected. Attach the folder again.")
 }
+// Serialize permission changes, deletion and finalizing a reply with the file + receipt handoff.
+pub(crate) static BOOKMARKS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+type Receipt = (String, crate::db::models::MessagePart);
+
+pub(crate) async fn commit_change(
+    db: &toasty::Db,
+    write: impl FnOnce() -> AppResult<Option<Receipt>> + Send + 'static,
+) -> AppResult<()> {
+    let _guard = BOOKMARKS.lock().await;
+    let applied = tokio::task::spawn_blocking(write)
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))??;
+    if let Some((chat, receipt)) = applied {
+        crate::db::repo::record_project_change(db, &chat, receipt)
+            .await
+            .map_err(|e| {
+                AppError::Database(format!(
+                    "The change was applied, but its chat record could not be saved: {e}"
+                ))
+            })?;
+    }
+    Ok(())
+}
 impl Projects {
     pub(crate) fn attach(&self, root: PathBuf, context: &str) -> AppResult<ProjectInfo> {
         if root.parent().is_none() || !root.is_absolute() {
@@ -121,7 +198,10 @@ impl Projects {
             root,
             folder,
             (!context.starts_with("new:")).then(|| context.to_owned()),
-            false,
+            ProjectAccess {
+                writable: false,
+                auto_apply: true,
+            },
         )
     }
 
@@ -134,7 +214,7 @@ impl Projects {
                 "The saved folder has changed. Select it again to allow access.",
             ));
         }
-        self.register(saved.root, folder, Some(owner), saved.writable)
+        self.register(saved.root, folder, Some(owner), saved.access)
     }
 
     fn register(
@@ -142,11 +222,11 @@ impl Projects {
         root: PathBuf,
         folder: Folder,
         owner: Option<String>,
-        writable: bool,
+        access: ProjectAccess,
     ) -> AppResult<ProjectInfo> {
         let state = State {
             owner,
-            writable,
+            access,
             ..State::default()
         };
         let project = Project {
@@ -184,12 +264,12 @@ impl Projects {
         self.find(id).ok()?.state.lock().unwrap().owner.clone()
     }
 
-    pub(crate) fn bookmark(&self, id: &str, writable: Option<bool>) -> AppResult<String> {
+    pub(crate) fn bookmark(&self, id: &str, access: Option<ProjectAccess>) -> AppResult<String> {
         let project = self.find(id)?;
         let bookmark = Bookmark {
             root: project.root.as_path(),
             identity: project.folder.identity,
-            writable: writable.unwrap_or_else(|| project.state.lock().unwrap().writable),
+            access: access.unwrap_or_else(|| project.state.lock().unwrap().access),
         };
         serde_json::to_string(&bookmark).map_err(|e| AppError::Invalid(e.to_string()))
     }
@@ -232,15 +312,15 @@ impl Projects {
         });
     }
 
-    pub(crate) fn access(&self, id: &str, writable: bool) -> AppResult<ProjectInfo> {
+    pub(crate) fn access(&self, id: &str, access: ProjectAccess) -> AppResult<ProjectInfo> {
         let project = self.find(id)?;
         let mut state = project.state.lock().unwrap();
         if state.revoked {
             return Err(disconnected());
         }
-        if state.writable != writable {
+        if state.access != access {
             state.epoch += 1;
-            state.writable = writable;
+            state.access = access;
             // Dropping the senders wakes all the affected tools with a conflict.
             state.pending.clear();
         }
@@ -262,21 +342,27 @@ impl Projects {
         }
         state.provisional = false;
         let epoch = state.epoch;
-        let writable = state.writable;
+        let access = state.access;
         drop(state);
         Ok(Grant {
             project,
             cancel,
             epoch,
-            writable,
+            access,
             closed: CancelFlag::default(),
             reads: Default::default(),
+            applied: AppliedEdits::default(),
         })
     }
-    pub(crate) fn resolve(&self, id: &str, revision: &str, apply: bool) -> AppResult<()> {
+    pub(crate) fn resolve(
+        &self,
+        id: &str,
+        revision: &str,
+        apply: bool,
+    ) -> AppResult<Option<(String, crate::db::models::MessagePart)>> {
         let project = self.find(id)?;
         let mut state = project.state.lock().unwrap();
-        if state.revoked || !state.writable {
+        if state.revoked || !state.access.writable || state.access.auto_apply {
             return Err(disconnected());
         }
         let pending = state
@@ -289,29 +375,30 @@ impl Projects {
         {
             return Err(invalid("This review has ended."));
         }
-        // Serialize the permission check and the compare-and-replace with revocation.
-        // A failed write consumes this revision too: wake Rig AND return the IPC error.
-        let change = pending.change;
         let result = if apply {
-            let result =
-                project
-                    .folder
-                    .apply(&change.path, change.before.as_deref(), &change.after);
-            pending.reads.lock().unwrap().remove(&change.path);
-            result.map(|()| ReviewOutcome::Applied)
+            project
+                .apply(
+                    &state,
+                    pending.change,
+                    pending.edit,
+                    &pending.reads,
+                    &pending.applied,
+                )
+                .map(Some)
         } else {
-            Ok(ReviewOutcome::Declined)
+            Ok(None)
         };
         drop(state);
         // Report the specific cause to the waiting tool as well as the UI.
         let outcome = match &result {
-            Ok(outcome) => Ok(*outcome),
+            Ok(Some(_))=>Ok(ReviewOutcome::Applied),
+            Ok(None)=>Ok(ReviewOutcome::Declined),
             Err(AppError::Invalid(reason)) => Err(invalid(reason)),
             Err(AppError::NotFound(_)) => Err(invalid("File or parent folder no longer exists. Check the path with project_list.")),
             Err(_) => Err(invalid("Could not save the approved change. Check file permissions and available disk space, then use project_read to verify the file.")),
         };
         let _ = pending.sender.send(outcome);
-        result.map(|_| ())
+        result
     }
 }
 
@@ -321,9 +408,10 @@ pub(crate) struct Grant {
     project: Arc<Project>,
     cancel: CancelFlag,
     epoch: u64,
-    writable: bool,
+    access: ProjectAccess,
     closed: CancelFlag,
-    reads: Arc<Mutex<HashMap<String, String>>>,
+    reads: Arc<Mutex<Snapshots>>,
+    pub(super) applied: AppliedEdits,
 }
 
 /// Owned by the stream, not the agent. Even tools outliving a failed stream lose access.
@@ -359,7 +447,35 @@ impl Drop for ReviewGuard<'_> {
 
 impl Grant {
     pub(crate) fn writable(&self) -> bool {
-        self.writable
+        self.access.writable
+    }
+    pub(super) fn auto_apply(&self) -> bool {
+        self.access.writable && self.access.auto_apply
+    }
+    pub(super) async fn apply_automatically(
+        &self,
+        db: toasty::Db,
+        change: ProjectChange,
+        edit: Option<serde_json::Value>,
+    ) -> AppResult<ReviewOutcome> {
+        let grant = self.clone();
+        // Once a write starts its receipt must finish even if Rig drops this future.
+        tokio::spawn(async move {
+            commit_change(&db, move || {
+                let state = grant.state()?;
+                if !grant.auto_apply() {
+                    return Err(invalid("Automatic edits are not enabled for this folder."));
+                }
+                grant
+                    .project
+                    .apply(&state, change, edit, &grant.reads, &grant.applied)
+                    .map(Some)
+            })
+            .await
+        })
+        .await
+        .map_err(|e| AppError::Io(e.to_string()))??;
+        Ok(ReviewOutcome::Applied)
     }
 
     pub(crate) fn review_scope(&self) -> ReviewScope {
@@ -369,13 +485,14 @@ impl Grant {
     pub(crate) async fn review(
         &self,
         change: ProjectChange,
+        edit: Option<serde_json::Value>,
         send: impl FnOnce(ProjectChange) -> AppResult<()>,
     ) -> AppResult<ReviewOutcome> {
         let (sender, receiver) = oneshot::channel();
         {
             let mut state = self.state()?;
-            if !state.writable {
-                return Err(invalid("This project is read-only."));
+            if !state.access.writable || state.access.auto_apply {
+                return Err(invalid("This folder is not in review mode."));
             }
             if state.pending.len() >= MAX_CHANGES {
                 return Err(invalid("Review pending changes first."));
@@ -388,6 +505,8 @@ impl Grant {
                 change.revision.clone(),
                 Pending {
                     change: change.clone(),
+                    edit,
+                    applied: self.applied.clone(),
                     sender,
                     cancel: self.cancel.clone(),
                     closed: self.closed.clone(),
@@ -427,6 +546,17 @@ impl Grant {
         }
         Ok(state)
     }
+    pub(super) fn walk(
+        &self,
+        dir: &str,
+        visit: impl FnMut(&str, &cap_std::fs::Dir, &str) -> AppResult<bool>,
+    ) -> AppResult<bool> {
+        let check = || self.state().map(drop);
+        check()?;
+        let limited = self.project.folder.walk(dir, check, visit)?;
+        check()?;
+        Ok(limited)
+    }
     pub(crate) fn list(&self, dir: &str) -> AppResult<Vec<String>> {
         drop(self.state()?);
         let names = self.project.folder.list(dir)?;
@@ -437,12 +567,8 @@ impl Grant {
         drop(self.state()?);
         let body = self.project.folder.read(path)?;
         drop(self.state()?);
-        if self.writable {
-            let mut reads = self.reads.lock().unwrap();
-            if reads.len() >= MAX_SNAPSHOTS && !reads.contains_key(path) {
-                return Err(invalid("Read limit reached. Start a new turn."));
-            }
-            reads.insert(path.into(), body.clone());
+        if self.writable() {
+            self.reads.lock().unwrap().insert(path, body.clone());
         }
         Ok(body)
     }
@@ -509,7 +635,7 @@ impl Grant {
         build: impl FnOnce(Option<&str>) -> AppResult<String>,
     ) -> AppResult<ProjectChange> {
         drop(self.state()?);
-        if !self.writable {
+        if !self.writable() {
             return Err(invalid("This project is read-only."));
         }
         let before = self.reads.lock().unwrap().get(path).cloned();
@@ -535,6 +661,25 @@ impl Grant {
     }
 }
 
+// A full replacement has no selected range. Trim identical complete lines
+// without allocating a line table or splitting a UTF-8 character / CRLF pair.
+pub(super) fn write_context(before: &str, after: &str) -> serde_json::Value {
+    let at: usize = before
+        .split_inclusive('\n')
+        .zip(after.split_inclusive('\n'))
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len())
+        .sum();
+    let same: usize = before[at..]
+        .split_inclusive('\n')
+        .rev()
+        .zip(after[at..].split_inclusive('\n').rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(line, _)| line.len())
+        .sum();
+    edit_context(before, after, at, before.len() - at - same)
+}
+
 // Anchor the window at the validated match, not a diff that can slide across
 // repeated lines. Both sides share the unchanged prefix and suffix, even when
 // a replacement splits or joins lines. Keep the original terminators intact.
@@ -549,8 +694,8 @@ fn edit_context(before: &str, after: &str, at: usize, old_len: usize) -> serde_j
     let end = at + old_len;
     let suffix = &before[end..];
     let new_end = after.len() - suffix.len();
-    let complete =
-        before[..end].ends_with('\n') && (new_end == 0 || after[..new_end].ends_with('\n'));
+    let complete = (end == 0 || before[..end].ends_with('\n'))
+        && (new_end == 0 || after[..new_end].ends_with('\n'));
     let keep = suffix
         .match_indices('\n')
         .nth(SURROUNDING - usize::from(complete))
@@ -575,7 +720,15 @@ mod tests {
         let reader = projects.grant(&id, "chat", CancelFlag::default()).unwrap();
         assert!(reader.propose("new.md", "abc".into()).is_err());
         assert!(projects.grant(&id, "other", CancelFlag::default()).is_err());
-        let info = projects.access(&id, true).unwrap();
+        let info = projects
+            .access(
+                &id,
+                ProjectAccess {
+                    writable: true,
+                    auto_apply: false,
+                },
+            )
+            .unwrap();
         assert!(serde_json::to_value(info).unwrap().get("changes").is_none());
         assert!(reader.list("").is_err());
         let grant = projects.grant(&id, "chat", CancelFlag::default()).unwrap();
@@ -590,7 +743,7 @@ mod tests {
         let (sent, received) = oneshot::channel();
         let task = tokio::spawn(async move {
             grant
-                .review(change, |preview| {
+                .review(change, None, |preview| {
                     sent.send(preview).map_err(|_| AppError::ChannelClosed)
                 })
                 .await
@@ -607,6 +760,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn more_than_32_reads_evicts_old_edit_authority_until_reread() {
+        let (dir, _, grant) = writable();
+        for i in 0..=MAX_SNAPSHOTS {
+            let name = format!("part{i}.rs");
+            fs::write(dir.path().join(&name), "old").unwrap();
+            assert_eq!(grant.read(&name).unwrap(), "old");
+        }
+        assert!(grant.propose("part0.rs", "new".into()).is_err());
+        grant.read("part0.rs").unwrap();
+        assert_eq!(
+            grant
+                .propose("part0.rs", "new".into())
+                .unwrap()
+                .before
+                .as_deref(),
+            Some("old")
+        );
+    }
     #[test]
     fn inline_edit_preserves_repeated_neighbors_and_crlf() {
         let (dir, _, grant) = writable();
@@ -652,7 +824,7 @@ mod tests {
         let task = start(&grant, first).await;
         let (second, _) = grant.edit("story.md", &[replace("two", "four")]).unwrap();
         assert!(grant
-            .review(second, |_| panic!("duplicate preview"))
+            .review(second, None, |_| panic!("duplicate preview"))
             .await
             .is_err());
         projects.resolve(id, &stale, false).unwrap();
@@ -673,9 +845,9 @@ mod tests {
             .edit("story.md", &[replace("edit", "revision")])
             .unwrap();
         let outcome = grant
-            .review(third, |change| {
+            .review(third, None, |change| {
                 assert_eq!(change.before.as_deref(), Some("user edit"));
-                projects.resolve(id, &change.revision, true)
+                projects.resolve(id, &change.revision, true).map(|_| ())
             })
             .await
             .unwrap();
@@ -749,7 +921,7 @@ mod tests {
                 "stream" => drop(scope),
                 "task" => task.abort(),
                 "access" => {
-                    projects.access(id, false).unwrap();
+                    projects.access(id, ProjectAccess::default()).unwrap();
                 }
                 "disconnect" => projects.disconnect(id),
                 _ => projects.forget("chat"),
@@ -777,7 +949,9 @@ mod tests {
         let revision = first.revision.clone();
         let waiting = start(&grant, first).await;
         let second = grant.propose("two.txt", "two".into()).unwrap();
-        let result = grant.review(second, |_| Err(AppError::ChannelClosed)).await;
+        let result = grant
+            .review(second, None, |_| Err(AppError::ChannelClosed))
+            .await;
         assert!(matches!(result, Err(AppError::ChannelClosed)));
         scope.channel_closed().await;
         assert!(projects

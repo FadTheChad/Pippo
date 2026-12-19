@@ -444,6 +444,91 @@ describe("TauriChatTransport", () => {
     expect(cancelMessageMock).toHaveBeenCalledTimes(1);
   });
 
+  it("finishes a pre-aborted send without starting or cancelling native work", async () => {
+    const transport = new TauriChatTransport(
+      () => "c",
+      () => MODEL,
+    );
+    const stream = await transport.sendMessages({
+      messages: messages(),
+      abortSignal: AbortSignal.abort(),
+    });
+    expect((await collect(stream)).chunks).toMatchObject([
+      { type: "start" },
+      { type: "finish", finishReason: "other" },
+    ]);
+    await transport.persisted;
+    expect(sendMessageMock).not.toHaveBeenCalled();
+    expect(cancelMessageMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["abort", "reader"])(
+    "replays early %s cancellation once on registration while invoke is stalled",
+    async (source) => {
+      const command = deferred<SendResult>();
+      sendMessageMock.mockReturnValue(command.promise);
+      const abort = new AbortController();
+      const title = vi.fn();
+      const transport = new TauriChatTransport(
+        () => "c",
+        () => MODEL,
+        title,
+      );
+      const stream = await transport.sendMessages({
+        messages: messages(),
+        abortSignal: abort.signal,
+      });
+      const requestId = sendMessageMock.mock.calls[0][0].requestId;
+      if (source === "reader") await stream.cancel();
+      abort.abort();
+      expect(cancelMessageMock.mock.calls).toEqual([[requestId]]);
+      const persisted = vi.fn();
+      void transport.persisted.then(persisted);
+      channel().onmessage({ event: "registered" });
+      channel().onmessage({ event: "registered" });
+      channel().onmessage({ event: "titleUpdated", title: "late" });
+      channel().onmessage({ event: "textDelta", text: "late" });
+      expect(cancelMessageMock.mock.calls).toEqual([[requestId], [requestId]]);
+      expect(title).not.toHaveBeenCalled();
+      const { chunks } = await collect(stream);
+      expect(chunks.map((c) => c.type)).toEqual(
+        source === "reader" ? [] : ["start", "finish"],
+      );
+      expect(persisted).not.toHaveBeenCalled();
+      channel().onmessage({ event: "cancelled" });
+      await transport.persisted;
+      command.resolve(OK);
+    },
+  );
+
+  it("stops a registered request without a first token and ignores abort after completion", async () => {
+    const transport = new TauriChatTransport(
+      () => "c",
+      () => MODEL,
+    );
+    for (const finished of [false, true]) {
+      const command = deferred<SendResult>();
+      sendMessageMock.mockReturnValue(command.promise);
+      const abort = new AbortController();
+      const stream = await transport.sendMessages({
+        messages: messages(),
+        abortSignal: abort.signal,
+      });
+      channel().onmessage({ event: "registered" });
+      if (finished) channel().onmessage({ event: "done" });
+      abort.abort();
+      expect((await collect(stream)).chunks).toMatchObject([
+        { type: "start" },
+        { type: "finish", finishReason: finished ? "stop" : "other" },
+      ]);
+      command.resolve(OK);
+      await transport.persisted;
+    }
+    expect(cancelMessageMock.mock.calls).toEqual([
+      [sendMessageMock.mock.calls[0][0].requestId],
+    ]);
+  });
+
   it("preserves typed notConfigured command errors", async () => {
     sendMessageMock.mockImplementation(async (...args) => {
       args[1].onmessage({

@@ -122,7 +122,7 @@ async function rename(id: string, title: string) {
   if (!t) return;
   const r = await commands.renameConversation(id, t);
   if (r.status === "error") notifyError("Could not rename", r.error);
-  else patch(id, { title: t });
+  else patch(id, { title: r.data });
 }
 
 async function togglePin(id: string) {

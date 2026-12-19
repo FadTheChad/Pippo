@@ -1,5 +1,8 @@
 import { expect, it, vi } from "vitest";
-import { commands, type ProjectInfo } from "../bindings";
+import {
+  commands,
+  type ProjectInfo_Serialize as ProjectInfo,
+} from "../bindings";
 import {
   forgetProject,
   projectId,
@@ -25,8 +28,39 @@ const folder: ProjectInfo = {
   id: "grant",
   name: "Manuscript",
   root: "/books/Manuscript",
-  writable: false,
+  access: { writable: false, autoApply: true },
 };
+it("does not open a review for an automatic project and preserves its policy on failed changes", async () => {
+  const state = useProject(() => "auto");
+  vi.mocked(commands.attachProject).mockResolvedValueOnce({
+    status: "ok",
+    data: folder,
+  });
+  await state.attach();
+  vi.mocked(commands.projectAccess).mockResolvedValueOnce({
+    status: "ok",
+    data: { ...folder, access: { writable: true, autoApply: true } },
+  });
+  await state.setAccess({ writable: true });
+  expect(commands.projectAccess).toHaveBeenLastCalledWith("grant", {
+    writable: true,
+    autoApply: true,
+  });
+  receiveReview("auto", "grant", {
+    revision: "unexpected",
+    path: "file",
+    before: null,
+    after: "text",
+  });
+  expect(state.reviews.value).toEqual([]);
+  vi.mocked(commands.projectAccess).mockResolvedValueOnce({
+    status: "error",
+    error: { kind: "database", message: "locked" },
+  });
+  await state.setAccess({ autoApply: false });
+  expect(state.project.value?.access.autoApply).toBe(true);
+  await state.disconnect();
+});
 it("binds a draft to the created conversation and approves the exact reviewed revision", async () => {
   let key = "new:page";
   const state = useProject(() => key);
@@ -39,12 +73,12 @@ it("binds a draft to the created conversation and approves the exact reviewed re
   expect(projectId(key)).toBeNull();
   expect(projectId("other")).toBeNull();
   key = "chat";
-  const writable = { ...folder, writable: true };
+  const writable = { ...folder, access: { writable: true, autoApply: false } };
   vi.mocked(commands.projectAccess).mockResolvedValueOnce({
     status: "ok",
     data: writable,
   });
-  await state.setWritable(true);
+  await state.setAccess({ writable: true, autoApply: false });
   const change = {
     path: "one.txt",
     before: "draft",
@@ -81,10 +115,10 @@ it("restores only the matching conversation and clears a missing folder explicit
   const state = useProject(() => "saved");
   vi.mocked(commands.restoreProject).mockResolvedValueOnce({
     status: "ok",
-    data: { ...folder, writable: true },
+    data: { ...folder, access: { writable: true, autoApply: false } },
   });
   await restoreProject("saved");
-  expect(state.project.value?.writable).toBe(true);
+  expect(state.project.value?.access.writable).toBe(true);
   expect(projectId("other")).toBeNull();
   await state.disconnect();
   vi.mocked(commands.restoreProject).mockRejectedValueOnce(new Error("Moved"));

@@ -12,7 +12,7 @@ use crate::error::{AppError, AppResult};
 
 const READ_MAX_CHARS: usize = 20_000;
 const SEARCH_LIMIT: usize = 10;
-const LIST_LIMIT: usize = 8;
+pub(super) const LIST_LIMIT: usize = 8;
 const SNIPPET_BEFORE_CHARS: usize = 80;
 const SNIPPET_AFTER_CHARS: usize = 160;
 

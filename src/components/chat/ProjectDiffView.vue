@@ -44,6 +44,14 @@ const digits = computed(() =>
   Math.max(2, String(start.value + rows.value.length).length),
 );
 const { copy, copied } = useClipboard();
+const pathClipboard = useClipboard();
+async function copyPath() {
+  try {
+    await pathClipboard.copy(props.change.path);
+  } catch (e) {
+    notifyError("Could not copy path", e);
+  }
+}
 async function copyCode() {
   try {
     await copy(props.change.after);
@@ -80,7 +88,7 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
     <header class="flex items-center gap-1 bg-muted/60 pr-2">
       <button
         type="button"
-        class="group flex min-w-0 flex-1 items-center gap-2 px-3 py-2.5 text-left text-xs hover:bg-elevated/50"
+        class="group flex min-w-0 flex-1 flex-wrap items-center gap-2 px-3 py-2.5 text-left text-xs hover:bg-elevated/50"
         :aria-expanded="open"
         @click="toggle"
       >
@@ -94,7 +102,8 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
         >
         <span
           :title="change.path"
-          class="min-w-0 flex-1 truncate text-left font-mono text-highlighted"
+          class="min-w-0 flex-1 basis-16 text-left font-mono text-highlighted"
+          :class="open?'break-all whitespace-pre-wrap':'truncate'"
           dir="rtl"
           ><bdi dir="ltr">{{ change.path }}</bdi></span
         >
@@ -120,6 +129,16 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
         :title="diff?'Copy revised text':'Copy code'"
         :aria-label="diff?'Copy revised text':'Copy code'"
         @click="copyCode"
+      />
+      <UButton
+        v-if="open"
+        :icon="pathClipboard.copied.value ? 'i-lucide-check' : 'i-lucide-link'"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        title="Copy relative path"
+        :aria-label="pathClipboard.copied.value ? 'Path copied' : 'Copy relative path'"
+        @click="copyPath"
       />
     </header>
     <template v-if="open">

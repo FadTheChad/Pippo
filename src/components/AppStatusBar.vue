@@ -1,21 +1,20 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { useBackgroundWork } from "../composables/useBackgroundWork";
 import { useChatSessions } from "../composables/useChatSessions";
-import { useConversations } from "../composables/useConversations";
 import { useLibrary } from "../composables/useLibrary";
-import { useNoteJobs } from "../composables/useNoteJobs";
-import { useProject } from "../composables/useProject";
+import { hasPendingReview } from "../composables/useProject";
 import { useTabs } from "../composables/useTabs";
 
 const { activeTab } = useTabs();
-const { conversations } = useConversations();
-const { isStreaming, peek } = useChatSessions();
-const { active: notes } = useNoteJobs();
-const { books, importing } = useLibrary();
-const chatId = computed(() =>
-  activeTab.value?.kind === "chat" ? activeTab.value.conversationId : null,
+const { books } = useLibrary();
+const { peek } = useChatSessions();
+const { chatId, activeNote, background } = useBackgroundWork();
+const open = ref(false);
+const hasReviews = computed(() => background.value.some((task) => task.review));
+const reviewing = computed(
+  () => !!chatId.value && hasPendingReview(chatId.value),
 );
-const { reviews } = useProject(() => chatId.value ?? "");
 const chat = computed(() => (chatId.value ? peek(chatId.value) : undefined));
 const messageCount = computed(() => chat.value?.messages.value.length ?? 0);
 const usage = computed(() => chat.value?.usage.value);
@@ -24,23 +23,8 @@ const fraction = computed(() => {
   return u?.limit && u.input != null ? Math.min(1, u.input / u.limit) : null;
 });
 const number = new Intl.NumberFormat(undefined);
-const activeNote = computed(() => {
-  const tab = activeTab.value;
-  if (tab?.kind === "book")
-    return notes.value.find((n) => n.bookId === tab.bookId);
-});
-const background = computed(
-  () =>
-    conversations.value.reduce(
-      (n, c) => n + Number(c.id !== chatId.value && isStreaming(c.id)),
-      0,
-    ) +
-    notes.value.length -
-    Number(!!activeNote.value) +
-    importing.value.length,
-);
 const status = computed(() => {
-  if (reviews.value.length) return "Awaiting review";
+  if (reviewing.value) return "Awaiting review";
   if (chat.value?.busy.value) return "Responding";
   if (activeNote.value)
     return activeNote.value.phase === "thinking" ? "Thinking" : "Making notes";
@@ -60,20 +44,83 @@ const status = computed(() => {
       <span
         aria-hidden="true"
         class="size-1.5 shrink-0 rounded-full"
-        :class="reviews.length?'bg-warning':chat?.busy.value||activeNote?'pippo-pulse bg-primary':'bg-current opacity-50'"
+        :class="reviewing?'bg-warning':chat?.busy.value||activeNote?'pippo-pulse bg-primary':'bg-current opacity-50'"
       />
       <span class="truncate">{{ status }}</span>
     </div>
-    <span v-if="background>0" class="shrink-0 text-dimmed"
-      >{{ background }}
-      in background</span
+    <UPopover
+      v-if="background.length || open"
+      v-model:open="open"
+      :content="{ side: 'top', align: 'start' }"
     >
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        trailing-icon="i-lucide-chevron-up"
+        class="shrink-0 text-muted"
+      >
+        <UIcon
+          v-if="hasReviews"
+          name="i-lucide-file-clock"
+          class="size-3.5 text-warning"
+        />
+        {{ background.length }}
+        in background
+        <span v-if="hasReviews" class="sr-only"
+          >Includes chats awaiting review</span
+        >
+      </UButton>
+      <template #content>
+        <div class="w-80 p-1">
+          <div class="flex items-center justify-between pl-2">
+            <h2 class="text-xs font-medium text-muted">Background work</h2>
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              icon="i-lucide-x"
+              aria-label="Close background work"
+              @click="open = false"
+            />
+          </div>
+          <ul v-if="background.length" class="max-h-[60vh] overflow-y-auto">
+            <li v-for="task in background" :key="task.id">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                class="w-full justify-start gap-2 text-left"
+                :title="task.label"
+                @click="open = false; task.open()"
+              >
+                <UIcon
+                  :name="task.icon"
+                  aria-hidden="true"
+                  class="size-4 shrink-0"
+                  :class="task.review ? 'text-warning' : 'text-muted'"
+                />
+                <span class="min-w-0 truncate">{{ task.label }}</span>
+                <span
+                  class="ml-auto shrink-0 text-xs"
+                  :class="task.review ? 'font-medium text-default' : 'text-muted'"
+                >
+                  {{ task.status }}
+                </span>
+              </UButton>
+            </li>
+          </ul>
+          <p v-else role="status" class="p-2 text-sm text-muted">
+            All work finished
+          </p>
+        </div>
+      </template>
+    </UPopover>
     <div class="ml-auto flex shrink-0 items-center gap-4">
       <span v-if="activeNote?.progress"
         >Part {{ activeNote.progress.index+1 }} of
         {{ activeNote.progress.total }}</span
       >
-      <span v-if="messageCount" :class="usage&&'hidden sm:inline'"
+      <span v-if="messageCount" :class="usage&&'hidden md:inline'"
         >{{ messageCount }} {{ messageCount===1?'message':'messages' }}</span
       >
       <UTooltip

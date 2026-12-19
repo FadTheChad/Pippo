@@ -78,9 +78,14 @@ pub async fn create_conversation(db: State<'_, Db>) -> AppResult<ConversationDto
 
 #[tauri::command]
 #[specta::specta]
-pub async fn rename_conversation(id: String, title: String, db: State<'_, Db>) -> AppResult<()> {
+pub async fn rename_conversation(
+    id: String,
+    title: String,
+    db: State<'_, Db>,
+) -> AppResult<String> {
     let title = clean_title(&title)?;
-    repo::set_conversation_title(&db, &id, title).await
+    repo::set_conversation_title(&db, &id, title.clone()).await?;
+    Ok(title)
 }
 
 #[tauri::command]
@@ -130,14 +135,69 @@ pub async fn search_conversations(
     Ok(list.into_iter().map(Into::into).collect())
 }
 
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplyVersionDto {
+    pub id: String,
+    /// Original reply time, in Unix milliseconds.
+    #[specta(type = specta_typescript::Number)]
+    pub created_at: i64,
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn reply_versions(
     chat: String,
     user: String,
     db: State<'_, Db>,
-) -> AppResult<Vec<String>> {
-    repo::reply_variants(&db, &chat, &user).await
+) -> AppResult<Vec<ReplyVersionDto>> {
+    reply_version_rows(&db, &chat, &user).await
+}
+
+async fn reply_version_rows(db: &Db, chat: &str, user: &str) -> AppResult<Vec<ReplyVersionDto>> {
+    let rows = repo::reply_variants(db, chat, user).await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, created_at)| ReplyVersionDto { id, created_at })
+        .collect())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn reply_versions_are_scoped_and_ordered_without_exposing_content() {
+    use crate::db::models::ReplyVariant;
+    use serde_json::json;
+
+    let mut db = crate::db::open_url("sqlite::memory:").await.unwrap();
+    for (id, chat, user, time) in [
+        ("c", "chat", "u", 1_i64),
+        ("a", "chat", "u", 2),
+        ("b", "chat", "u", 2),
+        ("d", "other", "u", 3),
+        ("e", "chat", "other", 4),
+    ] {
+        ReplyVariant::create()
+            .id(id)
+            .conversation_id(chat)
+            .user_id(user)
+            .user_text("private")
+            .parts(toasty::Json(vec![MessagePart::Reasoning {
+                text: "hidden".into(),
+            }]))
+            .created_at(time)
+            .exec(&mut db)
+            .await
+            .unwrap();
+    }
+    let versions = reply_version_rows(&db, "chat", "u").await.unwrap();
+    assert_eq!(
+        serde_json::to_value(versions).unwrap(),
+        json!([
+            {"id": "b", "createdAt": 2},
+            {"id": "a", "createdAt": 2},
+            {"id": "c", "createdAt": 1}
+        ])
+    );
 }
 
 #[tauri::command]

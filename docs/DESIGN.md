@@ -33,7 +33,7 @@ The empty chat shows only:
 - a time-of-day greeting in the display face;
 - the prompt, centred.
 
-If no AI provider is configured, one quiet "Connect a provider" link appears under the greeting; it opens the connect wizard. Nothing else: no subtitle, no suggestions, no feature tour.
+- If no AI provider is configured, one quiet "Connect a provider" link opens the wizard. If a provider is saved without a model, offer "Choose a model" instead. Give writing priority over the greeting when vertical space is tight.
 
 On first send the prompt glides to the bottom of the panel (~450ms) and the draft tab becomes the chat in place. The tab does not close and reopen.
 
@@ -47,7 +47,7 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 
 Keep the bottom strip quiet: current work on the left, message count and reported token usage on the right. Do not repeat the prompt’s model, folder or effort settings. Thinking opens next to Send. Its waveform follows the selected effort without looping or relying on color alone.
 
-Folder access and library access are separate decisions. Show each file diff inline during the reply, with Apply and Decline actions. The project picker controls permissions. Never describe a proposal as an applied edit.
+Folder access and library access are separate decisions. Show each file diff inline during the reply, with Apply and Decline actions only in review mode. The project picker controls permissions. Show Auto-apply or Review edits beside writable folders. Never describe a proposal as an applied edit.
 
 ## Tool activity
 
@@ -77,6 +77,7 @@ Behaviour:
 
 - "+" opens a new chat tab (Ctrl/Cmd+T). The library opens from the sidebar or Ctrl/Cmd+Shift+N.
 - Closing the last tab leaves a fresh empty chat. Closing a lone empty draft does nothing.
+- Keep a draft with unsent text, sources, a folder or thinking settings open when navigating elsewhere. Empty drafts can be reused.
 - Tabs reorder by drag. Closing a chat tab never stops its stream; deleting the chat does.
 
 Look:

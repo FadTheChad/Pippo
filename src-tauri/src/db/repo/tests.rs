@@ -120,10 +120,26 @@ async fn replace_exchange_changes_only_last_turn() {
         .unwrap();
 
     assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "reply"]);
-    assert_eq!(reply_variants(&db, "c1", "m2").await.unwrap(), ["m3"]);
+    assert_eq!(
+        reply_variants(&db, "c1", "m2")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        ["m3"]
+    );
     restore_variant(&db, "c1", "m2", "m3").await.unwrap();
     assert_eq!(message_ids(&db, "c1").await, ["m1", "m2", "m3"]);
-    assert_eq!(reply_variants(&db, "c1", "m2").await.unwrap(), ["reply"]);
+    assert_eq!(
+        reply_variants(&db, "c1", "m2")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        ["reply"]
+    );
     assert_eq!(message_ids(&db, "c2").await, ["other"]);
 }
 

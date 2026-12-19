@@ -8,23 +8,16 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import {
-  type BookDetailDto,
-  commands,
-  type NoteDto,
-  type NoteSummary,
-} from "../../bindings";
+import { type BookDetailDto, commands } from "../../bindings";
+import { useBookNotes } from "../../composables/useBookNotes";
 import { useDefaultModel } from "../../composables/useChatModel";
 import { useLibrary } from "../../composables/useLibrary";
-import { type NoteJob, useNoteJobs } from "../../composables/useNoteJobs";
+import { useNoteJobs } from "../../composables/useNoteJobs";
 import { useProviders } from "../../composables/useProviders";
+import { useShell } from "../../composables/useShell";
 import { useStudyNavigation } from "../../composables/useStudyNavigation";
-import {
-  forgetNoteContext,
-  readerState,
-} from "../../composables/useStudyState";
+import { readerState } from "../../composables/useStudyState";
 import { noteRequestSectionIds } from "../../lib/notes";
-import { notifyError } from "../../lib/notify";
 import { errorText } from "../../transport";
 import BookNavigation from "./book/BookNavigation.vue";
 import BookNoteView from "./book/BookNoteView.vue";
@@ -34,23 +27,36 @@ import NoteComposer from "./book/NoteComposer.vue";
 const props = defineProps<{ bookId: string }>();
 
 const detail = ref<BookDetailDto | null>(null);
-const notes = ref<NoteSummary[]>([]);
-const storedNote = ref<NoteDto | null>(null);
-const noteError = ref("");
-const retry = ref(0);
 const frame = useTemplateRef<HTMLElement>("frame");
 const { width } = useElementSize(frame);
 const compact = computed(() => width.value > 0 && width.value < 620);
 const overlayRail = computed(
-  () => compact.value || (split.value && width.value < 1050),
+  () => focused.value || compact.value || (split.value && width.value < 1050),
 );
 const railButton = useTemplateRef<{ $el: HTMLElement }>("railButton");
 const railOpen = ref(false);
 const railCollapsed = ref(false);
 const { providers, loaded: providersLoaded } = useProviders();
-const creating = ref(false);
-const editing = ref(false);
-const editRequest = ref<string | null>(null);
+const { sidebarCollapsed } = useShell();
+const focused = ref(false);
+let restoreSidebar = false;
+function setFocus(enabled: boolean) {
+  focused.value = enabled;
+  railOpen.value = false;
+  if (enabled) {
+    restoreSidebar = !sidebarCollapsed.value;
+    sidebarCollapsed.value = true;
+  } else if (restoreSidebar) {
+    sidebarCollapsed.value = false;
+    restoreSidebar = false;
+  }
+}
+watch(sidebarCollapsed, (collapsed) => {
+  if (!collapsed && focused.value) setFocus(false);
+});
+onScopeDispose(() => {
+  if (restoreSidebar) sidebarCollapsed.value = false;
+});
 const wantsSplit = ref(false);
 const canSplit = computed(() => width.value >= 780);
 const split = computed(
@@ -72,119 +78,39 @@ watch(activeSectionId, (id) => {
   if (workspace.followSection && id)
     selection.value = { wholeBook: false, sectionIds: [id] };
 });
+const {
+  activeNote,
+  activeJob,
+  allNotes,
+  editing,
+  editRequest,
+  noteError,
+  loadNotes,
+  loadActive,
+  selectNote,
+  createNote,
+  onDeleted,
+  noteActions,
+} = useBookNotes(props.bookId, activeNoteId);
 const { ask } = useStudyNavigation();
 const loaded = ref(false);
 const loadError = ref("");
-const { touch, books, refreshNoteCount } = useLibrary();
+const { touch, books } = useLibrary();
 const { defaultModel } = useDefaultModel();
 const noteJobs = useNoteJobs();
 let loadAttempt = 0;
 
 const readerMounted = ref(!activeNoteId.value);
-watch(
-  activeNoteId,
-  (id) => {
-    noteJobs.setViewed(id);
-    editing.value = false;
-    if (editRequest.value !== id) editRequest.value = null;
-    if (!id) readerMounted.value = true;
-  },
-  { immediate: true },
-);
-watch(split, (enabled) => {
-  if (enabled) readerMounted.value = true;
+watch([activeNoteId, split], ([id, enabled]) => {
+  if (id) railOpen.value = false;
+  if (!id || enabled) readerMounted.value = true;
 });
-onScopeDispose(() => noteJobs.setViewed(null));
 
 const sections = computed(() => detail.value?.sections ?? []);
 const activeSection = computed(
   () =>
     sections.value.find((section) => section.id === activeSectionId.value) ??
     null,
-);
-const activeJob = computed(() =>
-  activeNoteId.value ? noteJobs.job(activeNoteId.value) : undefined,
-);
-watch(activeJob, (job, previous) => {
-  if (
-    !job &&
-    previous &&
-    activeNoteId.value === previous.id &&
-    storedNote.value?.id !== previous.id
-  )
-    retry.value++;
-});
-
-function fromJob(job: NoteJob): NoteDto {
-  return {
-    id: job.id,
-    bookId: job.bookId,
-    title: job.title,
-    // Read the live body in the note view, not as a dependency of the workspace.
-    get content() {
-      return job.content;
-    },
-    sectionIds: job.sectionIds,
-    // The persisted snapshot replaces the job before the editor is unlocked.
-    status: "generating",
-    error: job.error || null,
-    model: job.model,
-    createdAt: job.createdAt,
-    updatedAt: job.updatedAt,
-    resumable: false,
-  };
-}
-
-const allNotes = computed(() => {
-  const merged = new Map(notes.value.map((note) => [note.id, note]));
-  for (const job of noteJobs.all.value) {
-    if (job.bookId === props.bookId)
-      merged.set(job.id, {
-        id: job.id,
-        bookId: job.bookId,
-        title: job.title,
-        status: job.status,
-        updatedAt: job.updatedAt,
-      });
-  }
-  return [...merged.values()].sort(
-    (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
-  );
-});
-
-const activeNote = computed(() =>
-  activeJob.value
-    ? fromJob(activeJob.value)
-    : storedNote.value?.id === activeNoteId.value
-      ? storedNote.value
-      : null,
-);
-watch(
-  [activeNoteId, retry],
-  async ([id], _, cleanup) => {
-    let current = true;
-    cleanup(() => {
-      current = false;
-    });
-    storedNote.value = null;
-    noteError.value = "";
-    if (!id || noteJobs.job(id)) return;
-    try {
-      const result = await commands.getNote(id);
-      if (!current) return;
-      if (result.status === "error") {
-        if (result.error.kind === "notFound") {
-          activeNoteId.value = null;
-          return;
-        }
-        throw result.error;
-      }
-      storedNote.value = result.data;
-    } catch (e) {
-      if (current) noteError.value = errorText(e);
-    }
-  },
-  { immediate: true },
 );
 const generating = computed(() => activeNote.value?.status === "generating");
 const missingProvider = computed(
@@ -195,7 +121,7 @@ const missingProvider = computed(
 );
 const canAsk = computed(() =>
   activeNoteId.value
-    ? !editing.value && !generating.value && !!activeNote.value?.content.trim()
+    ? !!noteActions.askable(activeNoteId.value)
     : !!activeSection.value,
 );
 const canMake = computed(
@@ -206,16 +132,6 @@ const canMake = computed(
     (selection.value.wholeBook || selection.value.sectionIds.length > 0) &&
     !noteJobs.all.value.some((job) => job.bookId === props.bookId),
 );
-
-async function loadNotes() {
-  const bookId = props.bookId;
-  const result = await commands.listNotes(bookId);
-  if (result.status === "error") {
-    notifyError("Could not load notes", result.error);
-    return;
-  }
-  if (bookId === props.bookId) notes.value = result.data;
-}
 
 async function load() {
   const bookId = props.bookId;
@@ -229,6 +145,7 @@ async function load() {
     detail.value = result.data;
     activeSectionId.value ??= result.data.sections[0]?.id ?? null;
     if (
+      workspace.followSection &&
       !selection.value.wholeBook &&
       !selection.value.sectionIds.length &&
       activeSectionId.value
@@ -241,7 +158,8 @@ async function load() {
     void touch(bookId);
     void loadNotes();
     const running = noteJobs.active.value.find((job) => job.bookId === bookId);
-    if (running && !activeNoteId.value) activeNoteId.value = running.id;
+    if (running && !activeNoteId.value && workspace.page === null)
+      activeNoteId.value = running.id;
   } catch (error) {
     if (current === loadAttempt) loadError.value = errorText(error);
   }
@@ -249,49 +167,16 @@ async function load() {
 
 void load();
 
-noteJobs.onFinished((note) => {
-  if (note?.bookId !== props.bookId) return;
-  if (activeNoteId.value === note.id) storedNote.value = note;
-  notes.value = [
-    {
-      id: note.id,
-      bookId: note.bookId,
-      title: note.title,
-      status: note.status,
-      updatedAt: note.updatedAt ?? Date.now(),
-    },
-    ...notes.value.filter((n) => n.id !== note.id),
-  ];
-});
-
 function follow() {
   if (!activeSectionId.value) return;
-  workspace.followSection = true;
-  selection.value = { wholeBook: false, sectionIds: [activeSectionId.value] };
+  workspace.followSection = !workspace.followSection;
+  if (workspace.followSection)
+    selection.value = { wholeBook: false, sectionIds: [activeSectionId.value] };
 }
 
-async function createNote() {
-  if (creating.value) return;
-  creating.value = true;
-  try {
-    const result = await commands.createNote(props.bookId);
-    if (result.status === "error") throw result.error;
-    const { id, title, bookId, status, updatedAt } = result.data;
-    notes.value = [
-      { id, title, bookId, status, updatedAt: updatedAt ?? Date.now() },
-      ...notes.value.filter((n) => n.id !== id),
-    ];
-    void refreshNoteCount(bookId);
-    editNote(id);
-  } catch (e) {
-    notifyError("Could not create note", e);
-  } finally {
-    creating.value = false;
-  }
-}
 function editNote(id: string) {
-  editRequest.value = id;
-  openNote(id);
+  railOpen.value = false;
+  selectNote(id, true);
 }
 function readSection(sectionId: string) {
   workspace.page =
@@ -314,7 +199,7 @@ function pageChanged(page: number) {
 
 function openNote(noteId: string) {
   railOpen.value = false;
-  activeNoteId.value = noteId;
+  selectNote(noteId);
 }
 
 function makeNotes() {
@@ -336,48 +221,23 @@ function stopNotes() {
 const makeLabel = computed(() =>
   selection.value.wholeBook
     ? "Make notes for whole book"
-    : selection.value.sectionIds.length === 1
-      ? `Make notes for ${sections.value.find((s) => s.id === selection.value.sectionIds[0])?.title ?? "section"}`
-      : `Make notes for ${selection.value.sectionIds.length} sections`,
+    : !selection.value.sectionIds.length
+      ? "Select sections for notes"
+      : selection.value.sectionIds.length === 1
+        ? `Make notes for ${sections.value.find((s) => s.id === selection.value.sectionIds[0])?.title ?? "section"}`
+        : `Make notes for ${selection.value.sectionIds.length} sections`,
 );
 function askSource() {
   if (!canAsk.value) return;
-  const source = activeNoteId.value ? activeNote.value : activeSection.value;
-  if (source)
-    void ask(props.bookId, source.title, {
-      kind: activeNote.value ? "note" : "section",
-      id: source.id,
-    });
+  if (activeNoteId.value) return noteActions.askNote(activeNoteId.value);
+  const section = activeSection.value;
+  if (section)
+    void ask(props.bookId, section.title, { kind: "section", id: section.id });
 }
 function resume() {
   const note = activeNote.value;
   if (note?.resumable)
     noteJobs.start(props.bookId, note.sectionIds, undefined, note);
-}
-
-function onSaved(id: string, title: string, content: string) {
-  const note = notes.value.find((item) => item.id === id);
-  if (note) {
-    note.title = title;
-    note.updatedAt = Date.now();
-    note.status = "done";
-    if (storedNote.value?.id === id)
-      Object.assign(storedNote.value, {
-        title,
-        content,
-        status: "done",
-        error: null,
-        resumable: false,
-        updatedAt: note.updatedAt,
-      });
-  }
-}
-
-function onDeleted(id: string) {
-  void refreshNoteCount(props.bookId);
-  forgetNoteContext(id);
-  notes.value = notes.value.filter((note) => note.id !== id);
-  if (activeNoteId.value === id) activeNoteId.value = null;
 }
 </script>
 
@@ -399,6 +259,17 @@ function onDeleted(id: string) {
           </span>
         </template>
         <template #right>
+          <UButton
+            v-if="detail"
+            size="sm"
+            variant="ghost"
+            color="neutral"
+            :aria-pressed="focused"
+            aria-label="Reading focus"
+            :title="focused ? 'Exit reading focus' : 'Reading focus'"
+            :icon="focused ? 'i-lucide-minimize-2' : 'i-lucide-maximize-2'"
+            @click="setFocus(!focused)"
+          />
           <UButton
             v-if="activeNoteId && canSplit"
             size="sm"
@@ -475,6 +346,8 @@ function onDeleted(id: string) {
             @update:selection="workspace.followSection=false"
             :sections="sections"
             :notes="allNotes"
+            :note-actions="noteActions"
+            :following="workspace.followSection"
             :active-section-id="activeSectionId"
             :active-note-id="activeNoteId"
             @read="readSection"
@@ -499,6 +372,8 @@ function onDeleted(id: string) {
               @update:selection="workspace.followSection=false"
               :sections="sections"
               :notes="allNotes"
+              :note-actions="noteActions"
+              :following="workspace.followSection"
               :active-section-id="activeSectionId"
               :active-note-id="activeNoteId"
               @read="readSection"
@@ -543,7 +418,7 @@ function onDeleted(id: string) {
                   v-if="activeNoteId && noteError"
                   title="Could not open note"
                   :description="noteError"
-                  :actions="[{label:'Retry',onClick:()=>retry++},{label:'Back to source',onClick:()=>activeNoteId=null}]"
+                  :actions="[{label:'Retry',onClick:loadActive},{label:'Back to source',onClick:()=>activeNoteId=null}]"
                 />
                 <BookNoteView
                   v-else-if="activeNote"
@@ -556,7 +431,6 @@ function onDeleted(id: string) {
                   @resume="resume"
                   @source="activeNoteId=null"
                   :job="activeJob"
-                  @saved="onSaved"
                   @deleted="onDeleted"
                 />
                 <USkeleton
@@ -568,8 +442,7 @@ function onDeleted(id: string) {
           </USplitter>
           <div
             v-if="!activeNoteId || generating"
-            class="book-composer shrink-0 px-4 pt-2 pb-5 sm:px-6"
-            :class="activeNote ? 'bg-default' : 'bg-muted'"
+            class="shrink-0 border-t border-default bg-default px-3 py-1"
           >
             <NoteComposer
               v-model:instructions="instructions"
@@ -611,14 +484,6 @@ function onDeleted(id: string) {
 @container (min-width: 620px) and (max-width: 800px) {
   .book-rail {
     width: 12rem;
-  }
-}
-@media (max-height: 600px) {
-  .book-workspace :deep(.note-head) {
-    padding-top: 0.5rem;
-  }
-  .book-workspace :deep(.book-composer) {
-    padding-bottom: 0.5rem;
   }
 }
 </style>

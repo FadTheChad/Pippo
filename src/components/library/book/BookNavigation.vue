@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { NoteSummary, SectionDto } from "../../../bindings";
+import type { NoteActions } from "../../../composables/useBookNotes";
 import type { NoteSelection } from "../../../lib/notes";
 import BookNotesList from "./BookNotesList.vue";
 import BookSectionTree from "./BookSectionTree.vue";
@@ -8,6 +9,8 @@ defineProps<{
   bookId: string;
   sections: SectionDto[];
   notes: NoteSummary[];
+  noteActions: NoteActions;
+  following: boolean;
   activeSectionId: string | null;
   activeNoteId: string | null;
 }>();
@@ -22,12 +25,16 @@ const emit = defineEmits<{
 </script>
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <div class="flex justify-end px-2 pt-1">
+    <div class="flex items-center justify-between gap-1 px-2 pt-2">
+      <h2 class="pl-1 text-xs font-medium text-muted">For notes</h2>
       <UButton
         size="xs"
         variant="ghost"
         color="neutral"
-        label="Follow current section"
+        :label="following ? 'Following' : 'Follow current'"
+        aria-label="Follow current section"
+        :aria-pressed="following"
+        :title="following ? 'Stop following the current section' : 'Select the current section for notes'"
         icon="i-lucide-locate"
         :disabled="!activeSectionId"
         @click="emit('follow')"
@@ -37,10 +44,11 @@ const emit = defineEmits<{
       :book-id="bookId"
       v-model:selection="selection"
       :sections="sections"
-      :active-section-id="activeNoteId?null:activeSectionId"
+      :active-section-id="activeSectionId"
       @read="emit('read',$event)"
     /><BookNotesList
       :notes="notes"
+      :note-actions="noteActions"
       :active-note-id="activeNoteId"
       @open="emit('note',$event)"
       @create="emit('create')"

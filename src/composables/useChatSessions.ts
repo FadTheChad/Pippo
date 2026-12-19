@@ -1,19 +1,10 @@
-import { useChat } from "@ai-sdk/vue";
-import type { UIMessage } from "ai";
-import {
-  computed,
-  effectScope,
-  ref,
-  shallowReactive,
-  shallowRef,
-  watch,
-} from "vue";
+import { effectScope, ref, shallowReactive, shallowRef, watch } from "vue";
 import { commands, type StreamEvent } from "../bindings";
-import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
 import { notifyError } from "../lib/notify";
 import { errorText, TauriChatTransport } from "../transport";
 import { applyTitle, touch } from "./conversationState";
 import { useChatModel } from "./useChatModel";
+import { useChatReplies } from "./useChatReplies";
 import { projectId, receiveReview, restoreProject } from "./useProject";
 import { chatContext } from "./useStudyState";
 import { thinkingFor } from "./useThinking";
@@ -40,94 +31,28 @@ function createSession(id: string, onIdle: () => void) {
       usage.value = counts;
     },
   );
-  let interrupted = false;
-  const chat = useChat({
-    generateId: () => crypto.randomUUID(),
-    throttle: 50,
-    transport,
-    onFinish: ({ isAbort, isError }) => {
-      interrupted = isAbort || isError;
-      touch(id);
-    },
-  });
-  const { messages, status, error } = chat;
-  // A failed replacement leaves the original exchange in the transcript.
-  // Retry and the editor need the attempted question, not that original.
-  const failedAttempt = shallowRef<UIMessage>();
-  function clearError() {
-    failedAttempt.value = undefined;
-    chat.clearError();
-  }
-
   const loaded = ref(false);
   const loadError = ref("");
   let loading: Promise<void> | undefined;
-  // True from accepting a send until its stream settles, so a session is
-  // never disposed in the gaps where status is still "ready".
-  const pending = ref(false);
-
-  const busy = computed(
-    () => status.value === "submitted" || status.value === "streaming",
-  );
-  const locked = computed(() => busy.value || pending.value);
-  const canSend = computed(() => loaded.value && !locked.value && usable.value);
-  const versions = ref<string[]>([]);
-  const versionsError = ref("");
-  const versionsRequest = ref(0);
-  function reloadVersions() {
-    versionsRequest.value++;
-  }
-  watch(
-    () =>
-      [
-        loaded.value,
-        locked.value,
-        messages.value.at(-1)?.id,
-        versionsRequest.value,
-      ] as const,
-    async ([ready, active], _, cleanup) => {
-      let current = true;
-      cleanup(() => {
-        current = false;
-      });
-      versions.value = [];
-      versionsError.value = "";
-      const user = lastWithRole(messages.value, "user");
-      if (
-        !ready ||
-        active ||
-        !user ||
-        messages.value.at(-1)?.role !== "assistant"
-      )
-        return;
-      try {
-        const result = await commands.replyVersions(id, user.id);
-        if (!current) return;
-        if (result.status === "error") throw result.error;
-        versions.value = result.data;
-      } catch (e) {
-        if (current) versionsError.value = errorText(e);
-      }
+  const { applyStored, ...replies } = useChatReplies({
+    id,
+    transport,
+    loaded,
+    usable,
+    onSend() {
+      if (model.value) remember(model.value);
     },
-  );
-  async function restoreReply(version: string) {
-    const user = lastWithRole(messages.value, "user");
-    if (!user || locked.value || !versions.value.includes(version)) return;
-    pending.value = true;
-    try {
-      const r = await commands.restoreReply(id, user.id, version);
-      if (r.status === "error") throw r.error;
-      messages.value = r.data.map(toUiMessage);
+    resetUsage() {
       usage.value = undefined;
-      clearError();
-    } catch (e) {
-      notifyError("Could not restore reply", e);
-    } finally {
-      pending.value = false;
-    }
-  }
+    },
+    onFinish: () => touch(id),
+    onReloadFailure(message) {
+      loaded.value = false;
+      loadError.value = message;
+    },
+  });
 
-  watch(locked, (active) => {
+  watch(replies.locked, (active) => {
     if (!active) onIdle();
   });
 
@@ -141,7 +66,7 @@ function createSession(id: string, onIdle: () => void) {
           restoreProject(id),
         ]);
         if (result.status === "error") throw result.error;
-        messages.value = result.data.map(toUiMessage);
+        applyStored(result.data);
         loaded.value = true;
       } catch (e) {
         loadError.value = errorText(e);
@@ -152,91 +77,7 @@ function createSession(id: string, onIdle: () => void) {
     return loading;
   }
 
-  async function guarded(text: string, messageId?: string) {
-    pending.value = true;
-    usage.value = undefined;
-    const previous = messages.value;
-    try {
-      interrupted = false;
-      clearError();
-      if (model.value) remember(model.value);
-      await chat.sendMessage({ text, messageId });
-      const attempted = interrupted
-        ? lastWithRole(messages.value, "user")
-        : undefined;
-      if (error.value) failedAttempt.value = attempted;
-      if (interrupted && messageId) messages.value = previous;
-      await transport.persisted;
-      if (interrupted) {
-        const stored = await commands.getMessages(id);
-        if (stored.status === "error") {
-          notifyError("Could not reload the conversation", stored.error);
-          return;
-        }
-        const authoritative = stored.data.map(toUiMessage);
-        // Even a retry can fail before the first insert. Only keep a local
-        // question when there isn't a durable version of that same ID.
-        if (attempted && !authoritative.some((m) => m.id === attempted.id))
-          authoritative.push(attempted);
-        messages.value = authoritative;
-      }
-    } catch (e) {
-      if (messageId) messages.value = previous;
-      notifyError("Could not send the message", e);
-    } finally {
-      pending.value = false;
-    }
-  }
-
-  /** Starts a send if possible; returns false when it was refused. */
-  function submit(text: string): boolean {
-    const t = text.trim();
-    if (!t || !canSend.value) return false;
-    void guarded(t);
-    return true;
-  }
-
-  /** A refused edit must leave its editor and text intact. */
-  function resend(user: UIMessage, text: string) {
-    if (!canSend.value || lastWithRole(messages.value, "user")?.id !== user.id)
-      return;
-    return guarded(text, user.id);
-  }
-
-  function retry() {
-    const attempted = failedAttempt.value;
-    if (attempted) return resend(attempted, textOf(attempted));
-  }
-
-  function regenerate() {
-    const user = lastWithRole(messages.value, "user");
-    if (user) return resend(user, textOf(user));
-  }
-
-  return {
-    id,
-    messages,
-    usage,
-    status,
-    error,
-    failedAttempt,
-    clearError,
-    stop: chat.stop,
-    loaded,
-    loadError,
-    load,
-    busy,
-    locked,
-    canSend,
-    submit,
-    resend,
-    retry,
-    regenerate,
-    versions,
-    versionsError,
-    reloadVersions,
-    restoreReply,
-  };
+  return { id, usage, loaded, loadError, load, ...replies };
 }
 
 export type ChatSession = ReturnType<typeof createSession>;
@@ -305,19 +146,26 @@ function isStreaming(id: string) {
  */
 async function send(id: string, text: string) {
   if (!text.trim()) return false;
+  // A tab may close while this send waits for history. Hold the session
+  // until submit takes over; only deletion can invalidate it in the meantime.
+  retain(id);
   const s = session(id);
-  await s.load();
-  const accepted = s.submit(text);
-  if (!accepted) {
-    const reason = s.loadError.value
-      ? s.loadError.value
-      : s.locked.value
-        ? "A reply is still in progress."
-        : "Choose a model.";
-    notifyError("Could not send the message", reason);
+  try {
+    await s.load();
+    if (entries.get(id)?.session !== s) return false;
+    const accepted = s.submit(text);
+    if (!accepted) {
+      const reason = s.loadError.value
+        ? s.loadError.value
+        : s.locked.value
+          ? "A reply is still in progress."
+          : "Choose a model.";
+      notifyError("Could not send the message", reason);
+    }
+    return accepted;
+  } finally {
+    if (entries.get(id)?.session === s) release(id);
   }
-  disposeIfIdle(id);
-  return accepted;
 }
 
 export function useChatSessions() {

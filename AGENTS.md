@@ -13,6 +13,13 @@
 - Tests use Vitest (Node by default; mounted Vue interaction tests opt into happy-dom), not Bun's test runner: `bunx --no-install vitest --watch=false`; focus with `bunx --no-install vitest --watch=false src/transport.test.ts` (optionally `-t "test name"`). Discovery is limited to `src/**/*.test.ts`.
 - Rust commands run from `src-tauri`: `cargo build` and `cargo test --lib`. Frontend builds do not validate Rust. For desktop packaging use `bun tauri build`; its configured hook invokes `bun run build` internally.
 
+## Visual review for UI changes
+
+- Follow `pippo-ui` and the release checks in `docs/DESIGN.md`. Inspect the rendered app, not just component tests or DOM measurements.
+- For a finite browser check, use Bun JS eval to serve the production `dist/` on `127.0.0.1` with an ephemeral port (`Bun.serve`), then open an isolated Chromium tab with `browser.open`. Use sample Tauri IPC responses via `init_scripts` when native data is needed. Keep fixtures out of the app and never use personal data or real provider accounts.
+- Exercise the changed controls with pointer and keyboard. Capture **720×480 and 1280×800, each in light and dark mode**. Include empty states, long content and relevant transitions such as reopening a pending review or restoring a saved diff. Check focus, Escape and reduced motion.
+- Wait for the expected UI, fonts and finite transitions to settle. Use `await tab.screenshot()` and **look at each image**. If images are omitted, capture one at a time or open the saved image with `read`. Check for clipping, missing icons, cramped labels, unintended scrolling and actions hidden behind fixed UI. Use `getBoundingClientRect()` to diagnose overlaps, especially against the composer.
+- After a fix, rebuild and repeat the affected interaction and screenshots. Close the tabs and stop the temporary server in `finally`. Report the runtime, fixture use and any unverified native behavior; browser screenshots do not verify Tauri dialogs or filesystem operations.
 ## Documentation and component selection
 
 - Keep Pippo's UI understated and distinctive. Avoid generic AI-generated design patterns: repeated headings, explanatory subtitles for obvious controls, promotional filler, and cards nested inside cards. Each label should help someone make a decision.

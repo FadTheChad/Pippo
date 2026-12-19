@@ -2,8 +2,10 @@ import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import * as T from "../lib/tabs";
 import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
+import { useDrafts } from "./useDrafts";
 import { forgetProject } from "./useProject";
 import { useSettings } from "./useSettings";
+import { forgetContext } from "./useStudyState";
 import { forgetThinking } from "./useThinking";
 
 export type { BookTab, ChatTab, DraftTab, Tab } from "../lib/tabs";
@@ -62,6 +64,8 @@ function start() {
       (next, prev) => {
         for (const key of prev)
           if (!next.includes(key)) {
+            useDrafts().forget(key);
+            forgetContext(key);
             forgetProject(key);
             forgetThinking(key);
           }

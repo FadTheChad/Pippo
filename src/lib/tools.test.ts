@@ -32,7 +32,7 @@ describe("tools", () => {
   });
 
   it.each([
-    ["applied", "Applied"],
+    ["applied", "Edited"],
     ["declined", "Declined"],
     ["conflict", "Not applied"],
   ])(

@@ -1,35 +1,43 @@
-import { computed, type Ref, shallowReactive, shallowRef, watch } from "vue";
+import { useLocalStorage } from "@vueuse/core";
+import { computed, type Ref, reactive, shallowRef, watch } from "vue";
 import {
   commands,
   type ModelRef,
   type ProviderKind,
   type Thinking,
 } from "../bindings";
-import { sameModel } from "../lib/models";
 
-// A choice belongs to one chat and the exact profile + model it was made for.
-const overrides = shallowReactive(
-  new Map<string, { model: ModelRef; effort: Thinking }>(),
+type Choices = Record<string, Thinking>;
+const saved = useLocalStorage<Record<string, Choices>>(
+  "pippo:chat-thinking",
+  {},
+  { flush: "sync" },
 );
+const drafts = reactive<Record<string, Choices>>({});
+function store(id: string) {
+  return id.startsWith("new:") ? drafts : saved.value;
+}
+function modelKey(model: ModelRef) {
+  return JSON.stringify([model.providerId, model.model]);
+}
 
 export function thinkingFor(
   conversationId: string,
   model: ModelRef,
 ): Thinking | null {
-  const choice = overrides.get(conversationId);
-  return choice && sameModel(choice.model, model) ? choice.effort : null;
+  return store(conversationId)[conversationId]?.[modelKey(model)] ?? null;
 }
 
 export function promoteThinking(from: string, to: string) {
-  const choice = overrides.get(from);
-  if (choice) {
-    overrides.set(to, choice);
-    overrides.delete(from);
+  const choices = store(from)[from];
+  if (choices) {
+    store(to)[to] = choices;
+    forgetThinking(from);
   }
 }
 
 export function forgetThinking(id: string) {
-  overrides.delete(id);
+  delete store(id)[id];
 }
 
 export function useThinking(
@@ -83,9 +91,20 @@ export function useThinking(
     const selected = model.value;
     if (!id || !selected || !options.value.length || value === undefined)
       return;
-    if (value === 0) return forgetThinking(id);
+    const chats = store(id);
+    const key = modelKey(selected);
+    const choices = chats[id];
+    if (value === 0) {
+      if (!choices?.[key]) return;
+      if (Object.keys(choices).length === 1) forgetThinking(id);
+      else delete choices[key];
+      return;
+    }
     const effort = options.value[value - 1];
-    if (effort) overrides.set(id, { model: { ...selected }, effort });
+    if (effort) {
+      if (choices) choices[key] = effort;
+      else chats[id] = { [key]: effort };
+    }
   }
   return { options, position, select, loading, unavailable, fallback };
 }

@@ -15,6 +15,7 @@ vi.mock("../../composables/useProject", () => ({
       writable: true,
     })),
     busy: computed(() => false),
+    restoreError: computed(() => undefined),
     disconnect,
     setWritable: vi.fn(),
   }),
@@ -51,17 +52,21 @@ it("shows literal changes inline and prevents a second decision while saving", a
     },
     global: {
       stubs: {
-        UChatTool: {
-          props: ["actions"],
-          template:
-            '<article><slot/><button v-for="action in actions" :key="action.label" :disabled="action.disabled" @click="action.onClick">{{action.label}}</button></article>',
+        UIcon: true,
+        UScrollArea: {
+          props: ["items"],
+          template: '<div><slot v-for="row in items" :item="row"/></div>',
+        },
+        UButton: {
+          props: ["label", "disabled"],
+          template: '<button :disabled="disabled">{{label}}</button>',
         },
       },
     },
   });
-  expect(wrapper.get("pre").text()).toContain("- draft");
-  expect(wrapper.get("pre").text()).toContain("+ <script>literal</script>");
-  const [decline, apply] = wrapper.findAll("button");
+  expect(wrapper.get(".removed code").text()).toBe("draft");
+  expect(wrapper.get(".added code").text()).toBe("<script>literal</script>");
+  const [decline, apply] = wrapper.findAll("button").slice(-2);
   await apply.trigger("click");
   await wrapper.setProps({ busy: true });
   await decline.trigger("click");

@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 import { commands, type ProviderKind, type ThinkingOptions } from "../bindings";
@@ -45,6 +46,40 @@ it("keeps explicit off through promotion but never applies it to another model o
     bar.current.value = model;
     bar.select(0);
     expect(thinkingFor("chat", model)).toBeNull();
+  } finally {
+    bar.scope.stop();
+  }
+});
+
+it("restores each profile and model separately and resets only the current choice", async () => {
+  lookup.mockResolvedValue({ levels: ["off", "high"], fallback: false });
+  const bar = setup();
+  const other = { ...model, providerId: "other" };
+  const second = { ...model, model: "B" };
+  try {
+    await nextTick();
+    bar.select(1);
+    bar.current.value = other;
+    bar.select(2);
+    bar.current.value = second;
+    await nextTick();
+    bar.select(2);
+    promoteThinking("new:draft", "chat");
+    bar.context.value = "chat";
+    bar.current.value = other;
+    await nextTick();
+    bar.select(0);
+    vi.resetModules();
+    const restored = await import("./useThinking");
+    expect(restored.thinkingFor("chat", model)).toBe("off");
+    expect(restored.thinkingFor("chat", other)).toBeNull();
+    expect(restored.thinkingFor("chat", second)).toBe("high");
+    restored.promoteThinking("chat", "new:draft");
+    expect(restored.thinkingFor("new:draft", second)).toBe("high");
+    vi.resetModules();
+    const again = await import("./useThinking");
+    expect(again.thinkingFor("chat", second)).toBeNull();
+    expect(again.thinkingFor("new:draft", second)).toBeNull();
   } finally {
     bar.scope.stop();
   }

@@ -11,6 +11,7 @@ import { computed } from "vue";
 import { citationKey, citations } from "../lib/sources";
 import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
 import AppMarkdown from "./AppMarkdown.vue";
+import ProjectHistory from "./chat/ProjectHistory.vue";
 import StudyCitations from "./chat/StudyCitations.vue";
 
 const props = defineProps<{
@@ -50,6 +51,10 @@ const sources = computed(() => [
         />
       </UChatReasoning>
 
+      <ProjectHistory
+        v-else-if="isToolUIPart(part) && part.state==='output-available' && getToolName(part).startsWith('project_')"
+        :part="part"
+      />
       <UChatTool
         v-else-if="isToolUIPart(part) && getToolName(part)!=='selected_source' && !(reviewing && isToolStreaming(part) && ['project_edit','project_write'].includes(getToolName(part)))"
         :text="toolStatusText(part, streaming)"
@@ -58,13 +63,15 @@ const sources = computed(() => [
         :loading="streaming && isToolStreaming(part)"
         :streaming="streaming && isToolStreaming(part)"
         :ui="{
-          body: 'max-h-72',
+          trigger:'gap-2 py-1.5',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'truncate font-mono text-xs',trailingIcon:'size-3.5',
+          body: 'max-h-72 overflow-auto bg-muted/50 rounded-lg p-3',
           ...(part.state === 'output-error'
             ? { leadingIcon: 'text-error', label: 'text-error' }
             : {}),
         }"
-        variant="card"
-        class="mb-3"
+        :unmount-on-hide="true"
+        :default-open="part.state==='output-error'"
+        class="my-1"
       >
         <template v-if="formatToolPart(part)" #default>
           <pre

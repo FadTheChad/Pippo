@@ -1,12 +1,12 @@
 //! In-memory folder capabilities. Tool calls can only prepare changes. Applying a
 //! specific reviewed revision is a separate desktop command, never a Rig tool.
-use super::project_files::{Folder, MAX_BYTES};
+use super::project_files::{Folder, FolderIdentity, MAX_BYTES};
 use crate::{
     db::repo::new_id,
     error::{AppError, AppResult},
     runs::CancelFlag,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::{
     collections::HashMap,
@@ -17,6 +17,13 @@ use tokio::sync::oneshot;
 
 const MAX_CHANGES: usize = 12;
 const MAX_SNAPSHOTS: usize = 32;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Replacement {
+    pub old: String,
+    pub new: String,
+}
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct ProjectChange {
@@ -33,6 +40,15 @@ pub struct ProjectInfo {
     pub writable: bool,
 }
 
+// Only the native folder choice and mode are durable. Handles, review state and
+// opaque project ids are deliberately not part of the bookmark.
+#[derive(Serialize, Deserialize)]
+struct Bookmark<P> {
+    root: P,
+    identity: FolderIdentity,
+    writable: bool,
+}
+
 struct Project {
     id: String,
     folder: Folder,
@@ -42,6 +58,7 @@ struct Project {
 #[derive(Default)]
 struct State {
     owner: Option<String>,
+    provisional: bool,
     writable: bool,
     revoked: bool,
     epoch: u64,
@@ -50,7 +67,7 @@ struct State {
 }
 struct Pending {
     change: ProjectChange,
-    sender: oneshot::Sender<ReviewOutcome>,
+    sender: oneshot::Sender<AppResult<ReviewOutcome>>,
     cancel: CancelFlag,
     closed: CancelFlag,
     reads: Arc<Mutex<HashMap<String, String>>>,
@@ -99,9 +116,37 @@ impl Projects {
         if root.parent().is_none() || !root.is_absolute() {
             return Err(invalid("Select a project folder, not an entire drive."));
         }
-        let folder = Folder::open(root.clone())?;
+        let folder = Folder::open(&root)?;
+        self.register(
+            root,
+            folder,
+            (!context.starts_with("new:")).then(|| context.to_owned()),
+            false,
+        )
+    }
+
+    pub(crate) fn reopen(&self, raw: &str, owner: String) -> AppResult<ProjectInfo> {
+        let saved: Bookmark<PathBuf> = serde_json::from_str(raw)
+            .map_err(|_| invalid("The saved folder is invalid. Select it again."))?;
+        let folder = Folder::open(&saved.root)?;
+        if folder.identity != saved.identity {
+            return Err(invalid(
+                "The saved folder has changed. Select it again to allow access.",
+            ));
+        }
+        self.register(saved.root, folder, Some(owner), saved.writable)
+    }
+
+    fn register(
+        &self,
+        root: PathBuf,
+        folder: Folder,
+        owner: Option<String>,
+        writable: bool,
+    ) -> AppResult<ProjectInfo> {
         let state = State {
-            owner: (!context.starts_with("new:")).then(|| context.to_owned()),
+            owner,
+            writable,
             ..State::default()
         };
         let project = Project {
@@ -128,6 +173,65 @@ impl Projects {
             .cloned()
             .ok_or_else(disconnected)
     }
+    pub(crate) fn current(&self, owner: &str) -> Option<ProjectInfo> {
+        self.0.lock().unwrap().values().find_map(|project| {
+            let state = project.state.lock().unwrap();
+            (state.owner.as_deref() == Some(owner)).then(|| project.info(&state))
+        })
+    }
+
+    pub(crate) fn owner(&self, id: &str) -> Option<String> {
+        self.find(id).ok()?.state.lock().unwrap().owner.clone()
+    }
+
+    pub(crate) fn bookmark(&self, id: &str, writable: Option<bool>) -> AppResult<String> {
+        let project = self.find(id)?;
+        let bookmark = Bookmark {
+            root: project.root.as_path(),
+            identity: project.folder.identity,
+            writable: writable.unwrap_or_else(|| project.state.lock().unwrap().writable),
+        };
+        serde_json::to_string(&bookmark).map_err(|e| AppError::Invalid(e.to_string()))
+    }
+
+    pub(crate) fn promote(&self, id: &str, owner: &str) -> AppResult<()> {
+        let project = self.find(id)?;
+        let mut state = project.state.lock().unwrap();
+        if state.owner.is_some() || state.revoked {
+            return Err(disconnected());
+        }
+        state.owner = Some(owner.to_owned());
+        state.provisional = true;
+        Ok(())
+    }
+
+    // A rejected first submission deletes the temporary conversation. Preserve
+    // the draft's native selection only if no turn has yet used the capability.
+    pub(crate) fn deleted(&self, owner: &str) {
+        self.remove_owner(owner, true);
+    }
+
+    pub(crate) fn forget(&self, owner: &str) {
+        self.remove_owner(owner, false);
+    }
+
+    fn remove_owner(&self, owner: &str, restore_draft: bool) {
+        self.0.lock().unwrap().retain(|_, project| {
+            let mut state = project.state.lock().unwrap();
+            if state.owner.as_deref() != Some(owner) {
+                return true;
+            }
+            if restore_draft && state.provisional {
+                state.provisional = false;
+                state.owner = None;
+                return true;
+            }
+            state.revoked = true;
+            state.pending.clear();
+            false
+        });
+    }
+
     pub(crate) fn access(&self, id: &str, writable: bool) -> AppResult<ProjectInfo> {
         let project = self.find(id)?;
         let mut state = project.state.lock().unwrap();
@@ -150,24 +254,13 @@ impl Projects {
             state.pending.clear();
         }
     }
-    pub(crate) fn forget(&self, owner: &str) {
-        self.0.lock().unwrap().retain(|_, project| {
-            let mut state = project.state.lock().unwrap();
-            if state.owner.as_deref() == Some(owner) {
-                state.revoked = true;
-                state.pending.clear();
-                false
-            } else {
-                true
-            }
-        });
-    }
     pub(crate) fn grant(&self, id: &str, owner: &str, cancel: CancelFlag) -> AppResult<Grant> {
         let project = self.find(id)?;
         let mut state = project.state.lock().unwrap();
-        if state.revoked || state.owner.get_or_insert_with(|| owner.to_owned()) != owner {
+        if state.revoked || state.owner.as_deref() != Some(owner) {
             return Err(disconnected());
         }
+        state.provisional = false;
         let epoch = state.epoch;
         let writable = state.writable;
         drop(state);
@@ -210,7 +303,13 @@ impl Projects {
             Ok(ReviewOutcome::Declined)
         };
         drop(state);
-        let outcome = result.as_ref().copied().unwrap_or(ReviewOutcome::Conflict);
+        // Report the specific cause to the waiting tool as well as the UI.
+        let outcome = match &result {
+            Ok(outcome) => Ok(*outcome),
+            Err(AppError::Invalid(reason)) => Err(invalid(reason)),
+            Err(AppError::NotFound(_)) => Err(invalid("File or parent folder no longer exists. Check the path with project_list.")),
+            Err(_) => Err(invalid("Could not save the approved change. Check file permissions and available disk space, then use project_read to verify the file.")),
+        };
         let _ = pending.sender.send(outcome);
         result.map(|_| ())
     }
@@ -312,7 +411,7 @@ impl Grant {
                     self.closed.cancel();
                     return Err(error);
                 }
-                Ok(receiver.await.unwrap_or(ReviewOutcome::Conflict))
+                receiver.await.unwrap_or(Ok(ReviewOutcome::Conflict))
             } => result,
         }
     }
@@ -350,17 +449,57 @@ impl Grant {
     pub(crate) fn propose(&self, path: &str, content: String) -> AppResult<ProjectChange> {
         self.prepare(path, |_| Ok(content))
     }
-    pub(crate) fn edit(&self, path: &str, old: &str, new: &str) -> AppResult<ProjectChange> {
-        self.prepare(path, |base| {
-            let text = base.ok_or_else(|| invalid("Read the existing file before editing it."))?;
-            // Forward and reverse searches must agree even for overlapping matches.
-            if old.is_empty()
-                || !matches!(text.find(old), Some(first) if Some(first)==text.rfind(old))
-            {
-                return Err(invalid("Provide an exact, unique passage to replace."));
+    pub(super) fn edit(
+        &self,
+        path: &str,
+        edits: &[Replacement],
+    ) -> AppResult<(ProjectChange, serde_json::Value)> {
+        if edits.is_empty() {
+            return Err(invalid("Supply at least one replacement in edits."));
+        }
+        let mut span = 0..0;
+        let change = self.prepare(path, |base| {
+            let text = base.ok_or_else(|| invalid("The file does not exist. Check the relative path with project_list or use project_write to create it."))?;
+            // Resolve every match on one snapshot. An earlier replacement must
+            // never introduce or remove a later match.
+            let mut matches = Vec::with_capacity(edits.len());
+            for (index, Replacement { old, new }) in edits.iter().enumerate() {
+                let problem = |reason: &str| AppError::Invalid(format!("Edit {}: {reason}", index + 1));
+                if old.is_empty() {
+                    return Err(problem("The old text is empty. Supply a non-empty passage from project_read."));
+                }
+                let Some(start) = text.find(old) else {
+                    return Err(problem("The old text was not found. Use project_read or project_search and copy the exact original text, including indentation, case and line endings."));
+                };
+                if text.rfind(old) != Some(start) {
+                    return Err(problem("The old text matches more than once. Include enough surrounding text to identify a single occurrence."));
+                }
+                matches.push((start, start + old.len(), new, index + 1));
             }
-            Ok(text.replacen(old, new, 1))
-        })
+            matches.sort_unstable_by_key(|m| m.0);
+            for pair in matches.windows(2) {
+                if pair[0].1 > pair[1].0 {
+                    return Err(AppError::Invalid(format!("Edits {} and {} overlap. Combine them into one replacement against the original text.", pair[0].3, pair[1].3)));
+                }
+            }
+            span = matches[0].0..matches.last().unwrap().1;
+            let mut changed = String::with_capacity(text.len());
+            let mut cursor = 0;
+            for (start, end, new, _) in matches {
+                changed.push_str(&text[cursor..start]);
+                changed.push_str(new);
+                cursor = end;
+            }
+            changed.push_str(&text[cursor..]);
+            Ok(changed)
+        })?;
+        let context = edit_context(
+            change.before.as_deref().unwrap(),
+            &change.after,
+            span.start,
+            span.len(),
+        );
+        Ok((change, context))
     }
     // Blocking work only constructs a value. If the stream dies while this runs,
     // the worker cannot publish an orphaned proposal.
@@ -396,6 +535,33 @@ impl Grant {
     }
 }
 
+// Anchor the window at the validated match, not a diff that can slide across
+// repeated lines. Both sides share the unchanged prefix and suffix, even when
+// a replacement splits or joins lines. Keep the original terminators intact.
+fn edit_context(before: &str, after: &str, at: usize, old_len: usize) -> serde_json::Value {
+    const SURROUNDING: usize = 3;
+    let prefix = &before[..at];
+    let start = prefix
+        .rmatch_indices('\n')
+        .nth(SURROUNDING)
+        .map_or(0, |(i, _)| i + 1);
+    let start_line = 1 + before[..start].bytes().filter(|&b| b == b'\n').count();
+    let end = at + old_len;
+    let suffix = &before[end..];
+    let new_end = after.len() - suffix.len();
+    let complete =
+        before[..end].ends_with('\n') && (new_end == 0 || after[..new_end].ends_with('\n'));
+    let keep = suffix
+        .match_indices('\n')
+        .nth(SURROUNDING - usize::from(complete))
+        .map_or(suffix.len(), |(i, _)| i + 1);
+    serde_json::json!({
+        "startLine": start_line,
+        "before": &before[start..end + keep],
+        "after": &after[start..new_end + keep],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -405,6 +571,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let projects = Projects::default();
         let id = projects.attach(dir.path().to_owned(), "new:d").unwrap().id;
+        projects.promote(&id, "chat").unwrap();
         let reader = projects.grant(&id, "chat", CancelFlag::default()).unwrap();
         assert!(reader.propose("new.md", "abc".into()).is_err());
         assert!(projects.grant(&id, "other", CancelFlag::default()).is_err());
@@ -433,6 +600,41 @@ mod tests {
         task
     }
 
+    fn replace(old: &str, new: &str) -> Replacement {
+        Replacement {
+            old: old.into(),
+            new: new.into(),
+        }
+    }
+
+    #[test]
+    fn inline_edit_preserves_repeated_neighbors_and_crlf() {
+        let (dir, _, grant) = writable();
+        let side = "same\r\n".repeat(4);
+        let source = format!("{side}let é = 42;\r\n{side}");
+        fs::write(dir.path().join("a"), source).unwrap();
+        grant.read("a").unwrap();
+        let (_, context) = grant.edit("a", &[replace("42", "f(\r\n  1)")]).unwrap();
+        let kept = "same\r\n".repeat(3);
+        assert_eq!(context["startLine"], 2);
+        assert_eq!(context["before"], format!("{kept}let é = 42;\r\n{kept}"));
+        assert_eq!(
+            context["after"],
+            format!("{kept}let é = f(\r\n  1);\r\n{kept}")
+        );
+    }
+
+    #[test]
+    fn complete_line_deletion_and_unterminated_eof_use_exact_boundaries() {
+        let context = edit_context("one\na\nb\nc\nd", "a\nb\nc\nd", 0, 4);
+        assert_eq!(context["before"], "one\na\nb\nc\n");
+        assert_eq!(context["after"], "a\nb\nc\n");
+        let context = edit_context("0\n1\n2\n3\n4", "0\n1\n2\n3\n5\n", 8, 1);
+        assert_eq!(context["startLine"], 2);
+        assert_eq!(context["before"], "1\n2\n3\n4");
+        assert_eq!(context["after"], "1\n2\n3\n5\n");
+    }
+
     #[tokio::test]
     async fn approval_is_bound_to_exact_revision_and_original_bytes() {
         let (dir, projects, grant) = writable();
@@ -441,14 +643,14 @@ mod tests {
         fs::write(&file, "one one two").unwrap();
         assert!(grant.propose("story.md", "blind overwrite".into()).is_err());
         assert_eq!(grant.read("story.md").unwrap(), "one one two");
-        assert!(grant.edit("story.md", "one", "3").is_err());
+        assert!(grant.edit("story.md", &[replace("one", "3")]).is_err());
         std::fs::write(dir.path().join("overlap.md"), "aaa").unwrap();
         grant.read("overlap.md").unwrap();
-        assert!(grant.edit("overlap.md", "aa", "b").is_err());
-        let first = grant.edit("story.md", "two", "three").unwrap();
+        assert!(grant.edit("overlap.md", &[replace("aa", "b")]).is_err());
+        let (first, _) = grant.edit("story.md", &[replace("two", "three")]).unwrap();
         let stale = first.revision.clone();
         let task = start(&grant, first).await;
-        let second = grant.edit("story.md", "two", "four").unwrap();
+        let (second, _) = grant.edit("story.md", &[replace("two", "four")]).unwrap();
         assert!(grant
             .review(second, |_| panic!("duplicate preview"))
             .await
@@ -457,16 +659,19 @@ mod tests {
         assert_eq!(task.await.unwrap().unwrap(), ReviewOutcome::Declined);
         assert_eq!(fs::read_to_string(&file).unwrap(), "one one two");
 
-        let second = grant.edit("story.md", "two", "four").unwrap();
+        let (second, _) = grant.edit("story.md", &[replace("two", "four")]).unwrap();
         let revision = second.revision.clone();
         let task = start(&grant, second).await;
         assert!(projects.resolve(id, &stale, true).is_err());
         fs::write(&file, "user edit").unwrap();
         assert!(projects.resolve(id, &revision, true).is_err());
-        assert_eq!(task.await.unwrap().unwrap(), ReviewOutcome::Conflict);
+        let reason = task.await.unwrap().unwrap_err().to_string();
+        assert!(reason.contains("changed on disk") && reason.contains("project_read"));
         assert!(projects.resolve(id, &revision, false).is_err());
         assert_eq!(grant.read("story.md").unwrap(), "user edit");
-        let third = grant.edit("story.md", "edit", "revision").unwrap();
+        let (third, _) = grant
+            .edit("story.md", &[replace("edit", "revision")])
+            .unwrap();
         let outcome = grant
             .review(third, |change| {
                 assert_eq!(change.before.as_deref(), Some("user edit"));
@@ -476,6 +681,39 @@ mod tests {
             .unwrap();
         assert_eq!(outcome, ReviewOutcome::Applied);
         assert_eq!(fs::read_to_string(&file).unwrap(), "user revision");
+    }
+
+    #[tokio::test]
+    async fn entire_batch_is_declined_or_rejected_on_external_changes() {
+        let (dir, projects, grant) = writable();
+        let file = dir.path().join("page.html");
+        fs::write(&file, "titlebody").unwrap();
+        grant.read("page.html").unwrap();
+        for apply in [false, true] {
+            let (change, _) = grant
+                .edit(
+                    "page.html",
+                    &[replace("title", "Title"), replace("body", "Body")],
+                )
+                .unwrap();
+            assert_eq!(change.after, "TitleBody");
+            let revision = change.revision.clone();
+            let task = start(&grant, change).await;
+            if apply {
+                fs::write(&file, "external").unwrap();
+            }
+            let decision = projects.resolve(&grant.project.id, &revision, apply);
+            let result = task.await.unwrap();
+            if apply {
+                assert!(decision.is_err());
+                assert!(result.is_err());
+                assert_eq!(fs::read_to_string(&file).unwrap(), "external");
+            } else {
+                decision.unwrap();
+                assert_eq!(result.unwrap(), ReviewOutcome::Declined);
+                assert_eq!(fs::read_to_string(&file).unwrap(), "titlebody");
+            }
+        }
     }
 
     #[tokio::test]

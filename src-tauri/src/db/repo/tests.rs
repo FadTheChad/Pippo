@@ -59,8 +59,17 @@ async fn delete_conversation_deletes_only_the_conversation_and_its_messages() {
     insert_message(&db, "m1", "c1", 1).await;
     insert_message(&db, "m2", "c1", 2).await;
     insert_message(&db, "other", "c2", 1).await;
+    save_project(&db, "c1", "first").await.unwrap();
+    save_project(&db, "c2", "second").await.unwrap();
 
     delete_conversation(&db, "c1").await.unwrap();
+
+    assert!(save_project(&db, "c1", "late picker").await.is_err());
+    assert_eq!(saved_project(&db, "c1").await.unwrap(), None);
+    assert_eq!(
+        saved_project(&db, "c2").await.unwrap().as_deref(),
+        Some("second")
+    );
 
     assert!(conversation(&db, "c1").await.is_none());
     assert!(conversation(&db, "c2").await.is_some());
@@ -83,7 +92,12 @@ async fn delete_conversation_rolls_back_messages_when_conversation_delete_fails(
     .await
     .unwrap();
 
+    save_project(&db, "c1", "original").await.unwrap();
     assert!(delete_conversation(&db, "c1").await.is_err());
+    assert_eq!(
+        saved_project(&db, "c1").await.unwrap().as_deref(),
+        Some("original")
+    );
 
     assert!(conversation(&db, "c1").await.is_some());
     assert_eq!(message_ids(&db, "c1").await, ["m1"]);

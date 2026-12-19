@@ -5,12 +5,16 @@ import {
   projectId,
   promoteProject,
   receiveReview,
+  restoreProject,
   useProject,
 } from "./useProject";
 
 vi.mock("../bindings", () => ({
   commands: {
     attachProject: vi.fn(),
+    restoreProject: vi.fn(),
+    forgetSavedProject: vi.fn().mockResolvedValue({ status: "ok", data: null }),
+    promoteProject: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     projectAccess: vi.fn(),
     disconnectProject: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     resolveProjectChange: vi.fn(),
@@ -31,7 +35,7 @@ it("binds a draft to the created conversation and approves the exact reviewed re
     data: folder,
   });
   await state.attach();
-  promoteProject(key, "chat");
+  await promoteProject(key, "chat");
   expect(projectId(key)).toBeNull();
   expect(projectId("other")).toBeNull();
   key = "chat";
@@ -72,6 +76,24 @@ it("binds a draft to the created conversation and approves the exact reviewed re
   expect(state.reviews.value).toEqual([]);
   await state.disconnect();
   expect(state.project.value).toBeUndefined();
+});
+it("restores only the matching conversation and clears a missing folder explicitly", async () => {
+  const state = useProject(() => "saved");
+  vi.mocked(commands.restoreProject).mockResolvedValueOnce({
+    status: "ok",
+    data: { ...folder, writable: true },
+  });
+  await restoreProject("saved");
+  expect(state.project.value?.writable).toBe(true);
+  expect(projectId("other")).toBeNull();
+  await state.disconnect();
+  vi.mocked(commands.restoreProject).mockRejectedValueOnce(new Error("Moved"));
+  await restoreProject("saved");
+  expect(state.project.value).toBeUndefined();
+  expect(state.restoreError.value).toContain("reconnect");
+  await state.disconnect();
+  expect(commands.forgetSavedProject).toHaveBeenCalledWith("saved");
+  expect(state.restoreError.value).toBeUndefined();
 });
 it("revokes a late native selection when its draft closed while picking", async () => {
   const state = useProject(() => "new:closed");

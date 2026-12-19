@@ -49,7 +49,14 @@ function decision(part: ToolPart) {
     "applied" in result &&
     result.applied === true
   )
-    return { label: "Applied", path };
+    return {
+      label: !path
+        ? "Applied"
+        : "created" in result && result.created === true
+          ? "Created"
+          : "Edited",
+      path,
+    };
   if (result.status === "declined") return { label: "Declined", path };
   if (result.status === "conflict") return { label: "Not applied", path };
 }

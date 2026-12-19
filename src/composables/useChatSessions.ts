@@ -14,7 +14,7 @@ import { notifyError } from "../lib/notify";
 import { errorText, TauriChatTransport } from "../transport";
 import { applyTitle, touch } from "./conversationState";
 import { useChatModel } from "./useChatModel";
-import { projectId, receiveReview } from "./useProject";
+import { projectId, receiveReview, restoreProject } from "./useProject";
 import { chatContext } from "./useStudyState";
 import { thinkingFor } from "./useThinking";
 
@@ -136,7 +136,10 @@ function createSession(id: string, onIdle: () => void) {
     loading ??= (async () => {
       loadError.value = "";
       try {
-        const result = await commands.getMessages(id);
+        const [result] = await Promise.all([
+          commands.getMessages(id),
+          restoreProject(id),
+        ]);
         if (result.status === "error") throw result.error;
         messages.value = result.data.map(toUiMessage);
         loaded.value = true;

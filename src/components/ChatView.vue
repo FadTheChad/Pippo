@@ -97,7 +97,7 @@ const retry = () => chat.value?.retry();
 const load = () => chat.value?.load();
 
 const input = ref(drafts.get(draftKey));
-watch(input, (value) => drafts.set(draftKey, value));
+watch(input, (value) => drafts.set(draftKey, value), { flush: "sync" });
 
 const hasStarted = ref(false);
 // An open chat with messages has no centred layout to settle first.
@@ -119,7 +119,7 @@ watch(
   { flush: "post" },
 );
 const motion = usePreferredReducedMotion();
-const savedScroll = useDrafts().position(contextKey.value);
+const savedScroll = drafts.position(contextKey.value);
 const dockEl = useTemplateRef<HTMLElement>("dockEl");
 const heroEl = useTemplateRef<HTMLElement>("heroEl");
 const promptRef = useTemplateRef<{
@@ -252,22 +252,29 @@ async function startChat() {
   try {
     const created = await createConversation();
     if (!created) return;
-    // Held from here on, as `attach` would; released on unmount.
+    if (!(await promoteProject(draftKey, created.id))) {
+      await remove(created.id);
+      return;
+    }
+    // Bind the draft folder before session load tries to restore it.
     sessions.retain(created.id);
     promoteContext(draftKey, created.id);
-    promoteProject(draftKey, created.id);
     promoteThinking(draftKey, created.id);
     if (!(await sessions.send(created.id, text))) {
-      promoteProject(created.id, draftKey);
+      await promoteProject(created.id, draftKey);
       promoteThinking(created.id, draftKey);
       setContext(draftKey, chatContext(created.id));
       sessions.release(created.id);
       await remove(created.id);
       return;
     }
-    if (input.value.trim() === text) input.value = "";
-    drafts.set(draftKey, "");
+    // A remounted draft may have newer edits than this view after the await.
+    const latest = drafts.get(draftKey);
+    const remaining = latest.trim() === text ? "" : latest;
+    drafts.forget(draftKey);
     draftKey = created.id;
+    if (remaining) drafts.set(draftKey, remaining);
+    if (!disposed && !remaining) input.value = "";
     if (disposed) sessions.release(created.id);
     else {
       id.value = created.id;
@@ -303,7 +310,6 @@ onScopeDispose(() => {
 });
 
 onBeforeUnmount(() => {
-  drafts.set(draftKey, input.value);
   const el = scrollEl.value;
   if (el)
     drafts.savePosition(
@@ -416,7 +422,7 @@ onBeforeUnmount(() => {
           v-if="reviews.length"
           ref="reviewEl"
           aria-label="Review project changes"
-          class="mt-4 space-y-3 pb-4"
+          class="mt-3 space-y-2 pb-2"
         >
           <p role="status" class="text-sm font-medium text-highlighted">
             Waiting for your review

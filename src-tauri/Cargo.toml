@@ -53,6 +53,9 @@ tauri-plugin-single-instance = "2"
 fontdb = { version = "0.23", optional = true }
 
 
+[dev-dependencies]
+rig = { version = "0.46", features = ["test-utils"] }
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 

@@ -3,12 +3,15 @@
 use crate::db::models::MessagePart;
 use crate::runs::StreamEvent;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// What the assistant produced during one run.
 #[derive(Debug, Default)]
 pub struct RunRecord {
     pub parts: Vec<MessagePart>,
     reasoning_open: bool,
+    // Never serialize unreviewed input, including on interruption.
+    project_inputs: HashMap<String, String>,
 }
 
 impl RunRecord {
@@ -50,8 +53,8 @@ impl RunRecord {
                 self.parts.push(MessagePart::Tool {
                     id: id.clone(),
                     name: name.clone(),
-                    // Only the activity label and verified decision belong in history.
                     arguments: if name.starts_with("project_") {
+                        self.project_inputs.insert(id.clone(), arguments.clone());
                         "{}".into()
                     } else {
                         arguments.clone()
@@ -69,15 +72,25 @@ impl RunRecord {
                     result: stored,
                     is_error: failed,
                     name,
+                    arguments,
                     ..
                 }) = self.parts.iter_mut().rev().find(
                     |part| matches!(part, MessagePart::Tool { id: call_id, .. } if call_id == id),
                 ) {
-                    *stored = Some(if name.starts_with("project_") {
-                        safe_project_result(name, result, *is_error)
+                    *stored = if name.starts_with("project_") {
+                        let input = self.project_inputs.remove(id);
+                        let details = input
+                            .as_deref()
+                            .and_then(|input| project_details(name, input, result, *is_error));
+                        if let Some((saved, output)) = details {
+                            *arguments = saved;
+                            Some(output)
+                        } else {
+                            safe_project_result(name, result, *is_error)
+                        }
                     } else {
-                        result.clone()
-                    });
+                        Some(result.clone())
+                    };
                     *failed = *is_error;
                 }
             }
@@ -86,21 +99,83 @@ impl RunRecord {
     }
 }
 
-fn safe_project_result(name: &str, result: &str, is_error: bool) -> String {
-    const OMITTED: &str = "Project details omitted from history.";
-    if is_error || !matches!(name, "project_write" | "project_edit") {
-        return OMITTED.into();
+// Keep only declared parameters and the budgeted page that Rig returned. For
+// proposals, include code only on approval. This transcript is not model history.
+fn project_details(
+    name: &str,
+    arguments: &str,
+    result: &str,
+    is_error: bool,
+) -> Option<(String, String)> {
+    if is_error {
+        return None;
     }
-    let Ok(value) = serde_json::from_str::<Value>(result) else {
-        return OMITTED.into();
+    let mut input: Value = serde_json::from_str(arguments).ok()?;
+    let mut receipt: Value = serde_json::from_str(result).ok()?;
+    let page = match name {
+        "project_read" => receipt["text"].is_string(),
+        "project_list" => receipt["entries"].is_array(),
+        "project_search" => receipt["matches"].is_array(),
+        "project_edit" | "project_write" => false,
+        _ => return None,
     };
+    if page {
+        input.as_object_mut()?.retain(|key, _| match key.as_str() {
+            "offset" => true,
+            "dir" => name == "project_list",
+            "path" => name != "project_list",
+            "limit" => name == "project_read",
+            "query" => name == "project_search",
+            _ => false,
+        });
+        return Some((input.to_string(), result.to_owned()));
+    }
+    let path = receipt["path"].as_str()?;
+    if input["path"].as_str()? != path {
+        return None;
+    }
+    let status = receipt["status"].as_str()?;
+    let applied = receipt["applied"].as_bool()?;
+    let saved = match (status, applied, name) {
+        ("applied", true, "project_edit") => {
+            // The numbered context already holds the reviewed changes. Avoid
+            // duplicating every replacement in the saved tool input.
+            if !receipt["context"].is_object() {
+                return None;
+            }
+            json!({"path":path})
+        }
+        ("applied", true, "project_write") => {
+            json!({"path":path,"content":input["content"].as_str()?})
+        }
+        ("declined" | "conflict", false, _) => json!({"path":path}),
+        _ => return None,
+    };
+    let created = applied && name == "project_write" && receipt["created"] == true;
+    let mut decision = json!({"path":path,"status":status,"applied":applied,"created":created});
+    if applied && name == "project_edit" && receipt["context"].is_object() {
+        decision["context"] = receipt["context"].take();
+    }
+    Some((saved.to_string(), decision.to_string()))
+}
+
+fn safe_project_result(name: &str, result: &str, is_error: bool) -> Option<String> {
+    // Rig's own argument errors can echo file contents. Store only the safe
+    // feedback supplied by our tools, never a raw failure payload.
+    if is_error && result.starts_with(super::project_tools::ERROR_PREFIX) {
+        return Some(result.to_owned());
+    }
+    if is_error || !matches!(name, "project_write" | "project_edit") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(result).ok()?;
     let status = value["status"].as_str();
     let applied = value["applied"].as_bool();
     match (status, applied) {
         (Some("applied"), Some(true)) | (Some("declined" | "conflict"), Some(false)) => {
-            json!({"status": status, "applied": applied}).to_string()
+            Some(json!({"status": status, "applied": applied}).to_string())
         }
-        _ => OMITTED.into(),
+        _ => None,
     }
 }
 
@@ -116,22 +191,197 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn applied_code_survives_database_reopen_without_unapproved_content() {
+        use crate::db::{models::MessageRole, repo};
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite://{}", dir.path().join("chat.db").display());
+        let db = crate::db::open_url(&url).await.unwrap();
+        let chat = repo::create_conversation(&db).await.unwrap();
+        let mut record = RunRecord::default();
+        let context =
+            json!({"before":"<h1>Home</h1>\r\n","after":"<h1>Welcome</h1>\r\n","startLine":9});
+        for (id, name, input, status) in [
+            (
+                "a",
+                "project_write",
+                json!({"content":"<h1>Home</h1>\n","extra":"secret"}),
+                "applied",
+            ),
+            (
+                "b",
+                "project_edit",
+                json!({"edits":[{"old":"Home","new":"Welcome"}]}),
+                "applied",
+            ),
+            (
+                "c",
+                "project_edit",
+                json!({"edits":[{"old":"Welcome","new":"secret"}]}),
+                "declined",
+            ),
+            (
+                "d",
+                "project_write",
+                json!({"content":"secret"}),
+                "conflict",
+            ),
+        ] {
+            let mut args = input;
+            args["path"] = json!("index.html");
+            record.push(&StreamEvent::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments: args.to_string(),
+            });
+            let mut receipt = json!({"path":"index.html","status":status,"applied":status=="applied","created":id=="a"});
+            receipt["context"] = if id == "b" {
+                context.clone()
+            } else {
+                json!({"after":"secret"})
+            };
+            record.push(&StreamEvent::ToolResult {
+                id: id.into(),
+                is_error: false,
+                result: receipt.to_string(),
+            });
+        }
+        let pages = [
+            (
+                "project_read",
+                json!({"path":"a","offset":4,"limit":3}),
+                json!({"path":"a","offset":4,"startLine":2,"text":"a\r\n","nextOffset":7,"truncated":true}),
+            ),
+            (
+                "project_list",
+                json!({"dir":"src/","offset":1}),
+                json!({"dir":"src","entries":["src/a"],"nextOffset":null,"truncated":false}),
+            ),
+            (
+                "project_search",
+                json!({"path":"a","query":"abc","offset":2}),
+                json!({"path":"a","matches":[{"offset":10,"line":3,"snippet":"abc"}],"nextOffset":null,"truncated":false}),
+            ),
+        ];
+        for &(name, ref args, ref page) in &pages {
+            let mut input = args.clone();
+            input["extra"] = json!("secret");
+            record.push(&StreamEvent::ToolCall {
+                id: name.into(),
+                name: name.into(),
+                arguments: input.to_string(),
+            });
+            record.push(&StreamEvent::ToolResult {
+                id: name.into(),
+                is_error: false,
+                result: page.to_string(),
+            });
+        }
+        repo::add_message(
+            &db,
+            "answer".into(),
+            &chat.id,
+            MessageRole::Assistant,
+            record.parts,
+        )
+        .await
+        .unwrap();
+        drop(db);
+        let reopened = crate::db::open_url(&url).await.unwrap();
+        let messages = repo::list_messages(&reopened, &chat.id).await.unwrap();
+        let parts = &messages[0].parts.0;
+        assert!(!serde_json::to_string(parts).unwrap().contains("secret"));
+        let MessagePart::Tool {
+            arguments,
+            result: Some(result),
+            ..
+        } = &parts[0]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments).unwrap()["content"],
+            "<h1>Home</h1>\n"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(result).unwrap()["created"],
+            true
+        );
+        let MessagePart::Tool {
+            arguments,
+            result: Some(result),
+            ..
+        } = &parts[1]
+        else {
+            panic!()
+        };
+        assert_eq!(
+            serde_json::from_str::<Value>(result).unwrap()["context"],
+            context
+        );
+        for (i, (_, args, page)) in pages.into_iter().enumerate() {
+            let MessagePart::Tool {
+                arguments,
+                result: Some(result),
+                ..
+            } = &parts[4 + i]
+            else {
+                panic!()
+            };
+            assert_eq!(serde_json::from_str::<Value>(arguments).unwrap(), args);
+            assert_eq!(result, &page.to_string());
+        }
+        assert_eq!(
+            serde_json::from_str::<Value>(arguments).unwrap(),
+            json!({"path":"index.html"})
+        );
+    }
+
     #[test]
     fn project_decision_receipts_keep_only_the_safe_outcome() {
         for (status, applied) in [("applied", true), ("declined", false), ("conflict", false)] {
             let receipt = json!({"path":"private.txt", "status":status, "applied":applied,
                 "before":"secret", "after":"private"})
             .to_string();
-            let sanitized = safe_project_result("project_edit", &receipt, false);
+            let sanitized = safe_project_result("project_edit", &receipt, false).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&sanitized).unwrap(),
                 json!({"status": status, "applied": applied})
             );
-            assert!(!safe_project_result("project_read", &receipt, false).contains(status));
-            assert!(!safe_project_result("project_edit", &receipt, true).contains(status));
+            assert!(safe_project_result("project_read", &receipt, false).is_none());
+            assert!(safe_project_result("project_edit", &receipt, true).is_none());
         }
         let inconsistent = r#"{"status":"applied","applied":false}"#;
-        assert!(!safe_project_result("project_write", inconsistent, false).contains("applied"));
+        assert!(safe_project_result("project_write", inconsistent, false).is_none());
+    }
+
+    #[test]
+    fn project_errors_keep_the_recovery_step_but_not_rejected_code() {
+        let mut record = RunRecord::default();
+        record.push(&StreamEvent::ToolCall {
+            id: "e".into(),
+            name: "project_edit".into(),
+            arguments: json!({"path":"counter.html","old":"secret","new":"draft"}).to_string(),
+        });
+        let feedback = String::from("Project: The old text was not found. Use project_read.");
+        record.push(&StreamEvent::ToolResult {
+            id: "e".into(),
+            result: feedback.clone(),
+            is_error: true,
+        });
+        let MessagePart::Tool {
+            arguments,
+            result,
+            is_error,
+            ..
+        } = &record.parts[0]
+        else {
+            panic!()
+        };
+        assert!(*is_error);
+        assert_eq!(result.as_ref(), Some(&feedback));
+        assert_eq!(arguments, "{}");
+        assert!(safe_project_result("project_edit", "invalid JSON: secret", true).is_none());
     }
 
     #[test]

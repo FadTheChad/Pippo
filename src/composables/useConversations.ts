@@ -150,7 +150,7 @@ async function remove(id: string) {
   conversations.value = conversations.value.filter((c) => c.id !== id);
   if (searchResults.value)
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
-  useDrafts().set(id, "");
+  useDrafts().forget(id);
   forgetContext(id);
   forgetProject(id);
   forgetThinking(id);

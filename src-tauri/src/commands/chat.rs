@@ -123,12 +123,12 @@ async fn run(
         .map(|id| projects.grant(&id, conversation_id, cancel.clone()))
         .transpose()?;
     let has_books = library != LibraryScope::Off && supports_tools && library.has_books(db).await?;
-    let tool_budget = if has_books || project.is_some() {
+    let tool_reserve = if has_books || project.is_some() {
         window / 3
     } else {
         0
     };
-    let prompt_budget = window - tool_budget;
+    let prompt_budget = window - tool_reserve;
     let (prompt, attached) = if let Some(source) = source {
         let (prompt, citation) =
             attach_source(db, &library, source, &text, prompt_budget, has_books).await?;
@@ -137,14 +137,14 @@ async fn run(
         (text.clone(), None)
     };
     let mut messages = repo::list_messages(db, conversation_id).await?;
-    // Historical tool payloads can contain passages from a previous, wider scope.
+    // Project code is local evidence, never a source of current file contents.
+    // Keep only compact change receipts with an attached project; re-read before editing.
     for m in &mut messages {
-        m.parts.0.retain(|p| match p {
-            MessagePart::Tool { name, .. } => {
-                has_books && library == LibraryScope::All && !name.starts_with("project_")
-            }
-            _ => true,
-        });
+        filter_history(
+            &mut m.parts.0,
+            project.is_some(),
+            has_books && library == LibraryScope::All,
+        );
     }
     // An initial send rejected before persistence can still be retried.
     let replacing = replace && messages.iter().any(|m| m.id == user_message_id);
@@ -162,20 +162,36 @@ async fn run(
             "Message too long for this model. Shorten it or choose another model.".into(),
         )
     })?;
+    // Preserve enough working room for reads and verification in long project chats.
+    // A large explicit prompt can still use the original prompt allowance.
+    let mut unused = budget;
+    let history_floor = if project.is_some() {
+        window / 2 - tool_reserve
+    } else {
+        0
+    };
     let mut start = messages.len();
     for (i, message) in messages.iter().enumerate().rev() {
         let cost = serde_json::to_vec(&message.parts.0)
             .map_err(|e| AppError::Invalid(e.to_string()))?
             .len()
             + 32;
-        if cost > budget {
+        if cost > budget.saturating_sub(history_floor) {
             break;
         }
         budget -= cost;
         if message.role == MessageRole::User {
             start = i;
+            unused = budget;
         }
     }
+    // Count only complete exchanges. The rest of the input window is available
+    // for this run's file tools, even if the oldest exchange did not fit.
+    let tool_budget = if project.is_some() {
+        library::project_output_bytes(tool_reserve + unused)
+    } else {
+        tool_reserve
+    };
     messages.drain(..start);
     let history: Vec<RigMessage> = messages.into_iter().flat_map(message_history).collect();
 
@@ -252,6 +268,25 @@ async fn run(
     }
     repo::touch_conversation(db, conversation_id).await?;
     result
+}
+
+fn filter_history(parts: &mut Vec<MessagePart>, project: bool, books: bool) {
+    parts.retain_mut(|part| {
+        let MessagePart::Tool{name,result,..}=part else{return true};
+        if !name.starts_with("project_"){return books;}
+        if !project || !matches!(name.as_str(),"project_edit"|"project_write"){return false;}
+        let Some(decision)=result.as_deref().and_then(|s|serde_json::from_str::<serde_json::Value>(s).ok()) else{return false};
+        let action=match (decision["status"].as_str(),decision["applied"].as_bool()) {
+            (Some("applied"),Some(true)) if decision["created"]==true=>"Created",
+            (Some("applied"),Some(true))=>"Edited",
+            (Some("declined"),Some(false))=>"Declined",
+            (Some("conflict"),Some(false))=>"Not applied",
+            _=>return false,
+        };
+        let Some(path)=decision["path"].as_str() else{return false};
+        *part=MessagePart::Text{text:format!("\n[Past project action: {action} {path:?}. Verify the current folder and file before relying on it.]\n")};
+        true
+    });
 }
 
 /// Return only provenance to the UI, never a second copy of the source body.
@@ -607,6 +642,24 @@ mod tests {
                 assert!(matches!(result, Err(AppError::Invalid(_))));
             }
         }
+    }
+
+    #[test]
+    fn model_sees_only_action_summaries_with_an_attached_project() {
+        let mut parts = vec![MessagePart::Tool {
+            id: "t".into(),
+            name: "project_edit".into(),
+            arguments: r#"{"new":"private"}"#.into(),
+            result: Some(r#"{"path":"index.html","status":"applied","applied":true}"#.into()),
+            is_error: false,
+        }];
+        let mut detached = parts.clone();
+        filter_history(&mut detached, false, true);
+        assert!(detached.is_empty());
+        filter_history(&mut parts, true, false);
+        let history = format!("{:?}", assistant_history(parts));
+        assert!(history.contains("Edited") && history.contains("index.html"));
+        assert!(!history.contains("private"));
     }
 
     #[test]

@@ -3,13 +3,12 @@ import { computed } from "vue";
 import { useProject } from "../../composables/useProject";
 
 const props = defineProps<{ contextKey: string; disabled: boolean }>();
-const { project, busy, attach, disconnect, setWritable } = useProject(
-  () => props.contextKey,
-);
+const { project, busy, restoreError, attach, disconnect, setWritable } =
+  useProject(() => props.contextKey);
 const locked = computed(() => props.disabled || busy.value);
 const label = computed(() => {
   const folder = project.value;
-  if (!folder) return "Project off";
+  if (!folder) return restoreError.value ? "Reconnect project" : "Project off";
   const mode = folder.writable ? "Propose changes" : "Read-only";
   return `Project: ${folder.name} · ${mode}`;
 });
@@ -19,12 +18,12 @@ const label = computed(() => {
   <UModal
     :key="contextKey"
     title="Project folder"
-    description="Access is limited to this chat and this session. Your AI provider can read visible text files through tool calls. Replies saved in chat history may include file excerpts."
+    description="This chat remembers the folder and its permissions. Your provider can read eligible files. File excerpts, search results and approved changes are saved in local chat history."
     :ui="{ content: 'max-w-lg', body: 'space-y-4' }"
   >
     <UButton
       :disabled="!project && locked"
-      :color="project ? 'primary' : 'neutral'"
+      :color="restoreError ? 'warning' : project ? 'primary' : 'neutral'"
       variant="ghost"
       size="xs"
       :icon="project?.writable ? 'i-lucide-folder-pen' : project ? 'i-lucide-folder-open' : 'i-lucide-folder'"
@@ -33,7 +32,7 @@ const label = computed(() => {
       class="min-w-8 max-w-36"
     >
       <span class="hidden truncate md:inline">{{
-        project?.name ?? 'Project off'
+        project?.name ?? label
       }}</span>
     </UButton>
     <template #body>
@@ -41,7 +40,17 @@ const label = computed(() => {
         v-if="!project"
         class="flex flex-wrap items-center justify-between gap-2"
       >
-        <span class="text-sm text-muted">Read-only by default</span>
+        <template v-if="restoreError">
+          <p class="w-full text-sm text-muted">{{ restoreError }}</p>
+          <UButton
+            variant="ghost"
+            color="neutral"
+            :disabled="locked"
+            @click="disconnect()"
+            >Forget folder</UButton
+          >
+        </template>
+        <span v-else class="text-sm text-muted">Read-only by default</span>
         <UButton
           :disabled="locked"
           :loading="busy"

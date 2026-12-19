@@ -15,6 +15,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("../bindings", () => ({
   commands: {
     getMessages: vi.fn(),
+    restoreProject: vi.fn().mockResolvedValue({ status: "ok", data: null }),
     sendMessage: vi.fn(),
     cancelMessage: vi.fn(),
     replyVersions: vi.fn().mockResolvedValue({ status: "ok", data: [] }),

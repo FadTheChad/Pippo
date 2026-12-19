@@ -9,12 +9,46 @@ const waiting = shallowReactive(new Map<string, ProjectChange[]>());
 export function projectId(key: string) {
   return attached.get(key)?.id ?? null;
 }
-export function promoteProject(from: string, to: string) {
-  const current = attached.get(from);
-  if (current) {
-    attached.set(to, current);
-    attached.delete(from);
+const unavailable = shallowReactive(new Map<string, string>());
+export async function restoreProject(key: string) {
+  if (key.startsWith("new:") || attached.has(key) || pending.has(key)) return;
+  const token = Symbol();
+  pending.set(key, token);
+  try {
+    const r = await commands.restoreProject(key);
+    if (r.status === "error") throw r.error;
+    if (pending.get(key) !== token) {
+      if (r.data) await revoke(r.data.id);
+      return;
+    }
+    unavailable.delete(key);
+    if (r.data) attached.set(key, r.data);
+  } catch {
+    if (pending.get(key) === token)
+      unavailable.set(
+        key,
+        "Could not reconnect the saved folder. Choose it again or forget it to continue without files.",
+      );
+  } finally {
+    if (pending.get(key) === token) pending.delete(key);
   }
+}
+export async function promoteProject(from: string, to: string) {
+  const current = attached.get(from);
+  if (!current) return true;
+  if (!to.startsWith("new:")) {
+    try {
+      const r = await commands.promoteProject(current.id, to);
+      if (r.status === "error") throw r.error;
+      if (attached.get(from) !== current) return false;
+    } catch (error) {
+      notifyError("Could not save the project folder", error);
+      return false;
+    }
+  }
+  attached.set(to, current);
+  attached.delete(from);
+  return true;
 }
 async function revoke(id: string) {
   try {
@@ -25,6 +59,7 @@ async function revoke(id: string) {
   }
 }
 export function forgetProject(key: string) {
+  unavailable.delete(key);
   pending.delete(key);
   waiting.delete(key);
   const current = attached.get(key);
@@ -51,6 +86,7 @@ export function receiveReview(
 export function useProject(context: () => string) {
   const reviews = computed(() => waiting.get(context()) ?? []);
   const project = computed(() => attached.get(context()));
+  const restoreError = computed(() => unavailable.get(context()));
   const busy = computed(() => pending.has(context()));
   async function operation(
     work: (
@@ -71,6 +107,7 @@ export function useProject(context: () => string) {
         return;
       }
       attached.set(key, result);
+      unavailable.delete(key);
       if (!result.writable || current?.id !== result.id) waiting.delete(key);
       if (current && current.id !== result.id) await revoke(current.id);
     } catch (error) {
@@ -89,10 +126,23 @@ export function useProject(context: () => string) {
   async function disconnect() {
     const key = context();
     const id = projectId(key);
-    waiting.delete(key);
-    attached.delete(key);
-    pending.delete(key);
-    if (id) await revoke(id);
+    if (pending.has(key)) return;
+    const token = Symbol();
+    pending.set(key, token);
+    try {
+      const result = id
+        ? await commands.disconnectProject(id)
+        : await commands.forgetSavedProject(key);
+      if (result.status === "error") throw result.error;
+      if (pending.get(key) !== token) return;
+      waiting.delete(key);
+      attached.delete(key);
+      unavailable.delete(key);
+    } catch (error) {
+      notifyError("Could not disconnect folder", error);
+    } finally {
+      if (pending.get(key) === token) pending.delete(key);
+    }
   }
   function setWritable(value: boolean) {
     return operation(async (_, current) => {
@@ -129,5 +179,14 @@ export function useProject(context: () => string) {
       if (pending.get(key) === token) pending.delete(key);
     }
   }
-  return { project, busy, reviews, attach, disconnect, setWritable, resolve };
+  return {
+    project,
+    busy,
+    reviews,
+    restoreError,
+    attach,
+    disconnect,
+    setWritable,
+    resolve,
+  };
 }

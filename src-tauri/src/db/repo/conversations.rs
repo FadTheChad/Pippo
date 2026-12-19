@@ -1,5 +1,7 @@
 use super::{like_contains, new_id, now_ms, required, run};
-use crate::db::models::{Conversation, Message, MessagePart, MessageRole, ReplyVariant};
+use crate::db::models::{
+    AppSetting, Conversation, Message, MessagePart, MessageRole, ReplyVariant,
+};
 use crate::error::{AppError, AppResult};
 use std::collections::HashSet;
 use toasty::{schema::Load, stmt::Type, Db, Json};
@@ -157,7 +159,39 @@ pub async fn list_messages(db: &Db, conversation_id: &str) -> AppResult<Vec<Mess
     .await
 }
 
-/// Deletes a conversation and all of its messages atomically.
+fn project_key(id: &str) -> String {
+    format!("project:{id}")
+}
+
+pub(crate) async fn saved_project(db: &Db, id: &str) -> AppResult<Option<String>> {
+    super::setting(&mut db.clone(), &project_key(id)).await
+}
+
+pub(crate) async fn save_project(db: &Db, id: &str, bookmark: &str) -> AppResult<()> {
+    super::transaction(db, async move |tx| {
+        // A native picker may return after the conversation was deleted.
+        if Conversation::filter_by_id(id)
+            .first()
+            .exec(tx)
+            .await?
+            .is_none()
+        {
+            return Err(AppError::NotFound("conversation".into()));
+        }
+        super::put_setting(tx, &project_key(id), bookmark).await
+    })
+    .await
+}
+
+pub(crate) async fn forget_saved_project(db: &Db, id: &str) -> AppResult<()> {
+    AppSetting::filter_by_key(project_key(id))
+        .delete()
+        .exec(&mut db.clone())
+        .await?;
+    Ok(())
+}
+
+/// Deletes the conversation, messages, reply variants and folder choice atomically.
 pub async fn delete_conversation(db: &Db, id: &str) -> AppResult<()> {
     super::transaction(db, async move |tx| {
         ReplyVariant::filter_by_conversation_id(id)
@@ -165,6 +199,10 @@ pub async fn delete_conversation(db: &Db, id: &str) -> AppResult<()> {
             .exec(tx)
             .await?;
         Message::filter_by_conversation_id(id)
+            .delete()
+            .exec(tx)
+            .await?;
+        AppSetting::filter_by_key(project_key(id))
             .delete()
             .exec(tx)
             .await?;

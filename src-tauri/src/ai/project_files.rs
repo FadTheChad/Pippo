@@ -1,13 +1,13 @@
 //! File access for a single native folder selection. Model paths never reach ambient I/O.
 
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
 use std::sync::Mutex;
 
 use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 #[cfg(unix)]
 use cap_std::fs::OpenOptionsExt;
 use cap_std::fs::{Dir, Metadata, OpenOptions};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::error::{AppError, AppResult};
@@ -21,14 +21,24 @@ const MAX_SCANNED: usize = 2048;
 // compare-and-rename across grants, not the staging writes or model reads.
 static REPLACE: Mutex<()> = Mutex::new(());
 
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct FolderIdentity {
+    device: u64,
+    inode: u64,
+    // Where available this also detects reuse of an inode after deletion.
+    created: Option<std::time::SystemTime>,
+}
+
 pub(crate) struct Folder {
     root: Dir,
+    pub(super) identity: FolderIdentity,
 }
 
 impl Folder {
-    pub(crate) fn open(path: PathBuf) -> AppResult<Self> {
-        // The picker supplies the ambient path. Pin the selected directory itself,
-        // rather than resolving its pathname again on subsequent tool calls.
+    pub(crate) fn open(path: impl AsRef<std::path::Path>) -> AppResult<Self> {
+        let path = path.as_ref();
+        // Only a native selection or a saved selection can supply the ambient path.
+        // Pin the directory itself rather than resolving it again for tool calls.
         if !path.is_absolute() {
             return Err(denied());
         }
@@ -37,7 +47,15 @@ impl Folder {
         let parent =
             Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(io_error)?;
         let root = open_child_dir(&parent, name)?;
-        Ok(Self { root })
+        // cap-fs-ext uses the volume serial and file index on Windows. Take
+        // both from the pinned handle, not a second lookup of the pathname.
+        let meta = root.dir_metadata().map_err(io_error)?;
+        let identity = FolderIdentity {
+            device: meta.dev(),
+            inode: meta.ino(),
+            created: meta.created().ok().map(|time| time.into_std()),
+        };
+        Ok(Self { root, identity })
     }
 
     pub(crate) fn list(&self, directory: &str) -> AppResult<Vec<String>> {
@@ -92,7 +110,7 @@ impl Folder {
         match dir.symlink_metadata(name) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(io_error(e)),
-            Ok(_) => Err(conflict()),
+            Ok(_) => Err(AppError::Invalid("This path already exists but has not been read since the last change in this turn. Call project_read on the same path and wait for its result before editing or replacing it.".into())),
         }
     }
 
@@ -335,7 +353,7 @@ fn denied() -> AppError {
 }
 
 fn conflict() -> AppError {
-    AppError::Invalid("The project file changed or already exists. Review a new proposal.".into())
+    AppError::Invalid("The file changed on disk since the proposal. Use project_read to check the current contents before proposing a new change.".into())
 }
 
 fn too_large() -> AppError {

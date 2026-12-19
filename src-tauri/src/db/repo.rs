@@ -11,6 +11,7 @@ pub use library::*;
 pub use notes::*;
 pub use providers::*;
 
+use super::models::AppSetting;
 use crate::error::{AppError, AppResult};
 use std::ops::AsyncFnOnce;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -58,6 +59,25 @@ where
     run(db, query)
         .await?
         .ok_or_else(|| AppError::NotFound(entity.into()))
+}
+
+async fn setting(exec: &mut dyn toasty::Executor, key: &str) -> AppResult<Option<String>> {
+    Ok(AppSetting::filter_by_key(key)
+        .first()
+        .exec(exec)
+        .await?
+        .map(|s| s.value))
+}
+
+// Replace a setting inside the caller's transaction.
+async fn put_setting(exec: &mut dyn toasty::Executor, key: &str, value: &str) -> AppResult<()> {
+    AppSetting::filter_by_key(key).delete().exec(exec).await?;
+    AppSetting::create()
+        .key(key)
+        .value(value)
+        .exec(exec)
+        .await?;
+    Ok(())
 }
 
 /// `%needle%` with `LIKE` wildcards in `needle` matched literally.

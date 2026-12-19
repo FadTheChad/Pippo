@@ -19,26 +19,60 @@ const SNIPPET_AFTER_CHARS: usize = 160;
 /// Shared by all tools in a run; later calls cannot silently exceed the space
 /// reserved for sources in the next provider turn.
 #[derive(Clone)]
-pub(crate) struct ToolBudget(std::sync::Arc<std::sync::Mutex<usize>>);
+pub(crate) struct ToolBudget {
+    left: std::sync::Arc<std::sync::Mutex<usize>>,
+    reserve: usize,
+}
+
+// Estimate two serialized bytes per token for source code. This is deliberately
+// below typical English/code density and includes JSON escaping and metadata.
+pub(crate) fn project_output_bytes(tokens: usize) -> usize {
+    tokens.saturating_mul(2)
+}
 
 fn exhausted() -> AppError {
-    AppError::Invalid("Source budget reached. Answer from the available passages.".into())
+    AppError::Invalid("No room for another tool result in this turn. Use what you already read. If more is needed, continue in a new turn with a narrower search or read.".into())
 }
 
 impl ToolBudget {
     pub(crate) fn new(bytes: usize) -> Self {
-        Self(std::sync::Arc::new(std::sync::Mutex::new(bytes)))
+        Self {
+            left: std::sync::Arc::new(std::sync::Mutex::new(bytes)),
+            reserve: 0,
+        }
+    }
+
+    // All readers share the reduced ceiling. A review can spend the reserve
+    // and any unused bytes, but cannot exceed the original run budget.
+    pub(super) fn reserve_review(mut self) -> Self {
+        self.reserve = 256;
+        self
+    }
+
+    pub(super) fn receipt(&self, value: Value) -> AppResult<Value> {
+        self.fit_with_reserve(0, |_| Ok(value)).map_err(|_| AppError::Invalid(
+            "Not enough tool budget left to request approval. No change was proposed. Start a new turn and use a smaller project_read limit.".into()
+        ))
     }
 
     // Parallel calls share a run. Only hold the lock for fitting and debiting
     // the result, never across database access or an await.
     pub(crate) fn fit(&self, build: impl FnOnce(usize) -> AppResult<Value>) -> AppResult<Value> {
-        let mut left = self.0.lock().unwrap();
-        let available = left.checked_sub(32).ok_or_else(exhausted)?;
+        self.fit_with_reserve(self.reserve, build)
+    }
+
+    fn fit_with_reserve(
+        &self,
+        reserve: usize,
+        build: impl FnOnce(usize) -> AppResult<Value>,
+    ) -> AppResult<Value> {
+        let mut left = self.left.lock().unwrap();
+        let available = left.checked_sub(32 + reserve).ok_or_else(exhausted)?;
         let value = build(available)?;
-        *left = available
-            .checked_sub(value.to_string().len())
-            .ok_or_else(exhausted)?;
+        *left = reserve
+            + available
+                .checked_sub(value.to_string().len())
+                .ok_or_else(exhausted)?;
         Ok(value)
     }
 

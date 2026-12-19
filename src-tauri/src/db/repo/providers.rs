@@ -1,4 +1,4 @@
-use super::{required, run};
+use super::{put_setting, required, run, setting};
 use crate::db::models::{AppSetting, Conversation, Provider};
 use crate::error::AppResult;
 use toasty::Db;
@@ -111,20 +111,7 @@ async fn put_default_model(
         (DEFAULT_PROVIDER_KEY, provider_id),
         (DEFAULT_MODEL_KEY, model),
     ] {
-        AppSetting::filter_by_key(key).delete().exec(exec).await?;
-        AppSetting::create()
-            .key(key)
-            .value(value)
-            .exec(exec)
-            .await?;
+        put_setting(exec, key, value).await?;
     }
     Ok(())
-}
-
-async fn setting(exec: &mut dyn toasty::Executor, key: &str) -> AppResult<Option<String>> {
-    Ok(AppSetting::filter_by_key(key)
-        .first()
-        .exec(exec)
-        .await?
-        .map(|s| s.value))
 }

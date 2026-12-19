@@ -49,6 +49,12 @@ Keep the bottom strip quiet: current work on the left, message count and reporte
 
 Folder access and library access are separate decisions. Show each file diff inline during the reply, with Apply and Decline actions. The project picker controls permissions. Never describe a proposal as an applied edit.
 
+## Tool activity
+
+Use one compact disclosure per action. Verb, relative path and change counts share a baseline. A reviewed change and its saved snapshot use the same numbered viewer; the pending version alone has decision buttons. Keep old and new coordinates separate, include the nearest three unchanged lines, and show additions and removals with signs as well as color. Use the Markdown syntax palette. Never treat file contents as rendered markup. A record without a payload is a quiet, non-interactive activity row, not an empty expander.
+
+Before shipping UI changes, inspect the built surface at 720×480 and desktop width in light and dark. Check keyboard operation, visible focus, unapplied and applied states, empty data, unusually long labels and overflow. For tool changes, open a reloaded chat as well as a pending review; verify literal HTML, gutter alignment after insertions, keyboard disclosure, and both decisions. Scroll long code within the viewer, never the chat horizontally. Fix visual defects before handoff.
+
 ## Notes view
 
 - The source and note share a single workspace. Keep one pane by default. Offer a resizable split from 780px of workspace width, with the chapter list in an overlay when two panes need room. Never shrink the editor to make space for navigation.

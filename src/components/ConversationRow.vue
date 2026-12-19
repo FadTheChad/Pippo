@@ -6,6 +6,7 @@ import {
   type ConversationDto,
   useConversations,
 } from "../composables/useConversations";
+import { useProject } from "../composables/useProject";
 import InlineRename from "./InlineRename.vue";
 
 const props = defineProps<{ conversation: ConversationDto; active: boolean }>();
@@ -16,6 +17,7 @@ const { isStreaming } = useChatSessions();
 
 const editing = ref(false);
 const streaming = computed(() => isStreaming(props.conversation.id));
+const { reviews } = useProject(() => props.conversation.id);
 
 function open(event: MouseEvent) {
   const newTab = event.button === 1 || event.ctrlKey || event.metaKey;
@@ -66,7 +68,12 @@ async function commit(value: string) {
           conversation.title || "Untitled"
         }}</span>
         <span
-          v-if="streaming"
+          v-if="reviews.length"
+          class="shrink-0 text-xs font-medium text-primary"
+          >Review</span
+        >
+        <span
+          v-else-if="streaming"
           class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
           role="status"
           aria-label="Replying"

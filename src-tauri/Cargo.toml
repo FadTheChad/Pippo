@@ -21,6 +21,8 @@ pdf-export = ["dep:typst", "dep:typst-pdf", "dep:typst-svg", "dep:typst-layout",
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+cap-std = "4.0.3"
+cap-fs-ext = "4.0.3"
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
@@ -50,6 +52,9 @@ rayon = { version = "1.12", optional = true }
 tauri-plugin-single-instance = "2"
 fontdb = { version = "0.23", optional = true }
 
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = "1"

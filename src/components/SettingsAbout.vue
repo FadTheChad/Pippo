@@ -100,7 +100,8 @@ async function copyReport() {
       <p class="mt-3 text-xs text-muted">Pippo · Version {{ version }}</p>
       <p class="mt-3 text-sm text-muted">
         Made with
-        <span class="text-primary" aria-label="love" role="img">♥</span> by F.
+        <span class="text-primary" aria-label="love" role="img">♥</span>
+        by F.
       </p>
       <a
         class="mt-2 inline-block text-sm text-primary underline"

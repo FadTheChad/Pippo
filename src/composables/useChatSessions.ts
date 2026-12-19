@@ -8,27 +8,36 @@ import {
   shallowRef,
   watch,
 } from "vue";
-import { commands } from "../bindings";
+import { commands, type StreamEvent } from "../bindings";
 import { lastWithRole, textOf, toUiMessage } from "../lib/messages";
 import { notifyError } from "../lib/notify";
 import { errorText, TauriChatTransport } from "../transport";
 import { applyTitle, touch } from "./conversationState";
 import { useChatModel } from "./useChatModel";
+import { projectId, receiveReview } from "./useProject";
 import { chatContext } from "./useStudyState";
+import { thinkingFor } from "./useThinking";
 
 function createSession(id: string, onIdle: () => void) {
   const { model, usable, remember } = useChatModel(id);
 
+  const usage = shallowRef<Extract<StreamEvent, { event: "usage" }>>();
   const transport = new TauriChatTransport(
     () => id,
     () => model.value,
     (title) => applyTitle(id, title),
-    () => {
+    (activeModel) => {
       const context = chatContext(id);
       return {
         library: context.library,
         source: context.attachment?.source ?? null,
+        projectId: projectId(id),
+        thinking: thinkingFor(id, activeModel),
       };
+    },
+    (grant, change) => receiveReview(id, grant, change),
+    (counts) => {
+      usage.value = counts;
     },
   );
   let interrupted = false;
@@ -109,6 +118,7 @@ function createSession(id: string, onIdle: () => void) {
       const r = await commands.restoreReply(id, user.id, version);
       if (r.status === "error") throw r.error;
       messages.value = r.data.map(toUiMessage);
+      usage.value = undefined;
       clearError();
     } catch (e) {
       notifyError("Could not restore reply", e);
@@ -141,6 +151,7 @@ function createSession(id: string, onIdle: () => void) {
 
   async function guarded(text: string, messageId?: string) {
     pending.value = true;
+    usage.value = undefined;
     const previous = messages.value;
     try {
       interrupted = false;
@@ -202,6 +213,7 @@ function createSession(id: string, onIdle: () => void) {
   return {
     id,
     messages,
+    usage,
     status,
     error,
     failedAttempt,
@@ -306,5 +318,13 @@ async function send(id: string, text: string) {
 }
 
 export function useChatSessions() {
-  return { session, retain, release, discard, isStreaming, send };
+  return {
+    session,
+    retain,
+    release,
+    discard,
+    isStreaming,
+    send,
+    peek: (id: string) => entries.get(id)?.session,
+  };
 }

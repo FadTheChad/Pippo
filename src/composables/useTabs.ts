@@ -2,7 +2,9 @@ import { computed, effectScope, ref, shallowRef, watch } from "vue";
 import * as T from "../lib/tabs";
 import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
+import { forgetProject } from "./useProject";
 import { useSettings } from "./useSettings";
+import { forgetThinking } from "./useThinking";
 
 export type { BookTab, ChatTab, DraftTab, Tab } from "../lib/tabs";
 
@@ -53,6 +55,17 @@ function start() {
         }
       },
       { immediate: true },
+    );
+
+    watch(
+      () => tabs.value.filter(T.isDraft).map((tab) => `new:${tab.id}`),
+      (next, prev) => {
+        for (const key of prev)
+          if (!next.includes(key)) {
+            forgetProject(key);
+            forgetThinking(key);
+          }
+      },
     );
 
     // Open chat tabs hold their session so replies keep streaming unseen.

@@ -25,6 +25,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         ($($extra:ident),*) => { Builder::<tauri::Wry>::new().commands(collect_commands![
         commands::chat::send_message,
         commands::chat::cancel_message,
+        ai::thinking::thinking_options,
+        commands::projects::attach_project,
+        commands::projects::disconnect_project,
+        commands::projects::project_access,
+        commands::projects::resolve_project_change,
         commands::books::list_books,
         commands::books::book_note_count,
         commands::books::import_book,
@@ -109,6 +114,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(builder.invoke_handler())
         .manage(runs::CancelRegistry::default())
+        .manage(ai::projects::Projects::default())
         .manage(commands::providers::ModelCache::default())
         .setup(|app| {
             let secrets = secrets::Secrets::keychain(&app.config().identifier)?;

@@ -7,6 +7,12 @@ The application identifier is `com.fad.pippo`. Its application data directory no
 - The webview stores preferences, reading positions, source selections and unsaved note edits separately. Save edits explicitly before moving computers. Failed local storage writes can leave only an in-memory draft.
 - Provider keys are in the operating system keychain. On Linux, unlock the desktop Secret Service collection before connecting. Check again in Settings → Providers after unlocking. Leaving the key field blank on an existing connection preserves the key unless you explicitly request removal.
 
+## Project folders
+
+A native folder selection gives one chat access to eligible files in that folder. Nothing is copied into the book library. Tool requests may send relative names, search results and file text to the provider. For reviewed changes the saved tool history retains the outcome, not the path, diff or raw file contents. Ordinary prompts, reasoning and answers may still quote them. Disconnecting does not retract previously shared information. Keep sensitive material outside the chosen folder; filename filters cannot identify every private file.
+
+Proposed content is held in memory, not written into the project until you apply it. Restarting loses pending proposals. Closing a saved chat tab does not stop its background work; disconnect explicitly to revoke access. Closing an unsent draft drops the selection. File tools accept UTF-8 text up to 256 KiB per file, not linked files or hidden paths. Review each target path and diff before applying, especially in repositories with automatic build or reload steps.
+
 ## Backing up saved work
 
 Quit Pippo completely. Copy the entire application data directory, including SQLite companion files and the books folder, to a private backup location. To restore on the same app version, quit first and keep the current directory as a separate backup before restoring the complete copy. Don't combine a database from one snapshot with PDFs from another. A database backup is not a keychain or webview profile backup. Re-enter provider keys where necessary. Export Markdown for portable notes or conversations.

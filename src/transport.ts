@@ -5,8 +5,10 @@ import {
   commands,
   type LibraryScope,
   type ModelRef,
+  type ProjectChange,
   type StreamEvent,
   type StudySource,
+  type Thinking,
 } from "./bindings";
 import { parseJsonOr } from "./lib/messages";
 
@@ -212,10 +214,14 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
     private getConversationId: () => string,
     private getModel: () => ModelRef | null,
     private onTitle?: (title: string) => void,
-    private getSources: () => {
+    private getSources: (model: ModelRef) => {
       library: LibraryScope;
       source: StudySource | null;
+      projectId?: string | null;
+      thinking?: Thinking | null;
     } = () => ({ library: { mode: "off" }, source: null }),
+    private review?: (projectId: string, change: ProjectChange | null) => void,
+    private onUsage?: (usage: Extract<StreamEvent, { event: "usage" }>) => void,
   ) {}
 
   async sendMessages({
@@ -239,6 +245,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
       .join("");
     const conversationId = this.getConversationId();
     const onTitle = this.onTitle;
+    const sources = this.getSources(model);
     const mapper = createChunkMapper(assistantMessageId);
 
     let controller!: ReadableStreamDefaultController<UIMessageChunk>;
@@ -309,6 +316,15 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
         const channel = new Channel<StreamEvent>();
         channel.onmessage = (event) => {
           if (closed) return;
+          if (event.event === "usage") {
+            this.onUsage?.(event);
+            return;
+          }
+          if (event.event === "projectReview") {
+            if (sources.projectId)
+              this.review?.(sources.projectId, event.change);
+            return;
+          }
           if (event.event === "titleUpdated") onTitle?.(event.title);
           const result = mapper.push(event);
           emit(result.chunks);
@@ -327,7 +343,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
             text,
             userMessageId: user.id,
             replace: messageId === user.id,
-            ...this.getSources(),
+            ...sources,
             assistantMessageId,
             model,
           },
@@ -339,6 +355,7 @@ export class TauriChatTransport implements ChatTransport<UIMessage> {
         fail(toChatError(error));
       } finally {
         abortSignal?.removeEventListener("abort", cancel);
+        if (sources.projectId) this.review?.(sources.projectId, null);
       }
     };
 

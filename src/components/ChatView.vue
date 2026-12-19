@@ -22,6 +22,7 @@ import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
 import { useDrafts } from "../composables/useDrafts";
 import { useLibrary } from "../composables/useLibrary";
+import { promoteProject, useProject } from "../composables/useProject";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import {
@@ -30,6 +31,7 @@ import {
   setContext,
 } from "../composables/useStudyState";
 import { useTabs } from "../composables/useTabs";
+import { promoteThinking } from "../composables/useThinking";
 import type { CommandId } from "../lib/commands";
 import { lastWithRole, textOf } from "../lib/messages";
 import { ChatError, errorText } from "../transport";
@@ -38,6 +40,7 @@ import ChatMessageContent from "./ChatMessageContent.vue";
 import ChatComposer from "./chat/ChatComposer.vue";
 import ChatMessageActions from "./chat/ChatMessageActions.vue";
 import ChatMessageEditor from "./chat/ChatMessageEditor.vue";
+import ProjectReview from "./chat/ProjectReview.vue";
 
 // A draft (`draftId`, no `conversationId`) has no chat until its first send.
 const props = defineProps<{ conversationId?: string; draftId?: string }>();
@@ -46,6 +49,11 @@ const emit = defineEmits<{ promoting: [id: string] }>();
 const id = ref(props.conversationId ?? null);
 let draftKey = props.conversationId ?? `new:${props.draftId}`;
 const contextKey = computed(() => id.value ?? `new:${props.draftId}`);
+const {
+  busy: projectBusy,
+  reviews,
+  resolve,
+} = useProject(() => contextKey.value);
 const { openProviderSettings, openSettings, settingsSection } = useSettings();
 const { usable: hasModel } = useChatModel(id);
 const {
@@ -99,6 +107,17 @@ const editingId = ref<string | null>(null);
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
 const scrollEl = useTemplateRef<HTMLElement>("scrollEl");
+// Approval can arrive before Rig emits a visible tool call or any text.
+const reviewEl = useTemplateRef<HTMLElement>("reviewEl");
+watch(
+  reviewEl,
+  (el) => {
+    if (!el || !scrollEl.value) return;
+    const viewport = scrollEl.value;
+    viewport.scrollTop = viewport.scrollHeight;
+  },
+  { flush: "post" },
+);
 const motion = usePreferredReducedMotion();
 const savedScroll = useDrafts().position(contextKey.value);
 const dockEl = useTemplateRef<HTMLElement>("dockEl");
@@ -193,7 +212,9 @@ onMounted(async () => {
   await load();
   await nextTick();
   requestAnimationFrame(() => {
-    if (scrollEl.value && savedScroll !== undefined)
+    if (scrollEl.value && reviews.value.length)
+      scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
+    else if (scrollEl.value && savedScroll !== undefined)
       scrollEl.value.scrollTop = savedScroll;
     ready.value = true;
     requestAnimationFrame(() => {
@@ -209,6 +230,7 @@ function focusPrompt(cursorAtEnd = false) {
 watch(promptFocus, () => focusPrompt(true));
 
 function onSubmit() {
+  if (projectBusy.value) return;
   if (!chat.value) {
     void startChat();
     return;
@@ -233,7 +255,11 @@ async function startChat() {
     // Held from here on, as `attach` would; released on unmount.
     sessions.retain(created.id);
     promoteContext(draftKey, created.id);
+    promoteProject(draftKey, created.id);
+    promoteThinking(draftKey, created.id);
     if (!(await sessions.send(created.id, text))) {
+      promoteProject(created.id, draftKey);
+      promoteThinking(created.id, draftKey);
       setContext(draftKey, chatContext(created.id));
       sessions.release(created.id);
       await remove(created.id);
@@ -338,7 +364,11 @@ onBeforeUnmount(() => {
               </template>
 
               <template #indicator>
-                <UChatShimmer text="Thinking…" class="text-sm" />
+                <UChatShimmer
+                  v-if="!reviews.length"
+                  text="Thinking…"
+                  class="text-sm"
+                />
               </template>
 
               <template #default="{ registerMessageRef }">
@@ -366,13 +396,14 @@ onBeforeUnmount(() => {
                       v-else
                       :message="message"
                       :streaming="message.id === streamingId"
+                      :reviewing="message.id===streamingId && reviews.length>0"
                     />
                   </ChatMessageActions>
                 </template>
               </template>
             </UChatMessages>
             <p
-              v-if="motion==='reduce' && status==='submitted' && messages.at(-1)?.role==='user'"
+              v-if="!reviews.length && motion==='reduce' && status==='submitted' && messages.at(-1)?.role==='user'"
               role="status"
               class="text-sm text-muted"
             >
@@ -381,6 +412,23 @@ onBeforeUnmount(() => {
           </div>
         </Transition>
 
+        <section
+          v-if="reviews.length"
+          ref="reviewEl"
+          aria-label="Review project changes"
+          class="mt-4 space-y-3 pb-4"
+        >
+          <p role="status" class="text-sm font-medium text-highlighted">
+            Waiting for your review
+          </p>
+          <ProjectReview
+            v-for="change in reviews"
+            :key="change.revision"
+            :change="change"
+            :busy="projectBusy"
+            @decide="resolve(change.revision,$event)"
+          />
+        </section>
         <UAlert
           v-if="chat?.versionsError.value"
           class="mt-4"
@@ -441,7 +489,7 @@ onBeforeUnmount(() => {
           :conversation-id="id"
           :ready="loaded"
           :starting="starting"
-          :locked="locked"
+          :locked="locked || projectBusy"
           :has-model="hasModel"
           :empty="showHero"
           :autofocus-prompt="!!props.draftId"

@@ -15,9 +15,11 @@ import {
 } from "./conversationState";
 import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
+import { forgetProject } from "./useProject";
 import { useShell } from "./useShell";
 import { forgetContext } from "./useStudyState";
 import { useTabs } from "./useTabs";
+import { forgetThinking } from "./useThinking";
 
 export type { ConversationDto };
 
@@ -150,6 +152,8 @@ async function remove(id: string) {
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
   useDrafts().set(id, "");
   forgetContext(id);
+  forgetProject(id);
+  forgetThinking(id);
 }
 
 async function exportMarkdown(id: string) {

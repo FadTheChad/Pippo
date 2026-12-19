@@ -8,8 +8,13 @@ export const commands = {
 	 *  Persists the user message, streams the reply and persists it too.
 	 *  Failures are also delivered as a final `error` event on the channel.
 	 */
-	sendMessage: (request: SendMessage_Deserialize, channel: Channel<StreamEvent>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
+	sendMessage: (request: SendMessage_Deserialize, channel: Channel<StreamEvent_Deserialize>) => typedError<null, AppError>(__TAURI_INVOKE("send_message", { request, channel })),
 	cancelMessage: (requestId: string) => __TAURI_INVOKE<void>("cancel_message", { requestId }),
+	thinkingOptions: (kind: ProviderKind, model: string) => __TAURI_INVOKE<ThinkingOptions>("thinking_options", { kind, model }),
+	attachProject: (context: string) => typedError<ProjectInfo | null, AppError>(__TAURI_INVOKE("attach_project", { context })),
+	disconnectProject: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("disconnect_project", { id })),
+	projectAccess: (id: string, writable: boolean) => typedError<ProjectInfo, AppError>(__TAURI_INVOKE("project_access", { id, writable })),
+	resolveProjectChange: (id: string, revision: string, apply: boolean) => typedError<null, AppError>(__TAURI_INVOKE("resolve_project_change", { id, revision, apply })),
 	listBooks: () => typedError<BookDto_Serialize[], AppError>(__TAURI_INVOKE("list_books")),
 	bookNoteCount: (id: string) => typedError<number, AppError>(__TAURI_INVOKE("book_note_count", { id })),
 	importBook: (path: string) => typedError<BookDto_Serialize, AppError>(__TAURI_INVOKE("import_book", { path })),
@@ -316,6 +321,29 @@ export type PdfTypeface =
 /**  New Computer Modern. */
 "classic";
 
+export type ProjectChange = ProjectChange_Serialize | ProjectChange_Deserialize;
+
+export type ProjectChange_Deserialize = {
+	path: string,
+	before?: string | null,
+	after: string,
+	revision: string,
+};
+
+export type ProjectChange_Serialize = {
+	path: string,
+	before: string | null,
+	after: string,
+	revision: string,
+};
+
+export type ProjectInfo = {
+	id: string,
+	name: string,
+	root: string,
+	writable: boolean,
+};
+
 /**  A provider profile as shown in the UI. The API key never leaves the backend. */
 export type ProviderDto = ProviderDto_Serialize | ProviderDto_Deserialize;
 
@@ -403,6 +431,8 @@ export type SendMessage_Deserialize = {
 	model: ModelRef,
 	replace: boolean,
 	library: LibraryScope,
+	projectId?: string | null,
+	thinking?: Thinking | null,
 	/**  A note or chapter explicitly attached from its reader. */
 	source?: StudySource | null,
 };
@@ -417,18 +447,46 @@ export type SendMessage_Serialize = {
 	model: ModelRef,
 	replace: boolean,
 	library: LibraryScope,
+	projectId: string | null,
+	thinking: Thinking | null,
 	/**  A note or chapter explicitly attached from its reader. */
 	source: StudySource | null,
 };
 
 /**  A single chunk streamed from the AI backend to the frontend. */
-export type StreamEvent = ({ event: "textDelta"; text: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
+export type StreamEvent = StreamEvent_Serialize | StreamEvent_Deserialize;
+
+/**  A single chunk streamed from the AI backend to the frontend. */
+export type StreamEvent_Deserialize = ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
+/**  Provider counts for one completed request, never summed across tool calls. */
+({ event: "usage"; input?: number | null; output?: number | null; limit?: number | null }) & { arguments?: never; change?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
+/**  A project proposal awaiting the user's decision during this run. */
+({ event: "projectReview"; change: ProjectChange_Deserialize }) & { arguments?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
 /**  A tool call committed to history (arguments are a JSON string). */
-({ event: "toolCall"; id: string; name: string; arguments: string }) & { isError?: never; result?: never; text?: never; title?: never } | ({ event: "toolResult"; id: string; result: string; isError: boolean }) & { arguments?: never; name?: never; text?: never; title?: never } | 
+({ event: "toolCall"; id: string; name: string; arguments: string }) & { change?: never; input?: never; isError?: never; limit?: never; output?: never; result?: never; text?: never; title?: never } | ({ event: "toolResult"; id: string; result: string; isError: boolean }) & { arguments?: never; change?: never; input?: never; limit?: never; name?: never; output?: never; text?: never; title?: never } | 
 /**  The conversation was auto-titled from the first message. */
-({ event: "titleUpdated"; title: string }) & { arguments?: never; id?: never; isError?: never; name?: never; result?: never; text?: never } | FinalEvent;
+({ event: "titleUpdated"; title: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never } | FinalEvent;
+
+/**  A single chunk streamed from the AI backend to the frontend. */
+export type StreamEvent_Serialize = ({ event: "textDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDelta"; text: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; title?: never } | ({ event: "reasoningDone" }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
+/**  Provider counts for one completed request, never summed across tool calls. */
+({ event: "usage"; input: number | null; output: number | null; limit: number | null }) & { arguments?: never; change?: never; id?: never; isError?: never; name?: never; result?: never; text?: never; title?: never } | 
+/**  A project proposal awaiting the user's decision during this run. */
+({ event: "projectReview"; change: ProjectChange_Serialize }) & { arguments?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never; title?: never } | 
+/**  A tool call committed to history (arguments are a JSON string). */
+({ event: "toolCall"; id: string; name: string; arguments: string }) & { change?: never; input?: never; isError?: never; limit?: never; output?: never; result?: never; text?: never; title?: never } | ({ event: "toolResult"; id: string; result: string; isError: boolean }) & { arguments?: never; change?: never; input?: never; limit?: never; name?: never; output?: never; text?: never; title?: never } | 
+/**  The conversation was auto-titled from the first message. */
+({ event: "titleUpdated"; title: string }) & { arguments?: never; change?: never; id?: never; input?: never; isError?: never; limit?: never; name?: never; output?: never; result?: never; text?: never } | FinalEvent;
 
 export type StudySource = { kind: "section"; id: string } | { kind: "note"; id: string };
+
+/**  An explicit override. `None` leaves the provider's default untouched. */
+export type Thinking = "off" | "minimal" | "low" | "medium" | "high" | "extraHigh" | "max";
+
+export type ThinkingOptions = {
+	levels: Thinking[],
+	fallback: boolean,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

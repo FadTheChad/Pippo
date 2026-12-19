@@ -13,7 +13,11 @@ import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
 import AppMarkdown from "./AppMarkdown.vue";
 import StudyCitations from "./chat/StudyCitations.vue";
 
-const props = defineProps<{ message: UIMessage; streaming?: boolean }>();
+const props = defineProps<{
+  message: UIMessage;
+  streaming?: boolean;
+  reviewing?: boolean;
+}>();
 const sources = computed(() => [
   ...new Map(
     props.message.parts
@@ -47,7 +51,7 @@ const sources = computed(() => [
       </UChatReasoning>
 
       <UChatTool
-        v-else-if="isToolUIPart(part) && getToolName(part)!=='selected_source'"
+        v-else-if="isToolUIPart(part) && getToolName(part)!=='selected_source' && !(reviewing && isToolStreaming(part) && ['project_edit','project_write'].includes(getToolName(part)))"
         :text="toolStatusText(part, streaming)"
         :suffix="toolSuffix(part)"
         :icon="part.state === 'output-error' ? 'i-lucide-circle-x' : 'i-lucide-wrench'"

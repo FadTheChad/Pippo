@@ -2,6 +2,7 @@
 
 use crate::db::models::MessagePart;
 use crate::runs::StreamEvent;
+use serde_json::{json, Value};
 
 /// What the assistant produced during one run.
 #[derive(Debug, Default)]
@@ -49,7 +50,12 @@ impl RunRecord {
                 self.parts.push(MessagePart::Tool {
                     id: id.clone(),
                     name: name.clone(),
-                    arguments: arguments.clone(),
+                    // Only the activity label and verified decision belong in history.
+                    arguments: if name.starts_with("project_") {
+                        "{}".into()
+                    } else {
+                        arguments.clone()
+                    },
                     result: None,
                     is_error: false,
                 });
@@ -62,16 +68,39 @@ impl RunRecord {
                 if let Some(MessagePart::Tool {
                     result: stored,
                     is_error: failed,
+                    name,
                     ..
                 }) = self.parts.iter_mut().rev().find(
                     |part| matches!(part, MessagePart::Tool { id: call_id, .. } if call_id == id),
                 ) {
-                    *stored = Some(result.clone());
+                    *stored = Some(if name.starts_with("project_") {
+                        safe_project_result(name, result, *is_error)
+                    } else {
+                        result.clone()
+                    });
                     *failed = *is_error;
                 }
             }
             _ => {}
         }
+    }
+}
+
+fn safe_project_result(name: &str, result: &str, is_error: bool) -> String {
+    const OMITTED: &str = "Project details omitted from history.";
+    if is_error || !matches!(name, "project_write" | "project_edit") {
+        return OMITTED.into();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(result) else {
+        return OMITTED.into();
+    };
+    let status = value["status"].as_str();
+    let applied = value["applied"].as_bool();
+    match (status, applied) {
+        (Some("applied"), Some(true)) | (Some("declined" | "conflict"), Some(false)) => {
+            json!({"status": status, "applied": applied}).to_string()
+        }
+        _ => OMITTED.into(),
     }
 }
 
@@ -87,6 +116,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_decision_receipts_keep_only_the_safe_outcome() {
+        for (status, applied) in [("applied", true), ("declined", false), ("conflict", false)] {
+            let receipt = json!({"path":"private.txt", "status":status, "applied":applied,
+                "before":"secret", "after":"private"})
+            .to_string();
+            let sanitized = safe_project_result("project_edit", &receipt, false);
+            assert_eq!(
+                serde_json::from_str::<Value>(&sanitized).unwrap(),
+                json!({"status": status, "applied": applied})
+            );
+            assert!(!safe_project_result("project_read", &receipt, false).contains(status));
+            assert!(!safe_project_result("project_edit", &receipt, true).contains(status));
+        }
+        let inconsistent = r#"{"status":"applied","applied":false}"#;
+        assert!(!safe_project_result("project_write", inconsistent, false).contains("applied"));
+    }
+
+    #[test]
+    fn project_payloads_are_not_saved() {
+        let mut record = RunRecord::default();
+        record.push(&StreamEvent::ProjectReview {
+            change: crate::ai::projects::ProjectChange {
+                path: "private.txt".into(),
+                before: Some("private original".into()),
+                after: "private edit".into(),
+                revision: "private revision".into(),
+            },
+        });
+        record.push(&StreamEvent::ToolCall {
+            id: "x".into(),
+            name: "project_edit".into(),
+            arguments: "private input".into(),
+        });
+        record.push(&StreamEvent::ToolResult {
+            id: "x".into(),
+            result: r#"{"path":"secret","status":"applied","applied":true,"after":"private"}"#
+                .into(),
+            is_error: false,
+        });
+        let stored = serde_json::to_string(&record.parts).unwrap();
+        assert!(stored.contains("project_edit"));
+        assert!(stored.contains("applied"));
+        assert!(!stored.contains("secret"));
+        assert!(!stored.contains("private"));
+    }
     #[test]
     fn preserves_text_tool_text_order() {
         let mut record = RunRecord::default();

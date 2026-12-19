@@ -232,6 +232,70 @@ describe("TauriChatTransport", () => {
     cancelMessageMock.mockResolvedValue(undefined);
   });
 
+  it("routes private proposals to the originating grant without ending the stream or echoing the diff", async () => {
+    const command = deferred<SendResult>();
+    sendMessageMock.mockReturnValue(command.promise);
+    const reviews = vi.fn();
+    const transport = new TauriChatTransport(
+      () => "chat",
+      () => MODEL,
+      undefined,
+      () => ({ library: { mode: "off" }, source: null, projectId: "grant" }),
+      reviews,
+    );
+    const stream = await transport.sendMessages({ messages: messages() });
+    const change = {
+      revision: "v1",
+      path: "one.md",
+      before: null,
+      after: "private content",
+    };
+    channel().onmessage({ event: "projectReview", change });
+    expect(reviews).toHaveBeenCalledWith("grant", change);
+    channel().onmessage({ event: "textDelta", text: "Applied." });
+    channel().onmessage({ event: "done" });
+    command.resolve(OK);
+    const chunks = await collect(stream);
+    await transport.persisted;
+    expect(JSON.stringify(chunks)).not.toContain(change.after);
+    expect(JSON.stringify(chunks)).toContain("Applied.");
+    expect(reviews).toHaveBeenLastCalledWith("grant", null);
+  });
+  it("keeps the last provider request separate from earlier tool calls and visible chat chunks", async () => {
+    sendMessageMock.mockResolvedValueOnce(OK);
+    const usage = vi.fn();
+    const transport = new TauriChatTransport(
+      () => "chat",
+      () => MODEL,
+      undefined,
+      undefined,
+      undefined,
+      usage,
+    );
+    const stream = await transport.sendMessages({ messages: messages() });
+    channel().onmessage({
+      event: "usage",
+      input: 2100,
+      output: 48,
+      limit: 8000,
+    });
+    channel().onmessage({
+      event: "usage",
+      input: 3021,
+      output: null,
+      limit: null,
+    });
+    channel().onmessage({ event: "done" });
+    expect(usage).toHaveBeenLastCalledWith({
+      event: "usage",
+      input: 3021,
+      output: null,
+      limit: null,
+    });
+    expect(JSON.stringify(await collect(stream))).not.toContain("3021");
+    await transport.persisted;
+  });
+
   it("waits for a terminal event after command success and finishes once", async () => {
     const command = deferred<SendResult>();
     sendMessageMock.mockReturnValue(command.promise);

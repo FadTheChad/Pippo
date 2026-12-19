@@ -95,8 +95,10 @@ pub async fn delete_conversation(
     id: String,
     db: State<'_, Db>,
     registry: State<'_, crate::runs::CancelRegistry>,
+    projects: State<'_, crate::ai::projects::Projects>,
 ) -> AppResult<()> {
     repo::delete_conversation(&db, &id).await?;
+    projects.forget(&id);
     registry.cancel_owner(&id);
     Ok(())
 }

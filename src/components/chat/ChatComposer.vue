@@ -7,6 +7,8 @@ import type { CommandContext, CommandId } from "../../lib/commands";
 import ModelPicker from "../ModelPicker.vue";
 import SlashCommandMenu from "../SlashCommandMenu.vue";
 import LibraryScopePicker from "./LibraryScopePicker.vue";
+import ProjectPicker from "./ProjectPicker.vue";
+import ThinkingPicker from "./ThinkingPicker.vue";
 
 const props = defineProps<{
   conversationId: string | null;
@@ -108,14 +110,25 @@ defineExpose({ focus });
                 :context-id="contextKey"
                 :disabled="locked"
               />
+              <ProjectPicker
+                :context-key="contextKey"
+                :disabled="locked || starting"
+              />
             </div>
-            <UChatPromptSubmit
-              :status="starting || (status==='error' && (input.trim() || locked || !hasModel)) ? 'ready' : status"
-              :disabled="!ready || locked || !input.trim() || !hasModel"
-              class="rounded-md"
-              @stop="emit('stop')"
-              @reload="emit('retry')"
-            /></template
+            <div class="flex shrink-0 items-center gap-2">
+              <ThinkingPicker
+                :conversation-id="conversationId"
+                :context-key="contextKey"
+                :locked="locked || starting"
+              />
+              <UChatPromptSubmit
+                :status="starting || (status==='error' && (input.trim() || locked || !hasModel)) ? 'ready' : status"
+                :disabled="!ready || locked || !input.trim() || !hasModel"
+                class="rounded-md"
+                @stop="emit('stop')"
+                @reload="emit('retry')"
+              />
+            </div></template
           >
         </UChatPrompt>
       </div></template

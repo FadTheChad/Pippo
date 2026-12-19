@@ -10,6 +10,16 @@ Pippo is a local-first desktop AI chat app with a PDF library and notes. Chats, 
 
 `Ctrl/Cmd+K` searches chats, books, notes and actions. On the chapter tree, Enter opens a section and Space selects it for notes. On the tab strip, Alt+Left/Right reorders a focused tab. The interface respects the system reduced-motion setting.
 
+## Working with a project
+
+Choose **Project off → Choose folder** in a chat. Pick a dedicated working directory, not your home folder. Pippo can list folders, read UTF-8 text files and search for literal text within a file. Try “List the chapters and find where the narrator first appears in chapter 2.” This is separate from book library access. The selected provider receives requested file content.
+
+Enable **Propose changes** to let the model prepare a new file or edit a file it has read. Pippo pauses in chat and shows the file path and diff. **Apply** writes that revision; **Decline** leaves the file alone. The model receives the outcome and can continue the same reply. If the file changed on disk, the write is refused. Stop or disconnect to cancel outstanding reviews. Folder access belongs to one chat for this session and does not include shell commands or deletion.
+
+Open **Thinking** beside Send to set the next reply’s reasoning effort. Pippo uses the model’s own levels when available. If none are listed, any provider can try **Off**, **Minimal**, **Low**, **Medium**, **High**, **Extra high** (`xhigh`) or **Max**. These unverified levels may be ignored or rejected. Off requests no reasoning; **Auto** sends no override. Your choice stays with that chat and model during the session.
+
+The status bar shows activity and message count. When the provider reports usage, it also shows input and output tokens for the latest model request in this session. The context meter compares input tokens with the model’s known input limit. It does not estimate unsent drafts or add multiple tool calls together.
+
 ## Reading and writing
 
 Open a book and choose **New note** in the navigation rail to write without a model. **Edit** opens the formatting toolbar when the document can be represented faithfully; switch to **Markdown** for direct control. Long notes and notes with math, tables or code can open in Markdown automatically. Save to commit your edits. Editing and saving an interrupted note ends its resumable generation.

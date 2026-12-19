@@ -1,0 +1,577 @@
+//! File access for a single native folder selection. Model paths never reach ambient I/O.
+
+use std::io::{self, Read, Write};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use cap_fs_ext::{DirExt, FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
+#[cfg(unix)]
+use cap_std::fs::OpenOptionsExt;
+use cap_std::fs::{Dir, Metadata, OpenOptions};
+use uuid::Uuid;
+
+use crate::error::{AppError, AppResult};
+
+pub(crate) const MAX_BYTES: usize = 256 * 1024;
+const MAX_PATH_BYTES: usize = 1024;
+const MAX_ENTRIES: usize = 200;
+const MAX_SCANNED: usize = 2048;
+
+// Two chats may independently select the same folder. Serialize the final
+// compare-and-rename across grants, not the staging writes or model reads.
+static REPLACE: Mutex<()> = Mutex::new(());
+
+pub(crate) struct Folder {
+    root: Dir,
+}
+
+impl Folder {
+    pub(crate) fn open(path: PathBuf) -> AppResult<Self> {
+        // The picker supplies the ambient path. Pin the selected directory itself,
+        // rather than resolving its pathname again on subsequent tool calls.
+        if !path.is_absolute() {
+            return Err(denied());
+        }
+        let parent = path.parent().ok_or_else(denied)?;
+        let name = path.file_name().ok_or_else(denied)?;
+        let parent =
+            Dir::open_ambient_dir(parent, cap_std::ambient_authority()).map_err(io_error)?;
+        let root = open_child_dir(&parent, name)?;
+        Ok(Self { root })
+    }
+
+    pub(crate) fn list(&self, directory: &str) -> AppResult<Vec<String>> {
+        // Directory names returned by this tool may be fed straight back to it.
+        if directory.starts_with('/') {
+            return Err(denied());
+        }
+        let directory = directory.strip_suffix('/').unwrap_or(directory);
+        let dir = self.directory(directory)?;
+        let mut paths = Vec::new();
+        for entry in dir.entries().map_err(io_error)?.take(MAX_SCANNED) {
+            let name = entry.map_err(io_error)?.file_name();
+            let Some(name) = name.to_str().filter(|s| allowed_name(s)) else {
+                continue;
+            };
+            let meta = match dir.symlink_metadata(name) {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(io_error(e)),
+            };
+            let is_dir = visible_dir(&meta);
+            if !is_dir && !regular_file(&meta) {
+                continue;
+            }
+            let mut path = if directory.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{directory}/{name}")
+            };
+            if path.len() > MAX_PATH_BYTES {
+                continue;
+            }
+            if is_dir {
+                path.push('/');
+            }
+            paths.push(path);
+            if paths.len() == MAX_ENTRIES {
+                break;
+            }
+        }
+        paths.sort_unstable();
+        Ok(paths)
+    }
+
+    pub(crate) fn read(&self, path: &str) -> AppResult<String> {
+        let (dir, name) = self.file_parent(path)?;
+        Ok(read_at(&dir, name)?.0)
+    }
+
+    pub(crate) fn check_new(&self, path: &str) -> AppResult<()> {
+        let (dir, name) = self.file_parent(path)?;
+        match dir.symlink_metadata(name) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(io_error(e)),
+            Ok(_) => Err(conflict()),
+        }
+    }
+
+    pub(crate) fn apply(&self, path: &str, before: Option<&str>, after: &str) -> AppResult<()> {
+        check_text(after)?;
+        let (dir, name) = self.file_parent(path)?;
+        // Prepare a complete sibling before publishing it. Never truncate a path
+        // that could have acquired a link or changed since the preview.
+        let temp = format!(".pippo-{}.tmp", Uuid::new_v4());
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = dir.open_with(&temp, &options).map_err(io_error)?;
+        let result = (|| {
+            file.write_all(after.as_bytes()).map_err(io_error)?;
+            file.sync_all().map_err(io_error)?;
+            if let Some(expected) = before {
+                let _guard = REPLACE
+                    .lock()
+                    .map_err(|_| AppError::Io("Project updates are unavailable.".into()))?;
+                let (actual, meta) = match read_at(&dir, name) {
+                    Err(AppError::NotFound(_)) => return Err(conflict()),
+                    result => result?,
+                };
+                if actual != expected {
+                    return Err(conflict());
+                }
+                if meta.permissions().readonly() {
+                    return Err(denied());
+                }
+                file.set_permissions(meta.permissions()).map_err(io_error)?;
+                dir.rename(&temp, &dir, name).map_err(io_error)
+            } else {
+                // Unlike rename, link cannot overwrite a concurrently created file.
+                dir.hard_link(&temp, &dir, name).map_err(io_error)
+            }
+        })();
+        drop(file);
+        if before.is_none() || result.is_err() {
+            let cleanup = dir.remove_file(&temp).map_err(io_error);
+            result?;
+            cleanup?;
+        }
+        Ok(())
+    }
+
+    fn file_parent<'a>(&self, path: &'a str) -> AppResult<(Dir, &'a str)> {
+        if path.len() > MAX_PATH_BYTES || path.starts_with('/') {
+            return Err(denied());
+        }
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if !allowed_name(name) {
+            return Err(denied());
+        }
+        Ok((self.directory(parent)?, name))
+    }
+
+    fn directory(&self, path: &str) -> AppResult<Dir> {
+        if path.is_empty() {
+            return self.root.try_clone().map_err(io_error);
+        }
+        if path.len() > MAX_PATH_BYTES || !path.split('/').all(allowed_name) {
+            return Err(denied());
+        }
+        // NOFOLLOW applies only to the last component, so resolve one at a time.
+        let mut parts = path.split('/');
+        let mut dir = open_child_dir(&self.root, parts.next().ok_or_else(denied)?)?;
+        for part in parts {
+            dir = open_child_dir(&dir, part)?;
+        }
+        Ok(dir)
+    }
+}
+
+fn open_child_dir(parent: &Dir, name: impl AsRef<std::path::Path>) -> AppResult<Dir> {
+    // Reject junctions and other Windows reparse points before opening them.
+    #[cfg(windows)]
+    if !visible_dir(&parent.symlink_metadata(&name).map_err(io_error)?) {
+        return Err(denied());
+    }
+    let dir = parent.open_dir_nofollow(name).map_err(io_error)?;
+    if !visible_dir(&dir.dir_metadata().map_err(io_error)?) {
+        return Err(denied());
+    }
+    Ok(dir)
+}
+
+fn read_at(dir: &Dir, name: &str) -> AppResult<(String, Metadata)> {
+    if !regular_file(&dir.symlink_metadata(name).map_err(io_error)?) {
+        return Err(denied());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    // A FIFO or terminal substituted between stat and open must not block chat.
+    #[cfg(unix)]
+    options.custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY);
+    let file = dir.open_with(name, &options).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !regular_file(&meta) {
+        return Err(denied());
+    }
+    if meta.len() > MAX_BYTES as u64 {
+        return Err(too_large());
+    }
+    let mut text = String::with_capacity(meta.len() as usize + 1);
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(io_error)?;
+    check_text(&text)?;
+    Ok((text, meta))
+}
+
+fn check_text(text: &str) -> AppResult<()> {
+    if text.len() > MAX_BYTES {
+        return Err(too_large());
+    }
+    if text
+        .bytes()
+        .any(|b| b.is_ascii_control() && !matches!(b, b'\n' | b'\r' | b'\t' | 0x0c))
+    {
+        return Err(not_text());
+    }
+    Ok(())
+}
+
+fn visible_dir(meta: &Metadata) -> bool {
+    meta.is_dir() && visible(meta)
+}
+
+fn regular_file(meta: &Metadata) -> bool {
+    meta.is_file() && visible(meta) && meta.nlink() == 1
+}
+
+fn visible(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use cap_std::fs::MetadataExt;
+        // Hidden, system, or any reparse point (including directory junctions).
+        if meta.file_attributes() & (0x2 | 0x4 | 0x400) != 0 {
+            return false;
+        }
+    }
+    !meta.is_symlink()
+}
+
+fn allowed_name(name: &str) -> bool {
+    // Use the same portable grammar on every host, including for names in listings.
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with([' ', '.'])
+        || name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end();
+    if ["con", "prn", "aux", "nul", "conin$", "conout$"]
+        .iter()
+        .any(|n| stem.eq_ignore_ascii_case(n))
+        || (stem
+            .get(..3)
+            .is_some_and(|s| s.eq_ignore_ascii_case("com") || s.eq_ignore_ascii_case("lpt"))
+            && matches!(
+                &stem[3..],
+                "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            ))
+        || stem
+            .rsplit_once('~')
+            .is_some_and(|(_, n)| n.starts_with(|c: char| c.is_ascii_digit()))
+    {
+        return false;
+    }
+    const SKIP: &[&str] = &[
+        "node_modules",
+        "target",
+        "dist",
+        "build",
+        "out",
+        "vendor",
+        "venv",
+        "__pycache__",
+        "coverage",
+    ];
+    const SENSITIVE: &[&str] = &[
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "id_ecdsa_sk",
+        "id_ed25519_sk",
+        "authorized_keys",
+        "known_hosts",
+        "netrc",
+        "kubeconfig",
+        "shadow",
+        "passwd",
+    ];
+    const PRIVATE: &[&str] = &[
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "password",
+        "passwords",
+        "token",
+        "tokens",
+        "apikey",
+        "privatekey",
+        "keychain",
+        "keystore",
+    ];
+    const PRIVATE_EXT: &[&str] = &[
+        "env", "pem", "key", "p8", "ppk", "p12", "pfx", "jks", "kdbx", "gpg", "crt", "cer", "der",
+    ];
+    !SKIP.iter().any(|n| name.eq_ignore_ascii_case(n))
+        && !SENSITIVE.iter().any(|n| stem.eq_ignore_ascii_case(n))
+        && !name
+            .split(['.', '-', '_'])
+            .any(|part| PRIVATE.iter().any(|n| part.eq_ignore_ascii_case(n)))
+        && !name
+            .split('.')
+            .any(|part| PRIVATE_EXT.iter().any(|n| part.eq_ignore_ascii_case(n)))
+}
+
+fn io_error(error: io::Error) -> AppError {
+    match error.kind() {
+        io::ErrorKind::AlreadyExists => conflict(),
+        io::ErrorKind::NotFound => AppError::NotFound("Project file or folder".into()),
+        io::ErrorKind::InvalidData => not_text(),
+        kind => AppError::Io(format!("Project file access failed: {kind}")),
+    }
+}
+
+fn denied() -> AppError {
+    AppError::Invalid("This project path is not allowed.".into())
+}
+
+fn conflict() -> AppError {
+    AppError::Invalid("The project file changed or already exists. Review a new proposal.".into())
+}
+
+fn too_large() -> AppError {
+    AppError::Invalid(format!(
+        "Project files must be at most {} KiB.",
+        MAX_BYTES / 1024
+    ))
+}
+
+fn not_text() -> AppError {
+    AppError::Invalid("Only UTF-8 text files are supported.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::{tempdir, TempDir};
+
+    fn project() -> (TempDir, Folder) {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("project");
+        fs::create_dir(&root).unwrap();
+        (tmp, Folder::open(root).unwrap())
+    }
+
+    #[test]
+    fn lists_one_level_with_reusable_paths_and_omits_private_entries() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        for name in ["src", "node_modules", "target", ".git", "build"] {
+            fs::create_dir(root.join(name)).unwrap();
+        }
+        for name in [
+            "z.txt",
+            "src/hello.rs",
+            "a.md",
+            "build.rs",
+            ".env",
+            "private.PEM",
+            "credentials.json",
+            "id_ed25519",
+        ] {
+            fs::write(root.join(name), "hello").unwrap();
+        }
+        assert_eq!(
+            folder.list("").unwrap(),
+            ["a.md", "build.rs", "src/", "z.txt"]
+        );
+        assert_eq!(folder.list("src/").unwrap(), ["src/hello.rs"]);
+        assert_eq!(folder.read("src/hello.rs").unwrap(), "hello");
+        assert!(folder.read("src").is_err());
+        assert!(folder.list("target").is_err());
+        assert!(folder.read("credentials.json").is_err());
+        assert!(folder.apply("private.PEM", Some("hello"), "other").is_err());
+        assert_eq!(
+            fs::read_to_string(root.join("private.PEM")).unwrap(),
+            "hello"
+        );
+    }
+
+    #[test]
+    fn rejects_unsafe_paths_for_reads_creates_and_replacements() {
+        let (tmp, folder) = project();
+        fs::write(tmp.path().join("outside"), "original").unwrap();
+        for path in [
+            "",
+            ".",
+            "..",
+            "../outside",
+            "./file",
+            "/absolute",
+            "a//b",
+            "a/../b",
+            "a/./b",
+            "a/",
+            "a/.git/config",
+            "D:relative",
+            "C:/file",
+            "\\\\server\\share",
+            "a\\b",
+            "doc:stream",
+            "CON.txt",
+            "LPT1",
+            "NUL ",
+            "file.",
+            "name\nother",
+            "name\0",
+            "x.env.local",
+            "new.KEY",
+        ] {
+            assert!(folder.read(path).is_err(), "{path}");
+            assert!(folder.check_new(path).is_err(), "{path}");
+            assert!(folder.apply(path, None, "new").is_err(), "{path}");
+            assert!(
+                folder.apply(path, Some("original"), "new").is_err(),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("outside")).unwrap(),
+            "original"
+        );
+        assert!(folder.list("..").is_err());
+        assert!(folder.list("/").is_err());
+        assert!(folder.list("").unwrap().is_empty());
+        let err = folder.read("missing").unwrap_err().to_string();
+        assert!(!err.contains(tmp.path().to_str().unwrap()));
+    }
+
+    #[test]
+    fn large_directory_returns_a_bounded_sorted_subset() {
+        let (tmp, folder) = project();
+        for n in 0..=MAX_ENTRIES {
+            fs::write(tmp.path().join(format!("project/file{n}")), "").unwrap();
+        }
+        let entries = folder.list("").unwrap();
+        assert_eq!(entries.len(), MAX_ENTRIES);
+        assert!(entries.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn only_applies_the_reviewed_version_to_an_existing_parent() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        assert!(folder.check_new("missing/note").is_err());
+        assert!(folder.apply("missing/note", None, "new").is_err());
+        assert!(folder.apply("note", Some(""), "new").is_err());
+        folder.check_new("note").unwrap();
+        assert!(!root.join("note").exists());
+        folder.apply("note", None, "original").unwrap();
+        assert!(folder.check_new("note").is_err());
+        assert!(folder.apply("note", None, "duplicate").is_err());
+        assert_eq!(folder.read("note").unwrap(), "original");
+        fs::write(root.join("note"), "external").unwrap();
+        assert!(folder.apply("note", Some("original"), "stale").is_err());
+        assert_eq!(folder.read("note").unwrap(), "external");
+        folder
+            .apply("note", Some("external"), "approved\r\n")
+            .unwrap();
+        assert_eq!(folder.read("note").unwrap(), "approved\r\n");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn separate_grants_cannot_both_replace_the_same_original() {
+        let (tmp, first) = project();
+        let second = Folder::open(tmp.path().join("project")).unwrap();
+        first.apply("note", None, "original").unwrap();
+        let start = std::sync::Barrier::new(2);
+        let update = |folder: &Folder, value: &str| {
+            start.wait();
+            folder.apply("note", Some("original"), value)
+        };
+        std::thread::scope(|s| {
+            let a = s.spawn(|| update(&first, "first"));
+            let b = update(&second, "second");
+            let a = a.join().unwrap();
+            assert_ne!(a.is_ok(), b.is_ok());
+            assert_eq!(
+                first.read("note").unwrap(),
+                if a.is_ok() { "first" } else { "second" }
+            );
+        });
+    }
+
+    #[test]
+    fn bounds_text_in_bytes_in_both_directions() {
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        let mut text = "é".repeat(MAX_BYTES / 2);
+        folder.apply("edge", None, &text).unwrap();
+        assert_eq!(folder.read("edge").unwrap(), text);
+        text.push('x');
+        for bad in [text.as_str(), "a\0b", "\x01\x02"] {
+            fs::write(root.join("bad"), bad).unwrap();
+            assert!(folder.read("bad").is_err());
+            assert!(folder.apply("new", None, bad).is_err());
+        }
+        fs::write(root.join("bad"), [0xff, 0xfe]).unwrap();
+        assert!(folder.read("bad").is_err());
+        assert!(!root.join("new").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn blocks_links_special_files_and_root_redirection() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let (tmp, folder) = project();
+        let root = tmp.path().join("project");
+        let outside = tmp.path().join("outside");
+        fs::write(&outside, "outside").unwrap();
+        fs::write(root.join("plain"), "inside").unwrap();
+        fs::hard_link(&outside, root.join("hard")).unwrap();
+        symlink(&outside, root.join("link")).unwrap();
+        symlink("plain", root.join("internal")).unwrap();
+        symlink("missing", root.join("dangling")).unwrap();
+        symlink("..", root.join("parent")).unwrap();
+        let _socket = UnixListener::bind(root.join("socket")).unwrap();
+        assert_eq!(folder.list("").unwrap(), ["plain"]);
+        assert!(folder.list("parent").is_err());
+        for path in [
+            "link",
+            "internal",
+            "dangling",
+            "hard",
+            "socket",
+            "parent/outside",
+        ] {
+            assert!(folder.read(path).is_err());
+            assert!(folder.check_new(path).is_err());
+            assert!(folder.apply(path, None, "new").is_err());
+            assert!(folder.apply(path, Some("outside"), "new").is_err());
+        }
+        assert!(folder.apply("parent/new", None, "new").is_err());
+        assert!(!tmp.path().join("new").exists());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+        fs::rename(&root, tmp.path().join("moved")).unwrap();
+        symlink(tmp.path(), &root).unwrap();
+        assert!(Folder::open(root).is_err());
+        assert_eq!(folder.read("plain").unwrap(), "inside");
+        assert!(folder.read("outside").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_retains_file_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let (tmp, folder) = project();
+        let file = tmp.path().join("project/script");
+        fs::write(&file, "old").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+        folder.apply("script", Some("old"), "new").unwrap();
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+    }
+}

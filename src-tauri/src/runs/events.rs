@@ -1,3 +1,4 @@
+use crate::ai::projects::ProjectChange;
 use serde::Serialize;
 use specta::Type;
 
@@ -12,6 +13,16 @@ pub enum StreamEvent {
         text: String,
     },
     ReasoningDone,
+    /// Provider counts for one completed request, never summed across tool calls.
+    Usage {
+        input: Option<u32>,
+        output: Option<u32>,
+        limit: Option<u32>,
+    },
+    /// A project proposal awaiting the user's decision during this run.
+    ProjectReview {
+        change: ProjectChange,
+    },
     /// A tool call committed to history (arguments are a JSON string).
     ToolCall {
         id: String,
@@ -86,6 +97,30 @@ impl From<FinalEvent> for NoteEvent {
 mod tests {
     use super::*;
     use serde_json::{json, to_value};
+
+    #[test]
+    fn project_review_has_a_revision_scoped_payload() {
+        let event = StreamEvent::ProjectReview {
+            change: ProjectChange {
+                path: "src/lib.rs".into(),
+                before: Some("old".into()),
+                after: "new".into(),
+                revision: "rev-1".into(),
+            },
+        };
+        assert_eq!(
+            to_value(event).unwrap(),
+            json!({
+                "event": "projectReview",
+                "change": {
+                    "path": "src/lib.rs",
+                    "before": "old",
+                    "after": "new",
+                    "revision": "rev-1"
+                }
+            })
+        );
+    }
 
     #[test]
     fn terminal_events_keep_the_same_flat_wire_shape_on_both_channels() {

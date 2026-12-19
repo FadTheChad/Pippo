@@ -32,6 +32,8 @@ pub struct SendMessage {
     pub model: ModelRef,
     pub replace: bool,
     pub library: LibraryScope,
+    pub project_id: Option<String>,
+    pub thinking: Option<crate::ai::thinking::Thinking>,
     /// A note or chapter explicitly attached from its reader.
     pub source: Option<StudySource>,
 }
@@ -53,6 +55,7 @@ pub async fn send_message(
     db: State<'_, Db>,
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
+    projects: State<'_, crate::ai::projects::Projects>,
 ) -> AppResult<()> {
     let registration = match registry.register(&request.request_id, &request.conversation_id) {
         Ok(r) => r,
@@ -68,7 +71,7 @@ pub async fn send_message(
         }
     };
     runs::execute(registration, &channel, |cancel| {
-        run(request, &channel, &db, &secrets, cancel)
+        run(request, &channel, &db, &secrets, &projects, cancel)
     })
     .await
 }
@@ -84,6 +87,7 @@ async fn run(
     channel: &Channel<StreamEvent>,
     db: &Db,
     secrets: &Secrets,
+    projects: &crate::ai::projects::Projects,
     cancel: CancelFlag,
 ) -> AppResult<Completion> {
     let SendMessage {
@@ -94,6 +98,8 @@ async fn run(
         model,
         replace,
         library,
+        project_id,
+        thinking,
         source,
         ..
     } = request;
@@ -107,10 +113,17 @@ async fn run(
     repo::set_conversation_model(db, conversation_id, &model.provider_id, &model.model).await?;
 
     let window = crate::ai::provider::input_budget(connection.kind, &model.model);
-    let tool_budget = if library != LibraryScope::Off
-        && crate::ai::provider::supports_tools(connection.kind, &model.model)
-        && library.has_books(db).await?
-    {
+    let supports_tools = crate::ai::provider::supports_tools(connection.kind, &model.model);
+    if project_id.is_some() && !supports_tools {
+        return Err(AppError::Invalid(
+            "Choose a model with tool support or disconnect the project.".into(),
+        ));
+    }
+    let project = project_id
+        .map(|id| projects.grant(&id, conversation_id, cancel.clone()))
+        .transpose()?;
+    let has_books = library != LibraryScope::Off && supports_tools && library.has_books(db).await?;
+    let tool_budget = if has_books || project.is_some() {
         window / 3
     } else {
         0
@@ -118,17 +131,20 @@ async fn run(
     let prompt_budget = window - tool_budget;
     let (prompt, attached) = if let Some(source) = source {
         let (prompt, citation) =
-            attach_source(db, &library, source, &text, prompt_budget, tool_budget > 0).await?;
+            attach_source(db, &library, source, &text, prompt_budget, has_books).await?;
         (prompt, Some(citation))
     } else {
         (text.clone(), None)
     };
     let mut messages = repo::list_messages(db, conversation_id).await?;
     // Historical tool payloads can contain passages from a previous, wider scope.
-    if library != LibraryScope::All || tool_budget == 0 {
-        for m in &mut messages {
-            m.parts.0.retain(|p| !matches!(p, MessagePart::Tool { .. }));
-        }
+    for m in &mut messages {
+        m.parts.0.retain(|p| match p {
+            MessagePart::Tool { name, .. } => {
+                has_books && library == LibraryScope::All && !name.starts_with("project_")
+            }
+            _ => true,
+        });
     }
     // An initial send rejected before persistence can still be retried.
     let replacing = replace && messages.iter().any(|m| m.id == user_message_id);
@@ -183,7 +199,9 @@ async fn run(
             model: &model.model,
             history,
             prompt,
-            scope: library,
+            scope: has_books.then_some(library),
+            project,
+            thinking,
             tool_budget,
             attached,
         },
@@ -395,7 +413,7 @@ fn assistant_history(parts: Vec<MessagePart>) -> Vec<RigMessage> {
                 result: Some(text),
                 is_error,
             } => {
-                if name == "selected_source" {
+                if name == "selected_source" || name.starts_with("project_") {
                     continue;
                 }
                 let Ok(name) = ToolName::new(name) else {
@@ -589,6 +607,20 @@ mod tests {
                 assert!(matches!(result, Err(AppError::Invalid(_))));
             }
         }
+    }
+
+    #[test]
+    fn project_calls_and_results_stay_out_of_future_turns() {
+        let history = assistant_history(vec![MessagePart::Tool {
+            id: "edit".into(),
+            name: "project_edit".into(),
+            arguments: r#"{"old":"private"}"#.into(),
+            result: Some(
+                r#"{"path":"secret","status":"applied","applied":true,"after":"private"}"#.into(),
+            ),
+            is_error: false,
+        }]);
+        assert!(history.is_empty());
     }
 
     #[test]

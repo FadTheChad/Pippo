@@ -2,6 +2,7 @@
 import type { CommandPaletteGroup, CommandPaletteItem } from "@nuxt/ui";
 import { useActiveElement } from "@vueuse/core";
 import { computed, onMounted, watch } from "vue";
+import AppStatusBar from "./components/AppStatusBar.vue";
 import AppTitleBar from "./components/AppTitleBar.vue";
 import ConnectWizard from "./components/ConnectWizard.vue";
 import ConversationSidebar from "./components/ConversationSidebar.vue";
@@ -262,7 +263,7 @@ watch(
       storage="local"
       storage-key="pippo"
       unit="rem"
-      class="top-(--titlebar-height)"
+      class="top-(--titlebar-height) bottom-8"
     >
       <ConversationSidebar />
       <!-- Keyed by tab, so a draft becoming its chat does not fade. -->
@@ -305,6 +306,7 @@ watch(
         placeholder="Search chats, books, notes and actions…"
       />
     </UDashboardGroup>
+    <AppStatusBar />
 
     <DeleteConfirmModal
       v-model:open="deleteOpen"

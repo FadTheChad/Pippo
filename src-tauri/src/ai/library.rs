@@ -19,20 +19,20 @@ const SNIPPET_AFTER_CHARS: usize = 160;
 /// Shared by all tools in a run; later calls cannot silently exceed the space
 /// reserved for sources in the next provider turn.
 #[derive(Clone)]
-struct ToolBudget(std::sync::Arc<std::sync::Mutex<usize>>);
+pub(crate) struct ToolBudget(std::sync::Arc<std::sync::Mutex<usize>>);
 
 fn exhausted() -> AppError {
     AppError::Invalid("Source budget reached. Answer from the available passages.".into())
 }
 
 impl ToolBudget {
-    fn new(bytes: usize) -> Self {
+    pub(crate) fn new(bytes: usize) -> Self {
         Self(std::sync::Arc::new(std::sync::Mutex::new(bytes)))
     }
 
     // Parallel calls share a run. Only hold the lock for fitting and debiting
     // the result, never across database access or an await.
-    fn fit(&self, build: impl FnOnce(usize) -> AppResult<Value>) -> AppResult<Value> {
+    pub(crate) fn fit(&self, build: impl FnOnce(usize) -> AppResult<Value>) -> AppResult<Value> {
         let mut left = self.0.lock().unwrap();
         let available = left.checked_sub(32).ok_or_else(exhausted)?;
         let value = build(available)?;
@@ -44,7 +44,7 @@ impl ToolBudget {
 
     /// For lists keep a contiguous prefix so nextOffset never skips an item.
     /// Search can still use a smaller, later match if a large one won't fit.
-    fn rows(
+    pub(crate) fn rows(
         &self,
         mut result: Value,
         key: &str,
@@ -136,8 +136,12 @@ impl LibraryScope {
     }
 }
 
-pub fn add_tools(builder: AgentBuilder, db: Db, scope: LibraryScope, limit: usize) -> AgentBuilder {
-    let budget = ToolBudget::new(limit);
+pub(crate) fn add_tools(
+    builder: AgentBuilder,
+    db: Db,
+    scope: LibraryScope,
+    budget: ToolBudget,
+) -> AgentBuilder {
     builder
         .tool(ListBooks {
             budget: budget.clone(),
@@ -448,7 +452,17 @@ fn read_result(section: &BookSection, offset: usize, bytes: usize) -> AppResult<
         "offset": offset, "nextOffset": offset + READ_MAX_CHARS,
         "truncated": false, "text": "",
     });
-    let mut room = bytes.saturating_sub(result.to_string().len());
+    let (text, chars) = fit_text(tail, bytes.saturating_sub(result.to_string().len()))?;
+    let (first, last) = passage_pages(section, start, start + text.len());
+    result["startPage"] = json!(first);
+    result["endPage"] = json!(last);
+    result["text"] = json!(text);
+    result["nextOffset"] = json!((text.len() < tail.len()).then_some(offset + chars));
+    result["truncated"] = json!(offset > 0 || text.len() < tail.len());
+    Ok(result)
+}
+
+pub(crate) fn fit_text(tail: &str, mut room: usize) -> AppResult<(&str, usize)> {
     let mut len = 0;
     let mut chars = 0;
     for c in tail.chars().take(READ_MAX_CHARS) {
@@ -467,13 +481,7 @@ fn read_result(section: &BookSection, offset: usize, bytes: usize) -> AppResult<
     if len == 0 && !tail.is_empty() {
         return Err(exhausted());
     }
-    let (first, last) = passage_pages(section, start, start + len);
-    result["startPage"] = json!(first);
-    result["endPage"] = json!(last);
-    result["text"] = json!(&tail[..len]);
-    result["nextOffset"] = json!((len < tail.len()).then_some(offset + chars));
-    result["truncated"] = json!(offset > 0 || len < tail.len());
-    Ok(result)
+    Ok((&tail[..len], chars))
 }
 
 /// Byte index of a zero-based character offset, including the end boundary.

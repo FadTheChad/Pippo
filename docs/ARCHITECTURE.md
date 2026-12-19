@@ -10,6 +10,12 @@ The webview invokes typed Specta commands. Rust resolves the provider profile an
 
 Notes use a separate event channel and one job per book. Completed parts are checkpoints. Resume uses the original provider, model, instructions and part limit and replaces the unfinished part. Editing and saving commits the result as a finished note. Manual notes need a book but no provider. Markdown is canonical: rich text must round-trip through its parser before it is allowed to edit an existing note.
 
+## Project tools
+
+A native picker creates an opaque session grant. Draft promotion passes its ID into the first real chat; Rust binds it to that conversation. Each turn snapshots permissions and keeps its own read set. Project and library tools share a serialized-result budget. File proposals pause the tool call while the chat shows the diff. Only a decision on the exact pending revision can authorize a write. The filesystem layer checks the original text before replacement. The tool returns the outcome to the model within the same turn. Raw project payloads are not replayed in later turns.
+
+The slider uses the selected model's native Rig levels. When none are available, the backend offers the full effort range and flags it as unverified, regardless of provider. Auto leaves the builder unchanged.
+
 ## Document decisions
 
 PDFium in EmbedPDF displays the local PDF; lopdf extracts searchable text. These are different paths. Text extraction cannot reconstruct every visual layout and does not OCR scanned pages. Source page ranges are derived from the extracted text map, not invented by the model.

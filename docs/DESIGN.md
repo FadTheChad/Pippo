@@ -43,6 +43,12 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 - Hide a command where it does not apply rather than showing it disabled.
 - A wizard is one `UModal` with a `UStepper`: one decision per step, verb buttons in the footer ("Continue", "Connect", "Use model"), Back only while it is safe. Step content enters with `pippo-rise`; the old step leaves at once.
 
+## Workspace status and permissions
+
+Keep the bottom strip quiet: current work on the left, message count and reported token usage on the right. Do not repeat the prompt’s model, folder or effort settings. Thinking opens next to Send. Its waveform follows the selected effort without looping or relying on color alone.
+
+Folder access and library access are separate decisions. Show each file diff inline during the reply, with Apply and Decline actions. The project picker controls permissions. Never describe a proposal as an applied edit.
+
 ## Notes view
 
 - The source and note share a single workspace. Keep one pane by default. Offer a resizable split from 780px of workspace width, with the chapter list in an overlay when two panes need room. Never shrink the editor to make space for navigation.

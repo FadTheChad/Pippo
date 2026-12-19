@@ -40,7 +40,7 @@ pub struct Connection {
     pub api_key: Option<String>,
 }
 
-fn spec(kind: ProviderKind, model: &str) -> Option<&'static rig::catalog::ModelSpec> {
+pub(crate) fn spec(kind: ProviderKind, model: &str) -> Option<&'static rig::catalog::ModelSpec> {
     Catalog::builtin()
         .get(ProviderId::catalog(kind.vendor()?)?, model)
         .map(|m| m.spec)

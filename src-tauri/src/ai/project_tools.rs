@@ -644,10 +644,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let projects = Projects::default();
         let info = projects.attach(dir.path().into(), &chat).unwrap();
-        assert!(!info.access.writable && info.access.auto_apply);
         let mode = ProjectAccess {
             writable: true,
-            ..info.access
+            auto_apply: true,
         };
         projects.access(&info.id, mode).unwrap();
         let grant = projects

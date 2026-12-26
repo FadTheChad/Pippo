@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { notifyError } from "../lib/notify";
 
 type Direction =
   | "North"
@@ -22,22 +23,25 @@ const handles: { dir: Direction; class: string }[] = [
   { dir: "SouthEast", class: "right-0 bottom-0 size-2 cursor-nwse-resize" },
 ];
 
-function start(e: MouseEvent, dir: Direction) {
-  if (e.button !== 0) return;
+function start(e: PointerEvent, dir: Direction) {
+  if (e.button !== 0 || !e.isPrimary) return;
   e.preventDefault();
-  void getCurrentWindow().startResizeDragging(dir);
+  void getCurrentWindow()
+    .startResizeDragging(dir)
+    .catch((error) => {
+      notifyError("Could not resize the window", error);
+    });
 }
 </script>
 
 <template>
   <div aria-hidden="true">
-    <!-- biome-ignore lint/a11y/noStaticElementInteractions: pointer-only window edge, hidden from AT -->
     <div
       v-for="h in handles"
       :key="h.dir"
-      class="fixed z-60"
+      class="fixed z-60 touch-none select-none"
       :class="h.class"
-      @mousedown="start($event, h.dir)"
+      @pointerdown="start($event, h.dir)"
     />
   </div>
 </template>

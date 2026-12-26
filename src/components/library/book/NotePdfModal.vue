@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import {
   useElementSize,
+  useEventListener,
+  useMediaQuery,
   usePreferredReducedMotion,
   useStyleTag,
 } from "@vueuse/core";
@@ -23,19 +25,19 @@ import {
   usePdfExport,
   usePdfPreview,
 } from "../../../composables/usePdfExport";
+import {
+  preventImeDismiss,
+  useDialogFocus,
+} from "../../../composables/useShell";
 import { exported } from "../../../lib/export";
-import { notifyError } from "../../../lib/notify";
 import { errorText } from "../../../transport";
 
 const props = defineProps<{ note: NoteDto }>();
 const open = defineModel<boolean>("open", { required: true });
 const options = usePdfExport();
 const themes = shallowRef<PdfThemeInfo[]>([]);
-const { preview, loading, previewError, queuePreview } = usePdfPreview(
-  open,
-  () => props.note,
-  options,
-);
+const { preview, loading, previewError, queuePreview, contents } =
+  usePdfPreview(open, () => props.note, options);
 const pages = computed(() => preview.value?.pages ?? []);
 // One stylesheet for every page: per-page copies multiply style recalculation.
 useStyleTag(
@@ -43,31 +45,105 @@ useStyleTag(
   { id: "pdf-preview-recolor" },
 );
 const saving = ref(false);
+const saveError = ref("");
+const restoreFocus = useDialogFocus(() => open.value);
+const wide = useMediaQuery("(min-width: 900px)");
+const settingsVisible = ref(wide.value);
+watch(wide, (visible) => {
+  settingsVisible.value = visible;
+});
 const themeError = ref("");
 const motion = usePreferredReducedMotion();
 const scrollArea = useTemplateRef<{
   $el: HTMLElement;
   virtualizer: { measure(): void };
 }>("scrollArea");
-const { width } = useElementSize(computed(() => scrollArea.value?.$el));
+const viewport = computed(() => scrollArea.value?.$el);
+const { width } = useElementSize(viewport);
 const pageGap = 16;
-// All pages in a layout have the same aspect ratio. Use the rendered paper,
-// not a pending choice, so the old pages don't move while the new ones load.
+// Actual size is CSS inches, not the current zoom of the book reader. Use the
+// rendered paper until the new layout arrives so pending choices don't move it.
+const paperWidth = computed(() =>
+  preview.value?.paper === "letter" ? 8.5 * 96 : (210 * 96) / 25.4,
+);
+const zoom = ref<number | null>(null);
+const pageWidth = computed(() =>
+  zoom.value === null ? width.value : (paperWidth.value * zoom.value) / 100,
+);
 const pageHeight = computed(
   () =>
-    width.value * (preview.value?.paper === "letter" ? 11 / 8.5 : 297 / 210),
+    pageWidth.value *
+    (preview.value?.paper === "letter" ? 11 / 8.5 : 297 / 210),
+);
+const pageStride = computed(() => pageHeight.value + pageGap);
+const percent = computed(
+  () => zoom.value ?? Math.round((100 * pageWidth.value) / paperWidth.value),
+);
+const page = ref(1);
+function changeZoom(step: number) {
+  zoom.value = Math.min(300, Math.max(25, percent.value + step));
+}
+function readPage() {
+  const el = viewport.value;
+  if (!el || !pageHeight.value) return;
+  const stride = pageStride.value;
+  if (
+    el.scrollHeight > el.clientHeight &&
+    el.scrollTop + el.clientHeight >= el.scrollHeight - 1
+  ) {
+    page.value = pages.value.length;
+    return;
+  }
+  const middle = el.scrollTop + Math.min(el.clientHeight / 2, stride / 2);
+  page.value = Math.max(
+    1,
+    Math.min(pages.value.length, 1 + Math.floor(middle / stride)),
+  );
+}
+useEventListener(viewport, "scroll", readPage, { passive: true });
+function goToPage(number: number) {
+  const el = viewport.value;
+  if (!el || !Number.isInteger(number)) return;
+  page.value = Math.min(pages.value.length, Math.max(1, number));
+  el.scrollTop = (page.value - 1) * pageStride.value;
+}
+function selectPageNumber(event: Event) {
+  (event.target as HTMLInputElement).select();
+}
+function jump(event: Event) {
+  if (
+    event instanceof KeyboardEvent &&
+    (event.isComposing || event.keyCode === 229)
+  )
+    return;
+  const input = event.target as HTMLInputElement;
+  if (input.value.trim()) goToPage(Number(input.value));
+  input.value = String(page.value);
+}
+watch([open, () => props.note.id], () => {
+  page.value = 1;
+  zoom.value = null;
+  saveError.value = "";
+});
+watch(
+  () => pages.value.length,
+  (count) => {
+    page.value = Math.max(1, Math.min(page.value, count));
+  },
 );
 watch(pageHeight, async (height, previous) => {
   const area = scrollArea.value;
   if (!area || !height) return;
-  const position = area.$el.scrollTop / (previous + pageGap);
+  const position = previous
+    ? area.$el.scrollTop / (previous + pageGap)
+    : page.value - 1;
   await nextTick();
   if (area !== scrollArea.value) return;
   area.virtualizer.measure();
   await nextTick();
-  // The browser clamps the offset if the new layout has fewer pages.
-  if (area === scrollArea.value)
-    area.$el.scrollTop = position * (height + pageGap);
+  if (area !== scrollArea.value || height !== pageHeight.value) return;
+  area.$el.scrollTop = position * pageStride.value;
+  readPage();
 });
 type Choice<T> = { label: string; value: T };
 const typefaces: Choice<PdfOptions["typeface"]>[] = [
@@ -83,14 +159,25 @@ const papers: Choice<PdfOptions["paper"]>[] = [
   { label: "A4", value: "a4" },
   { label: "Letter", value: "letter" },
 ];
+const previewControl = {
+  color: "neutral",
+  variant: "ghost",
+  size: "xs",
+  class: "compact-action",
+} as const;
 const segmentUi = {
-  item: "flex-1 justify-center py-1.5 has-data-[state=checked]:bg-elevated",
+  item: "min-h-8 flex-1 justify-center px-2 py-1.5 has-data-[state=checked]:bg-selected",
   legend: "mb-2",
 };
 
-function svgUrl(svg: string) {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
+const themeCards = computed(() =>
+  themes.value.map(({ value, label, description, preview }) => ({
+    value,
+    label,
+    description,
+    preview: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview)}`,
+  })),
+);
 
 // Preview pages share one layout across themes; the palette arrives as CSS
 // variables, so switching themes repaints without asking Rust again.
@@ -126,8 +213,16 @@ function fetchThemes() {
 }
 watch(open, fetchThemes, { immediate: true });
 
+const canSave = computed(
+  () =>
+    !loading.value &&
+    !previewError.value &&
+    !!themes.value.length &&
+    !!pages.value.length,
+);
 async function savePdf() {
-  if (saving.value) return;
+  if (saving.value || !canSave.value) return;
+  saveError.value = "";
   saving.value = true;
   const { id } = props.note;
   const selected = { ...options.value };
@@ -138,7 +233,8 @@ async function savePdf() {
     open.value = false;
     exported("PDF saved", result.data);
   } catch (error) {
-    notifyError("Could not export PDF", error);
+    saveError.value = errorText(error);
+    if (!wide.value) settingsVisible.value = false;
   } finally {
     saving.value = false;
   }
@@ -151,32 +247,141 @@ async function savePdf() {
     title="Export as PDF"
     :dismissible="!saving"
     :close="!saving"
-    :ui="{ content: 'h-[85vh] sm:max-w-5xl', body: 'grid min-h-0 flex-1 grid-rows-2 overflow-hidden p-0 sm:grid-cols-[minmax(0,1fr)_16rem] sm:grid-rows-1 sm:p-0', footer: 'justify-between' }"
+    :content="{ onCloseAutoFocus: restoreFocus, onEscapeKeyDown: preventImeDismiss }"
+    :ui="{
+      content: 'h-[min(56rem,calc(100dvh-2rem))] sm:max-h-[calc(100dvh-2rem)] sm:max-w-6xl',
+      header: 'shrink-0 gap-4 py-2',
+      close: 'top-2',
+      body: 'relative flex min-h-0 min-w-0 overflow-hidden p-0 sm:p-0',
+      footer: 'shrink-0 justify-between py-3',
+    }"
   >
+    <template #actions>
+      <UButton
+        color="neutral"
+        variant="ghost"
+        size="sm"
+        icon="i-lucide-sliders-horizontal"
+        label="Settings"
+        :aria-expanded="settingsVisible"
+        :disabled="saving"
+        :class="{ 'bg-selected text-highlighted': settingsVisible }"
+        @click="settingsVisible = !settingsVisible"
+      />
+    </template>
     <template #body>
       <section
         aria-label="PDF preview"
         :aria-busy="loading"
-        class="min-h-0 overflow-hidden bg-muted p-4 sm:p-6"
+        class="flex min-h-0 min-w-0 flex-1 flex-col bg-muted"
+        :class="{ 'max-sm:invisible': settingsVisible }"
       >
-        <div class="mx-auto flex h-full max-w-[560px] flex-col gap-4">
+        <div
+          v-if="pages.length && themes.length"
+          class="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-default bg-default px-2 py-1.5 text-sm tabular-nums"
+        >
+          <div class="flex items-center gap-1">
+            <UButton
+              v-bind="previewControl"
+              icon="i-lucide-chevron-left"
+              aria-label="Previous page"
+              title="Previous page"
+              :disabled="page === 1"
+              @click="goToPage(page - 1)"
+            />
+            <UInput
+              aria-label="Page number"
+              inputmode="numeric"
+              size="xs"
+              :model-value="page"
+              class="w-12"
+              :ui="{ base: 'px-1 text-center' }"
+              @focus="selectPageNumber"
+              @change="jump"
+              @keydown.enter="jump"
+            />
+            <span class="text-muted">/ {{ pages.length }}</span>
+            <UButton
+              v-bind="previewControl"
+              icon="i-lucide-chevron-right"
+              aria-label="Next page"
+              title="Next page"
+              :disabled="page === pages.length"
+              @click="goToPage(page + 1)"
+            />
+          </div>
+          <div class="flex items-center gap-0.5">
+            <UButton
+              v-bind="previewControl"
+              icon="i-lucide-minus"
+              aria-label="Zoom out"
+              title="Zoom out"
+              :disabled="percent <= 25"
+              @click="changeZoom(-10)"
+            />
+            <UButton
+              :label="`${percent}%`"
+              aria-label="Actual size"
+              title="Actual size (100%)"
+              size="sm"
+              color="neutral"
+              variant="ghost"
+              class="min-w-14 justify-center"
+              :aria-pressed="zoom === 100"
+              @click="zoom = 100"
+            />
+            <UButton
+              v-bind="previewControl"
+              icon="i-lucide-plus"
+              aria-label="Zoom in"
+              title="Zoom in"
+              :disabled="percent >= 300"
+              @click="changeZoom(10)"
+            />
+            <UButton
+              label="Fit width"
+              size="sm"
+              color="neutral"
+              variant="ghost"
+              :aria-pressed="zoom === null"
+              :class="{ 'bg-selected text-highlighted': zoom === null }"
+              @click="zoom = null"
+            />
+          </div>
+        </div>
+        <div
+          class="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:p-4"
+        >
+          <UAlert
+            v-if="saveError && canSave"
+            color="error"
+            variant="subtle"
+            title="Could not save PDF"
+            :description="saveError"
+            :ui="{ description: 'max-h-20 overflow-y-auto wrap-anywhere' }"
+            :actions="[{label:'Try again',onClick:savePdf}]"
+          />
           <UAlert
             v-if="themeError"
+            color="error"
+            variant="subtle"
+            :ui="{ description: 'max-h-20 overflow-y-auto wrap-anywhere' }"
             title="Could not load PDF themes"
             :description="themeError"
             :actions="[{label:'Retry',onClick:fetchThemes}]"
           />
           <UAlert
-            v-if="previewError"
+            v-if="previewError && !themeError"
             color="error"
             variant="subtle"
+            :ui="{ description: 'max-h-20 overflow-y-auto wrap-anywhere' }"
             title="Could not load PDF preview"
             :description="previewError"
             :actions="[{ label: 'Try again', onClick: queuePreview }]"
           />
           <USkeleton
             v-if="!themeError && ((loading && !pages.length) || !themes.length)"
-            class="aspect-[1/1.414] w-full rounded-none motion-reduce:animate-none"
+            class="min-h-0 w-full flex-1 rounded-none motion-reduce:animate-none"
           />
           <UScrollArea
             v-else-if="themes.length && pages.length"
@@ -184,13 +389,16 @@ async function savePdf() {
             v-slot="{item,index}"
             :items="pages"
             :virtualize="{ estimateSize: pageHeight || 792, skipMeasurement: true, gap: pageGap, overscan: 1 }"
-            class="pdf-preview min-h-0 flex-1"
+            class="pdf-preview min-h-0 flex-1 overflow-x-auto overscroll-contain [scrollbar-gutter:stable]"
+            tabindex="0"
+            aria-label="Preview pages"
             :class="{ 'opacity-50': previewError }"
           >
             <div
               role="img"
               :aria-label="`Page ${index + 1}`"
-              class="relative ring-1 ring-default"
+              class="relative mx-auto ring-1 ring-default"
+              :style="{ width: pageWidth ? `${pageWidth}px` : '100%' }"
             >
               <!-- Crossfade whole visible pages, never individual glyphs. Keep
                    the old palette on the outgoing layer until it disappears. -->
@@ -207,23 +415,24 @@ async function savePdf() {
         </div>
       </section>
       <div
-        class="min-h-0 overflow-y-auto border-t border-default p-4 sm:border-t-0 sm:border-l"
+        v-show="settingsVisible"
+        class="order-first min-h-0 w-full shrink-0 overflow-y-auto overscroll-contain border-r border-default bg-default p-3 max-sm:absolute max-sm:inset-0 sm:w-64 lg:w-72 lg:p-4"
       >
-        <fieldset :disabled="saving" class="grid gap-5">
+        <fieldset :disabled="saving" class="grid min-w-0 gap-4">
           <URadioGroup
             v-model="options.theme"
             legend="Theme"
             aria-label="Theme"
-            :items="themes"
+            :items="themeCards"
             variant="card"
             indicator="hidden"
-            :ui="{ fieldset: 'grid grid-cols-2 gap-2', legend: 'mb-2', item: 'min-w-0 p-2 has-data-[state=checked]:ring-2 has-data-[state=checked]:ring-primary', wrapper: 'items-start text-start', label: 'w-full', description: 'text-xs text-muted' }"
+            :ui="{ fieldset: 'grid min-w-0 grid-cols-2 gap-2', legend: 'mb-2', item: 'min-w-0 p-2 has-data-[state=checked]:bg-selected has-data-[state=checked]:border-primary has-data-[state=checked]:ring-1 has-data-[state=checked]:ring-primary', wrapper: 'items-start text-start', label: 'w-full', description: 'text-xs text-muted' }"
           >
             <template #label="{ item }"
               ><img
-                :src="svgUrl(item.preview)"
+                :src="item.preview"
                 alt=""
-                class="mb-1.5 block h-12 w-full rounded-sm object-cover object-top"
+                class="mb-1.5 block h-12 w-full rounded-sm object-cover object-top [@media(max-height:600px)]:h-8"
               >{{ item.label }}</template
             >
           </URadioGroup>
@@ -258,7 +467,12 @@ async function savePdf() {
             :ui="segmentUi"
           />
           <div class="grid gap-3">
-            <USwitch v-model="options.contents" label="Contents" />
+            <USwitch
+              v-model="contents"
+              :disabled="!preview?.hasContents"
+              label="Contents"
+              :description="preview && !preview.hasContents ? 'Requires at least two headings.' : undefined"
+            />
             <USwitch v-model="options.bookDetails" label="Book details" />
             <USwitch v-model="options.pageNumbers" label="Page numbers" />
           </div>
@@ -266,21 +480,23 @@ async function savePdf() {
       </div>
     </template>
     <template #footer>
-      <span class="text-sm text-muted" aria-live="polite"
-        >{{ pages.length }} {{ pages.length === 1 ? 'page' : 'pages' }}</span
-      >
+      <span class="text-sm text-muted" aria-live="polite">{{
+        loading ? 'Updating preview…' : pages.length ? `${pages.length} ${pages.length === 1 ? 'page' : 'pages'}` : 'Preview unavailable'
+      }}</span>
       <div class="flex gap-2">
         <UButton
           color="neutral"
           variant="ghost"
           label="Cancel"
+          class="min-h-9"
           :disabled="saving"
           @click="open = false"
         />
         <UButton
           label="Save PDF"
+          class="min-h-9"
           :loading="saving"
-          :disabled="loading || !!previewError || !themes.length || !pages.length"
+          :disabled="!canSave"
           @click="savePdf"
         />
       </div>
@@ -292,7 +508,7 @@ async function savePdf() {
 @media (prefers-reduced-motion: no-preference) {
   .pdf-page-enter-active,
   .pdf-page-leave-active {
-    transition: opacity 160ms var(--ease-soft);
+    transition: opacity var(--motion-normal) var(--ease-soft);
   }
   .pdf-page-leave-active {
     position: absolute;

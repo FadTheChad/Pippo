@@ -12,7 +12,13 @@ import { commands, type NoteDto, type NoteSummary } from "../bindings";
 import { notifyError } from "../lib/notify";
 import { errorText } from "../transport";
 import { useLibrary } from "./useLibrary";
-import { hasNoteDraft, isSavingNote, onNoteSaved } from "./useNoteDraft";
+import {
+  hasNoteDraft,
+  isSavingNote,
+  onNoteSaved,
+  provisionalId,
+  provisionalTitle,
+} from "./useNoteDraft";
 import { type NoteJob, useNoteJobs } from "./useNoteJobs";
 import { useStudyNavigation } from "./useStudyNavigation";
 import { forgetNoteContext } from "./useStudyState";
@@ -27,7 +33,7 @@ function fromJob(job: NoteJob): NoteDto {
       return job.content;
     },
     sectionIds: job.sectionIds,
-    status: "generating",
+    status: job.unsaved ? "failed" : "generating",
     error: job.error || null,
     model: job.model,
     createdAt: job.createdAt,
@@ -49,6 +55,23 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
   const notes = shallowReactive(new Map<string, NoteSummary>());
   const stored = shallowRef<NoteDto | null>(null);
   const noteError = ref("");
+  const notesError = ref("");
+  const notesLoading = ref(false);
+  const localId = provisionalId(bookId);
+  const createdAt = Date.now();
+  const localNote: NoteDto = {
+    id: localId,
+    bookId,
+    title: "Untitled note",
+    content: "",
+    sectionIds: [],
+    status: "done",
+    error: null,
+    model: null,
+    createdAt,
+    updatedAt: createdAt,
+    resumable: false,
+  };
   const editRequest = ref<string | null>(null);
   const editing = ref(false);
   const activeJob = computed(() =>
@@ -63,6 +86,16 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
   );
   const allNotes = computed(() => {
     const merged = new Map(notes);
+    if (
+      activeNoteId.value === localId ||
+      hasNoteDraft(localId) ||
+      isSavingNote(localId)
+    ) {
+      merged.set(localId, {
+        ...summary(localNote),
+        title: provisionalTitle(bookId)?.trim() || localNote.title,
+      });
+    }
     for (const job of jobs.all.value) {
       // Even a terminal job is locked until the persisted snapshot arrives.
       if (job.bookId === bookId)
@@ -71,7 +104,7 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
           bookId,
           title: job.title,
           updatedAt: job.updatedAt,
-          status: "generating",
+          status: job.unsaved ? "failed" : "generating",
         });
     }
     return [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -86,6 +119,9 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
   });
   const removed = new Set<string>();
   async function loadNotes() {
+    if (notesLoading.value) return;
+    notesLoading.value = true;
+    notesError.value = "";
     try {
       const result = await commands.listNotes(bookId);
       if (disposed) return;
@@ -96,7 +132,9 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
           notes.set(note.id, note);
       }
     } catch (error) {
-      if (!disposed) notifyError("Could not load notes", error);
+      if (!disposed) notesError.value = errorText(error);
+    } finally {
+      notesLoading.value = false;
     }
   }
   function onDeleted(id: string) {
@@ -117,6 +155,7 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
     stored.value = null;
     noteError.value = "";
     if (!id || jobs.job(id)) return;
+    if (id === localId) return show(localNote);
     try {
       const result = await commands.getNote(id);
       if (version !== loadVersion) return;
@@ -148,17 +187,34 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
       loadVersion++;
       stored.value = null;
       noteError.value = "";
-    } else if (previous?.id === activeNoteId.value && !stored.value)
-      void loadActive();
+    } else if (previous?.id === activeNoteId.value && !stored.value) {
+      // A rejected new request can finish before a note exists. Return to
+      // the source and its retained prompt instead of loading a phantom ID.
+      if (
+        previous &&
+        !notes.has(previous.id) &&
+        !previous.content &&
+        previous.status === "failed"
+      )
+        activeNoteId.value = null;
+      else void loadActive();
+    }
   });
   jobs.onFinished((note) => {
     if (note.bookId !== bookId) return;
     notes.set(note.id, summary(note));
     if (activeNoteId.value === note.id) show(note);
   });
-  onNoteSaved(({ note, content }) => {
+  onNoteSaved(({ note, content, previousId }) => {
     if (note.bookId !== bookId) return;
     notes.set(note.id, note);
+    if (previousId) {
+      if (activeNoteId.value === previousId) {
+        show({ ...localNote, ...note, content });
+        selectNote(note.id);
+      }
+      return;
+    }
     if (activeNoteId.value !== note.id) return;
     if (stored.value?.id === note.id) {
       show({
@@ -174,26 +230,8 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
     editRequest.value = edit ? id : null;
     activeNoteId.value = id;
   }
-  let creating = false;
-  async function createNote() {
-    if (creating) return;
-    creating = true;
-    const selection = activeNoteId.value;
-    try {
-      const result = await commands.createNote(bookId);
-      if (result.status === "error") throw result.error;
-      void refreshNoteCount(bookId);
-      if (disposed) return;
-      const note = result.data;
-      notes.set(note.id, summary(note));
-      if (selection !== activeNoteId.value) return;
-      show(note);
-      selectNote(note.id, true);
-    } catch (error) {
-      notifyError("Could not create note", error);
-    } finally {
-      creating = false;
-    }
+  function createNote() {
+    selectNote(localId, true);
   }
 
   // Summaries have no body. Read only the selected menu's note, not the entire
@@ -202,6 +240,7 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
   let menuVersion = 0;
   function available(id: string) {
     return (
+      id !== localId &&
       !jobs.job(id) &&
       !isSavingNote(id) &&
       !hasNoteDraft(id) &&
@@ -254,15 +293,18 @@ export function useBookNotes(bookId: string, activeNoteId: Ref<string | null>) {
     editing,
     editRequest,
     noteError,
+    notesError,
+    notesLoading,
     loadNotes,
     loadActive,
     selectNote,
     createNote,
     onDeleted,
-    noteActions: { askable, askNote, checkMenu },
+    noteActions: { askable, askNote, checkMenu, job: jobs.job },
   };
 }
 export type NoteActions = {
+  job(id: string): NoteJob | undefined;
   askable(id: string): NoteSummary | NoteDto | null;
   askNote(id: string): void;
   checkMenu(note: NoteSummary, open: boolean): Promise<void>;

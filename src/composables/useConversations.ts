@@ -1,7 +1,8 @@
-import { computed, ref, watch } from "vue";
+import { computed, ref, shallowRef, watch } from "vue";
 import {
   type ConversationDto_Serialize as ConversationDto,
   commands,
+  type ConversationSearchHitDto_Serialize as SearchHit,
 } from "../bindings";
 import { exported } from "../lib/export";
 import { notifyError } from "../lib/notify";
@@ -15,6 +16,7 @@ import {
 } from "./conversationState";
 import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
+import { requestMessageJump } from "./useMessageJump";
 import { forgetProject } from "./useProject";
 import { useShell } from "./useShell";
 import { forgetContext } from "./useStudyState";
@@ -27,6 +29,7 @@ const search = ref("");
 const searching = ref(false);
 const searchError = ref("");
 const searchAttempt = ref(0);
+const searchMatches = shallowRef<Map<string, SearchHit>>();
 const loaded = ref(false);
 const loadError = ref(false);
 
@@ -44,17 +47,10 @@ const visibleConversations = computed(() =>
   search.value.trim() ? (searchResults.value ?? []) : conversations.value,
 );
 
-type OpenOptions = { newTab?: boolean; replace?: boolean };
-
-function go(id: string, opts: OpenOptions = {}) {
-  useShell().sidebarOpen.value = false;
-  return useTabs().openChat(id, opts);
-}
-
-watch([search, searchAttempt], ([q], _, onCleanup) => {
+watch([() => search.value.trim(), searchAttempt], ([query], _, onCleanup) => {
   let active = true;
-  const query = q.trim();
   searchResults.value = null;
+  searchMatches.value = undefined;
   searchError.value = "";
   searching.value = !!query;
   if (!query) return;
@@ -63,9 +59,15 @@ watch([search, searchAttempt], ([q], _, onCleanup) => {
     try {
       const result = await commands.searchConversations(query);
       if (result.status === "error") throw result.error;
-      if (active) searchResults.value = result.data;
+      if (!active) return;
+      const matches = new Map<string, SearchHit>();
+      searchResults.value = result.data.map((hit) => {
+        matches.set(hit.conversation.id, hit);
+        return hit.conversation;
+      });
+      searchMatches.value = matches;
     } catch (error) {
-      if (active) searchError.value = errorText(error);
+      if (active) searchError.value = errorText(error) || "Try again.";
     } finally {
       if (active) searching.value = false;
     }
@@ -112,9 +114,20 @@ async function load() {
   }
 }
 
-async function select(id: string, opts: OpenOptions = {}) {
+async function select(
+  id: string,
+  {
+    messageId,
+    ...opts
+  }: {
+    newTab?: boolean;
+    replace?: boolean;
+    messageId?: string | null;
+  } = {},
+) {
+  if (messageId) requestMessageJump(id, messageId);
   useShell().sidebarOpen.value = false;
-  if (opts.newTab || id !== activeId.value) await go(id, opts);
+  if (opts.newTab || id !== activeId.value) await useTabs().openChat(id, opts);
 }
 
 async function rename(id: string, title: string) {
@@ -148,8 +161,10 @@ async function remove(id: string) {
   await useTabs().closeChat(id);
   useChatSessions().discard(id);
   conversations.value = conversations.value.filter((c) => c.id !== id);
-  if (searchResults.value)
+  if (searchResults.value) {
     searchResults.value = searchResults.value.filter((c) => c.id !== id);
+    searchMatches.value?.delete(id);
+  }
   useDrafts().forget(id);
   forgetContext(id);
   forgetProject(id);
@@ -175,6 +190,7 @@ export function useConversations() {
     search,
     searching,
     searchError,
+    searchMatches,
     retrySearch: () => searchAttempt.value++,
     visibleConversations,
     loaded,

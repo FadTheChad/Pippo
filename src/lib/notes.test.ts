@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  effectiveSectionIds,
+  generationScope,
   type NoteSelection,
   noteProgressText,
   noteRequestSectionIds,
-  selectionCount,
+  selectionFromTree,
   toggleWholeBook,
 } from "./notes";
 
@@ -20,13 +20,9 @@ describe("whole-book selection", () => {
   it("sends an empty id list and checks every section", () => {
     const selection = toggleWholeBook(empty, true);
     expect(noteRequestSectionIds(selection)).toEqual([]);
-    expect(effectiveSectionIds(sections, selection)).toEqual([
-      "c1",
-      "c1a",
-      "c1b",
-      "c2",
-    ]);
-    expect(selectionCount(sections, selection)).toBe(4);
+    const scope = generationScope(sections, selection);
+    expect(scope.included).toEqual(new Set(["c1", "c1a", "c1b", "c2"]));
+    expect(scope.summary).toBe("2 chapters · Includes 2 subsections");
   });
 
   it("restores the previous section selection when switched off", () => {
@@ -37,12 +33,56 @@ describe("whole-book selection", () => {
 });
 
 describe("parent and child selection", () => {
+  it("shows implicit subsections and excludes an unchecked subsection from provider input", () => {
+    const scope = generationScope(sections, {
+      wholeBook: false,
+      sectionIds: ["c1"],
+    });
+    expect(scope.summary).toBe("1 chapter · Includes 2 subsections");
+    expect([...scope.included]).toEqual(["c1", "c1a", "c1b"]);
+    const sectionIds = selectionFromTree(
+      sections,
+      scope.included,
+      new Set(["c1", "c1b"]),
+    );
+    expect(sectionIds).toEqual(["c1b"]);
+    const narrowed = generationScope(sections, {
+      wholeBook: false,
+      sectionIds,
+    });
+    expect([...narrowed.included]).toEqual(["c1b"]);
+    expect(narrowed.mixed.has("c1")).toBe(true);
+    expect(
+      selectionFromTree(sections, scope.included, new Set(["c1a", "c1b"])),
+    ).toEqual([]);
+  });
+
+  it("doesn't add parent text when every child was individually checked", () => {
+    const sectionIds = selectionFromTree(
+      sections,
+      new Set(["c1a"]),
+      new Set(["c1a", "c1b"]),
+    );
+    expect(sectionIds).toEqual(["c1a", "c1b"]);
+    const scope = generationScope(sections, { wholeBook: false, sectionIds });
+    expect(scope.summary).toBe("2 sections");
+    expect(scope.mixed.has("c1")).toBe(true);
+    expect(
+      selectionFromTree(
+        sections,
+        scope.included,
+        new Set(["c1", "c1a", "c1b"]),
+      ),
+    ).toEqual(["c1"]);
+  });
   it("returns request ids in reading order and ignores unknown ids", () => {
     const selection = {
       wholeBook: false,
       sectionIds: ["c2", "missing", "c1a"],
     };
-    expect(effectiveSectionIds(sections, selection)).toEqual(["c1a", "c2"]);
+    expect(generationScope(sections, selection).units.map((s) => s.id)).toEqual(
+      ["c1a", "c2"],
+    );
     expect(noteRequestSectionIds(selection)).toEqual(["c2", "missing", "c1a"]);
   });
 });

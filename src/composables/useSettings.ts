@@ -7,8 +7,9 @@ const settingsSection = ref("general");
 const restoreTabs = useLocalStorage("pippo:restore-tabs", false);
 
 function openSettings() {
-  const { paletteOpen } = useShell();
+  const { paletteOpen, sidebarOpen } = useShell();
   paletteOpen.value = false;
+  sidebarOpen.value = false;
   settingsSection.value = "general";
   settingsOpen.value = true;
 }

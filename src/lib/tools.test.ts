@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  formatToolPart,
+  hasToolDetails,
   prettyToolName,
   type ToolPart,
   toolStatusText,
@@ -75,6 +77,19 @@ describe("tools", () => {
     expect(toolSuffix(glob)).toBe(input.pattern);
     expect(toolStatusText(grep)).toBe("Search files…");
     expect(toolSuffix(grep)).toBe("useTabs");
+  });
+
+  it("does not offer an empty disclosure for a redacted interrupted proposal", () => {
+    const empty = part({ toolName: "project_edit", input: {} });
+    expect(toolStatusText(empty, false)).toBe("Edit interrupted");
+    expect(hasToolDetails(empty)).toBe(false);
+    const result = part({
+      state: "output-available",
+      input: {},
+      output: "found",
+    });
+    expect(hasToolDetails(result)).toBe(true);
+    expect(formatToolPart(result)).toBe("Output\nfound");
   });
 
   it("picks and truncates the most relevant argument", () => {

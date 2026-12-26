@@ -9,15 +9,18 @@ import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
 import {
   changeKind,
+  focusInvalidProvider,
   kindInfo,
   providerKinds,
   validateProvider,
 } from "../lib/providers";
+import { errorText } from "../transport";
 import DeleteConfirmModal from "./DeleteConfirmModal.vue";
 
-const { providers, loaded, loadError, load, save, remove } = useProviders();
+const { providers, loaded, loading, loadError, load, save, remove } =
+  useProviders();
 const { lists, listModels } = useModels();
-const { settingsOpen } = useSettings();
+const { settingsOpen, settingsSection } = useSettings();
 
 /** The connection being edited, "new" for the create form, null for the list. */
 const editing = ref<ProviderDto | "new" | null>(null);
@@ -27,6 +30,9 @@ const removeKey = ref(false);
 const showAdvanced = ref(false);
 const deleteTarget = ref<ProviderDto | null>(null);
 const deleteOpen = ref(false);
+const removing = ref("");
+const saveError = ref("");
+const deleteError = ref("");
 
 const state = reactive({
   kind: "openai" as ProviderKind,
@@ -65,13 +71,15 @@ function reset(kind: ProviderKind, name: string, baseUrl: string) {
   state.baseUrl = baseUrl;
   showKey.value = false;
   removeKey.value = false;
-  showAdvanced.value = !!baseUrl || !!kindInfo(kind).needsBaseUrl;
+  showAdvanced.value = !!baseUrl;
+  saveError.value = "";
 }
 
 function selectKind(kind: ProviderKind) {
   changeKind(state, kind);
   showKey.value = false;
-  showAdvanced.value = !!info.value.needsBaseUrl;
+  showAdvanced.value = false;
+  saveError.value = "";
 }
 
 function close() {
@@ -83,6 +91,23 @@ watch(settingsOpen, (open) => {
   if (!open) close();
 });
 
+// Settings mounts every section. Only contact providers when their list is visible.
+watch(
+  [settingsOpen, settingsSection, providers, showForm],
+  () => {
+    if (
+      !settingsOpen.value ||
+      settingsSection.value !== "providers" ||
+      showForm.value
+    )
+      return;
+    for (const p of providers.value) {
+      if (!lists[p.id]) void listModels(p.id);
+    }
+  },
+  { immediate: true },
+);
+
 function validate(s: typeof state) {
   const errors = validateProvider(s, { keepingKey: keptKey.value });
   if (errors.some((error) => error.name === "baseUrl"))
@@ -93,6 +118,7 @@ function validate(s: typeof state) {
 async function submit() {
   if (saving.value) return;
   saving.value = true;
+  saveError.value = "";
   const key = state.apiKey.trim();
   try {
     const saved = await save({
@@ -103,16 +129,17 @@ async function submit() {
       // null keeps the stored key, "" removes it.
       apiKey: key || (removeKey.value ? "" : null),
     });
-    if (!saved) return;
     close();
-    // Surfaces in the row, so users see whether the connection works.
     void listModels(saved.id);
+  } catch (e) {
+    saveError.value = `Could not save the provider. ${errorText(e)}`;
   } finally {
     saving.value = false;
   }
 }
 
 function askDelete(p: ProviderDto) {
+  deleteError.value = "";
   deleteTarget.value = p;
   deleteOpen.value = true;
 }
@@ -120,16 +147,31 @@ function askDelete(p: ProviderDto) {
 async function confirmDelete() {
   const p = deleteTarget.value;
   deleteOpen.value = false;
-  if (p) await remove(p.id);
+  if (!p || removing.value) return;
+  removing.value = p.id;
+  try {
+    await remove(p.id);
+  } catch (e) {
+    deleteError.value = `Could not delete ${p.name}. ${errorText(e)}`;
+  } finally {
+    removing.value = "";
+  }
 }
 
+const catalog = (id: string) => lists[id];
+function retryable(id: string) {
+  const list = catalog(id);
+  return list && !list.loading && (list.error || !list.models.length);
+}
 function status(p: ProviderDto) {
-  const list = lists[p.id];
-  if (!list) return null;
-  if (list.loading) return { text: "Checking…", error: false };
-  if (list.error) return { text: list.error, error: true };
+  const list = catalog(p.id);
+  if (!list || list.loading) return "Checking models…";
   const n = list.models.length;
-  return { text: `${n} ${n === 1 ? "model" : "models"}`, error: false };
+  if (!n)
+    return list.error && !list.loaded
+      ? "Connection failed"
+      : "No models returned";
+  return `${n} ${n === 1 ? "model" : "models"}`;
 }
 
 function keyText(p: ProviderDto) {
@@ -141,13 +183,21 @@ function keyText(p: ProviderDto) {
 
 <template>
   <div>
+    <p
+      v-if="loading || (!loaded && !loadError)"
+      role="status"
+      class="mb-4 text-sm text-muted"
+    >
+      {{ loaded ? 'Refreshing providers…' : 'Loading providers…' }}
+    </p>
     <UAlert
       v-if="loadError"
-      title="Could not load providers"
-      color="error"
+      :title="loaded ? 'Could not refresh providers' : 'Could not load providers'"
+      :description="loadError"
+      :color="loaded ? 'warning' : 'error'"
       variant="subtle"
-      class="mb-6"
-      :actions="[{ label: 'Try again', onClick: load }]"
+      class="mb-4 wrap-anywhere"
+      :actions="[{ label: 'Retry', color: 'neutral', variant: 'outline', onClick: load }]"
     />
 
     <UAlert
@@ -156,7 +206,7 @@ function keyText(p: ProviderDto) {
       color="warning"
       variant="subtle"
       title="Unlock your keychain to check saved keys"
-      :actions="[{label:'Check again',onClick:load}]"
+      :actions="[{label:'Check again',color:'neutral',variant:'outline',loading,onClick:load}]"
     />
     <UForm
       v-if="showForm"
@@ -164,7 +214,8 @@ function keyText(p: ProviderDto) {
       :state="state"
       :validate="validate"
       :disabled="saving"
-      class="flex flex-col gap-5"
+      class="flex flex-col gap-4 [@media(max-height:600px)]:gap-2"
+      @error="focusInvalidProvider('provider-form')"
       @submit="submit"
     >
       <div class="flex items-center gap-2">
@@ -177,7 +228,7 @@ function keyText(p: ProviderDto) {
           aria-label="Back to providers"
           @click="close"
         />
-        <h2 class="text-sm font-medium text-highlighted">
+        <h2 class="min-w-0 text-sm font-medium wrap-anywhere text-highlighted">
           {{ existing ? existing.name : "New provider" }}
           <span v-if="existing" class="ms-1.5 font-normal text-dimmed">
             {{ info.label }}
@@ -185,7 +236,7 @@ function keyText(p: ProviderDto) {
         </h2>
       </div>
 
-      <UFormField v-if="!existing" label="Kind" name="kind">
+      <UFormField v-if="!existing" label="Provider" name="kind">
         <URadioGroup
           :model-value="state.kind"
           :items="kindItems"
@@ -197,13 +248,27 @@ function keyText(p: ProviderDto) {
         />
       </UFormField>
 
-      <UFormField label="Name" name="name">
+      <UFormField label="Name" name="name" required>
         <UInput v-model="state.name" class="w-full" :maxlength="60" />
+      </UFormField>
+
+      <UFormField
+        v-if="info.needsBaseUrl"
+        label="Base URL"
+        name="baseUrl"
+        required
+      >
+        <UInput
+          v-model="state.baseUrl"
+          class="w-full"
+          placeholder="http://localhost:1234/v1"
+        />
       </UFormField>
 
       <UFormField
         label="API key"
         name="apiKey"
+        :required="info.needsKey && !keptKey"
         :help="keptKey ? 'Leave empty to keep the saved key.' : undefined"
       >
         <UInput
@@ -238,7 +303,7 @@ function keyText(p: ProviderDto) {
         </template>
       </UFormField>
 
-      <UCollapsible v-model:open="showAdvanced">
+      <UCollapsible v-if="!info.needsBaseUrl" v-model:open="showAdvanced">
         <UButton
           color="neutral"
           variant="link"
@@ -251,7 +316,6 @@ function keyText(p: ProviderDto) {
           <UFormField
             label="Base URL"
             name="baseUrl"
-            :required="info.needsBaseUrl"
             :help="info.defaultBaseUrl ? `Default: ${info.defaultBaseUrl}` : undefined"
             class="pt-2"
           >
@@ -264,7 +328,12 @@ function keyText(p: ProviderDto) {
         </template>
       </UCollapsible>
 
-      <div class="flex justify-end gap-2 border-t border-default pt-5">
+      <p v-if="saveError" role="alert" class="text-sm wrap-anywhere text-error">
+        {{ saveError }}
+      </p>
+      <div
+        class="flex justify-end gap-2 border-t border-default pt-5 [@media(max-height:600px)]:pt-2"
+      >
         <UButton
           color="neutral"
           variant="ghost"
@@ -279,7 +348,7 @@ function keyText(p: ProviderDto) {
       </div>
     </UForm>
 
-    <div v-else-if="loaded" class="flex flex-col gap-4">
+    <div v-else-if="providers.length" class="flex flex-col gap-4">
       <div class="flex items-center justify-between gap-4">
         <h2 class="text-sm font-medium text-highlighted">Providers</h2>
         <UButton
@@ -291,56 +360,77 @@ function keyText(p: ProviderDto) {
           @click="startCreate"
         />
       </div>
+      <p
+        v-if="deleteError"
+        role="alert"
+        class="text-sm wrap-anywhere text-error"
+      >
+        {{ deleteError }}
+      </p>
       <ul class="divide-y divide-default border-y border-default">
-        <li
-          v-for="p in providers"
-          :key="p.id"
-          class="flex items-center gap-3 py-3"
-        >
-          <div class="min-w-0 flex-1">
-            <p class="truncate text-sm text-highlighted">{{ p.name }}</p>
-            <p class="flex min-w-0 gap-1.5 text-xs text-muted">
-              <span class="shrink-0">{{ kindInfo(p.kind).label }}</span>
-              <template v-if="keyText(p)">
-                <span aria-hidden="true">·</span>
-                <span
-                  class="shrink-0"
-                  :class="p.hasApiKey ? '' : 'text-warning'"
-                  >{{
+        <li v-for="p in providers" :key="p.id" class="py-3">
+          <div class="flex items-center gap-1">
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-sm text-highlighted" :title="p.name">
+                {{ p.name }}
+              </p>
+              <p class="flex flex-wrap gap-x-1.5 text-xs text-muted">
+                <span>{{ kindInfo(p.kind).label }}</span>
+                <template v-if="keyText(p)">
+                  <span aria-hidden="true">·</span>
+                  <span :class="p.hasApiKey ? '' : 'text-warning'">{{
                     keyText(p)
-                  }}</span
-                >
-              </template>
-              <template v-if="status(p)">
+                  }}</span>
+                </template>
                 <span aria-hidden="true">·</span>
-                <span
-                  class="truncate"
-                  :class="status(p)?.error ? 'text-error' : ''"
-                  :title="status(p)?.text"
-                  role="status"
-                  >{{
-                    status(p)?.text
-                  }}</span
-                >
-              </template>
-            </p>
+                <span role="status">{{ status(p) }}</span>
+              </p>
+            </div>
+            <UButton
+              icon="i-lucide-refresh-cw"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="compact-action"
+              :label="retryable(p.id) ? 'Retry' : undefined"
+              :aria-label="`Refresh models for ${p.name}`"
+              :loading="catalog(p.id)?.loading"
+              :disabled="removing === p.id"
+              @click="listModels(p.id, true)"
+            />
+            <UButton
+              icon="i-lucide-pencil"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="compact-action"
+              :aria-label="`Edit ${p.name}`"
+              :disabled="removing === p.id"
+              @click="startEdit(p)"
+            />
+            <UButton
+              icon="i-lucide-trash-2"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              class="compact-action"
+              :aria-label="`Delete ${p.name}`"
+              :loading="removing === p.id"
+              :disabled="!!removing"
+              @click="askDelete(p)"
+            />
           </div>
-          <UButton
-            icon="i-lucide-pencil"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            :aria-label="`Edit ${p.name}`"
-            @click="startEdit(p)"
-          />
-          <UButton
-            icon="i-lucide-trash-2"
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            :aria-label="`Delete ${p.name}`"
-            @click="askDelete(p)"
-          />
+          <p
+            v-if="catalog(p.id)?.error"
+            role="alert"
+            class="mt-2 text-sm wrap-anywhere"
+            :class="catalog(p.id)?.loaded ? 'text-warning' : 'text-error'"
+          >
+            <template v-if="catalog(p.id)?.loaded"
+              >Refresh failed. Showing previous results.
+            </template>
+            {{ catalog(p.id)?.error }}
+          </p>
         </li>
       </ul>
     </div>
@@ -348,7 +438,8 @@ function keyText(p: ProviderDto) {
     <DeleteConfirmModal
       v-model:open="deleteOpen"
       title="Delete provider?"
-      :description="`“${deleteTarget?.name ?? ''}” and its saved key will be removed.`"
+      confirm-label="Delete provider"
+      :description="`“${deleteTarget?.name ?? ''}” and its saved key will be removed. This can’t be undone.`"
       @confirm="confirmDelete"
     />
   </div>

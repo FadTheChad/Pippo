@@ -4,6 +4,7 @@ import type { NoteEvent } from "../bindings";
 import { commands } from "../bindings";
 import { notifyError } from "../lib/notify";
 import { useNoteJobs } from "./useNoteJobs";
+import { readerState } from "./useStudyState";
 
 vi.mock("@tauri-apps/api/core", () => ({ Channel: class {} }));
 vi.mock("../bindings", () => ({
@@ -11,6 +12,7 @@ vi.mock("../bindings", () => ({
     generateNote: vi.fn(),
     cancelNote: vi.fn().mockResolvedValue(undefined),
     getNote: vi.fn(),
+    recoverNote: vi.fn(),
   },
 }));
 vi.mock("./useChatModel", () => ({
@@ -141,10 +143,16 @@ describe("note job reconciliation", () => {
       resumable: true,
     };
     jobs.setViewed(note.id);
-    vi.mocked(commands.generateNote).mockResolvedValueOnce({
-      status: "error",
-      error: { kind: "notFound", message: "Original provider missing" },
-    });
+    vi.mocked(commands.generateNote).mockImplementationOnce(
+      async (_request, channel) => {
+        const error = {
+          kind: "notFound" as const,
+          message: "Original provider missing",
+        };
+        channel.onmessage({ event: "error", ...error });
+        return { status: "error", error };
+      },
+    );
     vi.mocked(commands.getNote).mockResolvedValueOnce({
       status: "ok",
       data: note,
@@ -157,12 +165,124 @@ describe("note job reconciliation", () => {
       expect.stringContaining("Original provider missing"),
     );
   });
+  it("shows the previous unfinished part through replay and stops before acknowledgement", async () => {
+    const jobs = useNoteJobs();
+    const previous = {
+      id: "resume",
+      bookId: "again",
+      title: "Notes",
+      status: "cancelled" as const,
+      content: "first + unfinished",
+      model: { providerId: "p", model: "m" },
+      error: null,
+      sectionIds: [],
+      resumable: true,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    let emit!: (event: NoteEvent) => void;
+    const pending = Promise.withResolvers<{ status: "ok"; data: null }>();
+    vi.mocked(commands.generateNote).mockImplementationOnce((_r, ch) => {
+      emit = (e) => ch.onmessage(e);
+      return pending.promise;
+    });
+    vi.mocked(commands.getNote).mockResolvedValueOnce({
+      status: "ok",
+      data: previous,
+    });
+    jobs.start(previous.bookId, [], undefined, previous);
+    const job = jobs.job(previous.id);
+    jobs.stop(previous.id);
+    emit({ event: "started", noteId: previous.id, title: previous.title });
+    emit({ event: "textDelta", text: "first" });
+    emit({
+      event: "sectionStarted",
+      sectionId: "s",
+      title: "Next",
+      index: 1,
+      total: 2,
+    });
+    expect(job?.content).toBe(previous.content);
+    expect(
+      vi
+        .mocked(commands.cancelNote)
+        .mock.calls.filter(([id]) => id === job?.requestId),
+    ).toHaveLength(2);
+    emit({ event: "cancelled" });
+    pending.resolve({ status: "ok", data: null });
+    await vi.waitFor(() => expect(jobs.job(previous.id)).toBeUndefined());
+    expect(job?.content).toBe(previous.content);
+  });
+
+  it("keeps streamed Markdown available until a failed final write is recovered", async () => {
+    const jobs = useNoteJobs();
+    const reader = readerState("lost");
+    reader.instructions = "Use examples";
+    const note = {
+      id: "lost-note",
+      bookId: "lost",
+      title: "Examples",
+      content: "",
+      status: "generating" as const,
+      sectionIds: [],
+      model: null,
+      error: null,
+      createdAt: 1,
+      updatedAt: 1,
+      resumable: false,
+    };
+    let emit!: (event: NoteEvent) => void;
+    const failure = { kind: "database" as const, message: "disk full" };
+    vi.mocked(commands.generateNote).mockImplementationOnce(
+      async (request, ch) => {
+        note.id = request.noteId;
+        emit = (e) => ch.onmessage(e);
+        return { status: "error", error: failure };
+      },
+    );
+    vi.mocked(commands.getNote).mockResolvedValueOnce({
+      status: "ok",
+      data: note,
+    });
+    jobs.start(note.bookId, [], reader.instructions);
+    await nextTick();
+    emit({ event: "started", noteId: note.id, title: note.title });
+    emit({ event: "textDelta", text: "**kept**" });
+    emit({ event: "error", ...failure });
+    await vi.waitFor(() =>
+      expect(jobs.job(note.id)).toMatchObject({
+        unsaved: true,
+        status: "failed",
+        content: "**kept**",
+      }),
+    );
+    expect(reader.instructions).toBe("Use examples");
+    vi.mocked(commands.recoverNote)
+      .mockResolvedValueOnce({
+        status: "error",
+        error: { kind: "database", message: "disk full" },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: { ...note, status: "done", content: "**kept**" },
+      });
+    expect(await jobs.retryLoad(note.id)).toBe(false);
+    expect(jobs.job(note.id)?.content).toBe("**kept**");
+    reader.instructions = "New task";
+    expect(await jobs.retryLoad(note.id)).toBe(true);
+    expect(commands.recoverNote).toHaveBeenCalledWith(note.id, "**kept**");
+    expect(jobs.job(note.id)).toBeUndefined();
+    expect(reader.instructions).toBe("New task");
+  });
+
   it("removes a placeholder when generation fails before insertion", async () => {
     const error = { kind: "notFound" as const, message: "provider" };
-    vi.mocked(commands.generateNote).mockResolvedValue({
-      status: "error",
-      error,
-    });
+    vi.mocked(commands.generateNote).mockImplementationOnce(
+      async (_request, channel) => {
+        channel.onmessage({ event: "error", ...error });
+        return { status: "error", error };
+      },
+    );
     vi.mocked(commands.getNote).mockResolvedValue({ status: "error", error });
     const jobs = useNoteJobs();
     const id = jobs.start("b", []);

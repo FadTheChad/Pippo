@@ -82,7 +82,10 @@ async function commit(value: string) {
     }"
   >
     <template #header>
-      <UDashboardNavbar :class="{'lg:hidden':tab.kind==='draft'}">
+      <UDashboardNavbar
+        class="h-10 px-3 sm:px-4"
+        :class="{'lg:hidden':tab.kind==='draft'}"
+      >
         <template #title>
           <InlineRename
             v-if="editing && activeConversation"
@@ -94,8 +97,8 @@ async function commit(value: string) {
           <button
             v-else-if="activeConversation"
             type="button"
-            class="max-w-full truncate rounded-md px-2 py-1 text-sm font-medium text-highlighted transition-colors hover:bg-elevated"
-            title="Rename chat"
+            class="truncate-label max-w-full rounded-md px-2 py-1 text-sm font-semibold text-highlighted transition-colors hover:bg-hover"
+            :title="`Rename chat: ${activeConversation.title || 'New chat'}`"
             :disabled="!activeConversation"
             @click="editing = true"
           >

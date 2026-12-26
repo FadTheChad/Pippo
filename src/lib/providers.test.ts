@@ -27,13 +27,6 @@ describe("provider kinds", () => {
       providerKinds.filter((k) => k.needsBaseUrl).map((k) => k.kind),
     ).toEqual(["openaiCompatible"]);
   });
-
-  it("uses provider-native model ids without vendor prefixes", () => {
-    expect(kindInfo("openai").suggestions).toContain("gpt-5.5");
-    expect(kindInfo("openrouter").placeholder).toBe(
-      "anthropic/claude-sonnet-4.5",
-    );
-  });
 });
 
 describe("isValidBaseUrl", () => {

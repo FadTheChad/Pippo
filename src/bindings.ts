@@ -26,9 +26,14 @@ export const commands = {
 	deleteBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_book", { id })),
 	touchBook: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("touch_book", { id })),
 	listNotes: (bookId: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("list_notes", { bookId })),
-	createNote: (bookId: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("create_note", { bookId })),
+	createNote: (bookId: string, title: string, content: string) => typedError<NoteSummary, AppError>(__TAURI_INVOKE("create_note", { bookId, title, content })),
 	searchNotes: (query: string) => typedError<NoteSummary[], AppError>(__TAURI_INVOKE("search_notes", { query })),
 	getNote: (id: string) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("get_note", { id })),
+	/**
+	 *  Retry a failed final write only after the native run has released this book.
+	 *  A successful write whose acknowledgement was lost is returned unchanged.
+	 */
+	recoverNote: (id: string, content: string | null) => typedError<NoteDto_Serialize, AppError>(__TAURI_INVOKE("recover_note", { id, content })),
 	saveNote: (id: string, title: string, content: string) => typedError<NoteSummary, AppError>(__TAURI_INVOKE("save_note", { id, title, content })),
 	deleteNote: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_note", { id })),
 	exportNoteToFile: (id: string) => typedError<string | null, AppError>(__TAURI_INVOKE("export_note_to_file", { id })),
@@ -45,7 +50,7 @@ export const commands = {
 	deleteConversation: (id: string) => typedError<null, AppError>(__TAURI_INVOKE("delete_conversation", { id })),
 	getMessages: (conversationId: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("get_messages", { conversationId })),
 	/**  Case-insensitive match on title or any message content. */
-	searchConversations: (query: string) => typedError<ConversationDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
+	searchConversations: (query: string) => typedError<ConversationSearchHitDto_Serialize[], AppError>(__TAURI_INVOKE("search_conversations", { query })),
 	replyVersions: (chat: string, user: string) => typedError<ReplyVersionDto[], AppError>(__TAURI_INVOKE("reply_versions", { chat, user })),
 	restoreReply: (chat: string, user: string, id: string) => typedError<MessageDto_Serialize[], AppError>(__TAURI_INVOKE("restore_reply", { chat, user, id })),
 	/**
@@ -135,6 +140,23 @@ export type ConversationDto_Serialize = {
 	/**  Unix milliseconds. */
 	updatedAt: number | null,
 	model: ModelRef | null,
+};
+
+/**  A conversation search result with optional message context. */
+export type ConversationSearchHitDto = ConversationSearchHitDto_Serialize | ConversationSearchHitDto_Deserialize;
+
+/**  A conversation search result with optional message context. */
+export type ConversationSearchHitDto_Deserialize = {
+	conversation: ConversationDto_Deserialize,
+	messageId?: string | null,
+	excerpt?: string | null,
+};
+
+/**  A conversation search result with optional message context. */
+export type ConversationSearchHitDto_Serialize = {
+	conversation: ConversationDto_Serialize,
+	messageId: string | null,
+	excerpt: string | null,
 };
 
 /**  Terminal event shared by both IPC channels, without an extra wire tag. */
@@ -294,6 +316,8 @@ export type PdfOptions = {
 export type PdfPaper = "a4" | "letter";
 
 export type PdfPreview = {
+	/**  Whether this document has enough headings for a table of contents. */
+	hasContents: boolean,
 	/**  One SVG document per page, painted with stand-in colours. */
 	pages: string[],
 	/**

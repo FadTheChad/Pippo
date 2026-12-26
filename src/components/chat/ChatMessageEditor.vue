@@ -1,22 +1,37 @@
 <script setup lang="ts">
-import { onMounted, ref, useTemplateRef } from "vue";
+import { useIMEGuard } from "@nuxt/ui/composables/useIMEGuard";
+import { onMounted, ref, useTemplateRef, watch } from "vue";
 
 const props = defineProps<{ text: string; disabled?: boolean }>();
 const draft = ref(props.text);
-const emit = defineEmits<{ save: [value: string]; cancel: [] }>();
+const emit = defineEmits<{
+  save: [value: string];
+  cancel: [];
+  change: [value: string];
+}>();
 const field = useTemplateRef<{ textareaRef: HTMLTextAreaElement | null }>(
   "field",
 );
-onMounted(() => field.value?.textareaRef?.focus());
+function focus() {
+  const textarea = field.value?.textareaRef;
+  textarea?.focus();
+  textarea?.closest("article")?.scrollIntoView({ block: "nearest" });
+}
+onMounted(focus);
+watch(draft, (value) => emit("change", value), { flush: "sync" });
+defineExpose({ focus });
 function save() {
   if (!props.disabled && draft.value.trim()) emit("save", draft.value.trim());
 }
+const { onKeydown, onCompositionEnd } = useIMEGuard((event) => {
+  if (event.key === "Escape") emit("cancel");
+  else save();
+});
 function onKey(e: KeyboardEvent) {
-  if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === "Escape") emit("cancel");
-  else if (e.key === "Enter" && !e.shiftKey) {
-    e.preventDefault();
-    save();
+  if (e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Escape" || e.key === "Enter") {
+    e.stopPropagation();
+    onKeydown(e);
   }
 }
 </script>
@@ -25,9 +40,10 @@ function onKey(e: KeyboardEvent) {
     <UTextarea
       ref="field"
       v-model="draft"
+      @compositionend="onCompositionEnd"
       autoresize
       :rows="2"
-      :maxrows="10"
+      :maxrows="6"
       variant="none"
       class="w-full"
       aria-label="Edit message"
@@ -35,7 +51,7 @@ function onKey(e: KeyboardEvent) {
     />
     <div class="flex justify-end gap-2">
       <UButton
-        label="Cancel"
+        label="Cancel edit"
         color="neutral"
         variant="ghost"
         size="xs"

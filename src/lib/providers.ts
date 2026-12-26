@@ -1,3 +1,4 @@
+import { nextTick } from "vue";
 import type { ProviderKind } from "../bindings";
 
 export interface ProviderKindInfo {
@@ -7,9 +8,8 @@ export interface ProviderKindInfo {
   defaultBaseUrl?: string;
   /** Base URL is required (no built-in endpoint). */
   needsBaseUrl?: boolean;
-  placeholder: string;
-  /** Offered in the picker only when listing models fails. */
-  suggestions: string[];
+  /** Example for an empty input only, never a selection. */
+  exampleId?: string;
 }
 
 // `satisfies` makes a new backend kind a compile error until it is listed here.
@@ -18,52 +18,44 @@ const KINDS = {
     kind: "openai",
     label: "OpenAI",
     needsKey: true,
-    placeholder: "gpt-5.5",
-    suggestions: ["gpt-5.5", "gpt-5-mini", "gpt-4.1"],
+    exampleId: "gpt-5.5",
   },
   anthropic: {
     kind: "anthropic",
     label: "Anthropic",
     needsKey: true,
-    placeholder: "claude-sonnet-4-5",
-    suggestions: ["claude-sonnet-4-5", "claude-haiku-4-5"],
+    exampleId: "claude-sonnet-4-5",
   },
   gemini: {
     kind: "gemini",
     label: "Google Gemini",
     needsKey: true,
-    placeholder: "gemini-2.5-pro",
-    suggestions: ["gemini-2.5-pro", "gemini-2.5-flash"],
+    exampleId: "gemini-2.5-pro",
   },
   openrouter: {
     kind: "openrouter",
     label: "OpenRouter",
     needsKey: true,
-    placeholder: "anthropic/claude-sonnet-4.5",
-    suggestions: ["anthropic/claude-sonnet-4.5", "openai/gpt-5"],
+    exampleId: "anthropic/claude-sonnet-4.5",
   },
   ollama: {
     kind: "ollama",
     label: "Ollama",
     needsKey: false,
     defaultBaseUrl: "http://localhost:11434",
-    placeholder: "llama3",
-    suggestions: [],
+    exampleId: "llama3",
   },
   deepseek: {
     kind: "deepseek",
     label: "DeepSeek",
     needsKey: true,
-    placeholder: "deepseek-chat",
-    suggestions: ["deepseek-chat", "deepseek-reasoner"],
+    exampleId: "deepseek-chat",
   },
   openaiCompatible: {
     kind: "openaiCompatible",
     label: "OpenAI-compatible",
     needsKey: false,
     needsBaseUrl: true,
-    placeholder: "model",
-    suggestions: [],
   },
 } satisfies { [K in ProviderKind]: ProviderKindInfo & { kind: K } };
 
@@ -81,6 +73,16 @@ export function changeKind(
   if (state.name.trim() === kindInfo(state.kind).label)
     state.name = kindInfo(kind).label;
   Object.assign(state, { kind, baseUrl: "", apiKey: "" });
+}
+
+/** Wait for validation errors and any expanded Advanced fields to render. */
+export async function focusInvalidProvider(formId: string) {
+  await nextTick();
+  const field = document
+    .getElementById(formId)
+    ?.querySelector<HTMLInputElement>('input[aria-invalid="true"]');
+  field?.focus({ preventScroll: true });
+  field?.scrollIntoView({ block: "center" });
 }
 
 export function isValidBaseUrl(url: string): boolean {

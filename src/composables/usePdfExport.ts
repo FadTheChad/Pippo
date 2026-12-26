@@ -1,5 +1,6 @@
 import { createGlobalState, useStorage, useTimeoutFn } from "@vueuse/core";
 import {
+  computed,
   onScopeDispose,
   type Ref,
   ref,
@@ -109,7 +110,15 @@ export function usePdfPreview(
     { immediate: true },
   );
   onScopeDispose(cancelPending);
-  return { preview, loading, previewError, queuePreview };
+  // Contents is a document-specific capability, not a preference reset.
+  // A short note must not switch it off for the next eligible note.
+  const contents = computed({
+    get: () => !!preview.value?.hasContents && options.value.contents,
+    set: (enabled: boolean) => {
+      if (preview.value?.hasContents) options.value.contents = enabled;
+    },
+  });
+  return { preview, loading, previewError, queuePreview, contents };
 }
 
 export const usePdfExport = createGlobalState(() => {

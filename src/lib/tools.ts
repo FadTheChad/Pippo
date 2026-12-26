@@ -67,7 +67,19 @@ export function toolStatusText(part: ToolPart, live = true) {
   const name = prettyToolName(getToolName(part));
   if (part.state === "output-error") return `${name} failed`;
   if (part.state === "output-available") return decision(part)?.label ?? name;
-  return live ? `${name}…` : `${name} interrupted`;
+  if (live) return `${name}…`;
+  switch (getToolName(part)) {
+    case "project_edit":
+      return "Edit interrupted";
+    case "project_write":
+      return "File change interrupted";
+    case "project_grep":
+    case "project_search":
+    case "search_books":
+      return "Search interrupted";
+    default:
+      return `${name} interrupted`;
+  }
 }
 
 export function toolSuffix(part: ToolPart, max = 60) {
@@ -89,17 +101,35 @@ export function toolSuffix(part: ToolPart, max = 60) {
   return undefined;
 }
 
+function hasContent(value: unknown) {
+  if (value == null) return false;
+  if (typeof value === "string")
+    return !/^(?:\s*|\s*(?:\{\s*\}|\[\s*\]|null)\s*)$/.test(value);
+  return typeof value !== "object" || Object.keys(value).length > 0;
+}
+
+export function hasToolDetails(part: ToolPart) {
+  return (
+    hasContent(part.input) ||
+    (part.state === "output-available" && hasContent(part.output))
+  );
+}
+
 export function formatToolPart(part: ToolPart) {
   const sections: string[] = [];
-  if (part.input !== undefined) {
+  if (hasContent(part.input)) {
     const input =
       typeof part.input === "string"
         ? part.input
         : JSON.stringify(part.input, null, 2);
     sections.push(`Input\n${input}`);
   }
-  if (part.state === "output-available") {
-    sections.push(`Output\n${part.output}`);
+  if (part.state === "output-available" && hasContent(part.output)) {
+    const output =
+      typeof part.output === "string"
+        ? part.output
+        : JSON.stringify(part.output, null, 2);
+    sections.push(`Output\n${output}`);
   }
   return sections.join("\n\n");
 }

@@ -198,10 +198,7 @@ impl Projects {
             root,
             folder,
             (!context.starts_with("new:")).then(|| context.to_owned()),
-            ProjectAccess {
-                writable: false,
-                auto_apply: true,
-            },
+            ProjectAccess::default(),
         )
     }
 

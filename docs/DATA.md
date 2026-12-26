@@ -4,7 +4,7 @@ The application identifier is `com.fad.pippo`. Its application data directory no
 
 - `pippo.db` contains conversations, reply versions, provider profiles, extracted text, notes, instructions and completed generation checkpoints. Chat reasoning and tool outputs can be persisted. Note reasoning is transient.
 - `books/` contains managed PDF copies. Deleting a book removes its copy, sections and notes, not the original. Existing conversations may still contain passages. Do not rename staging files while Pippo is running.
-- The webview stores preferences, reading positions, source selections, per-chat thinking choices, unsent prompts in saved conversations and unsaved note edits separately. A new chat with writing or context stays open when you navigate elsewhere. Until the first send, closing its tab or quitting discards it. Save edits explicitly before moving computers. Failed local storage writes can leave only an in-memory draft.
+- The webview stores preferences, reading positions, source selections, per-chat thinking choices, unsent prompts and failed attempts in saved conversations, and unsaved note edits separately. A new chat with writing or context stays open when you navigate elsewhere. Until the first send, discarding its tab or quitting loses the draft. Save edits explicitly before moving computers. If a draft or generated result is only in memory, retry saving or copy it before quitting.
 - Provider keys are in the operating system keychain. On Linux, unlock the desktop Secret Service collection before connecting. Check again in Settings → Providers after unlocking. Leaving the key field blank on an existing connection preserves the key unless you explicitly request removal.
 
 ## Project folders

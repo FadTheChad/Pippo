@@ -3,6 +3,7 @@ import type { ProviderDto_Serialize as ProviderDto } from "../bindings";
 import {
   buildPickerGroups,
   type ModelListState,
+  manualModelGroup,
   type PickerOptions,
   resolveModel,
 } from "./models";
@@ -49,11 +50,8 @@ function options(overrides: Partial<PickerOptions>): PickerOptions {
     providers: [],
     lists: {},
     current: null,
-    search: "",
     onPick: vi.fn(),
     onRetry: vi.fn(),
-    onRefresh: vi.fn(),
-    onManage: vi.fn(),
     ...overrides,
   };
 }
@@ -69,7 +67,6 @@ describe("buildPickerGroups", () => {
         onPick,
       }),
     );
-    expect(groups.map((g) => g.id)).toEqual(["provider:a", "actions"]);
     const items = groups[0]?.items ?? [];
     expect(groups[0]?.label).toBe("Work");
     expect(items.map((i) => [i.label, i.active])).toEqual([
@@ -90,30 +87,47 @@ describe("buildPickerGroups", () => {
     );
     expect(groups[0]?.items?.[0]).toMatchObject({
       label: "custom",
+      suffix: "Previously selected",
       active: true,
     });
   });
 
-  it("shows unfiltered loading and error rows with fallback suggestions", () => {
-    const onRetry = vi.fn();
-    const groups = buildPickerGroups(
-      options({
-        providers: [provider("a"), provider("b")],
-        lists: { b: list([], { loaded: false, error: "401" }) },
-        search: "mini",
-        onRetry,
-      }),
-    );
-    const [loading, failed] = groups;
-    expect(loading).toMatchObject({ ignoreFilter: true });
-    expect(loading?.items?.[0]).toMatchObject({ loading: true });
-    expect(failed).toMatchObject({ ignoreFilter: true });
-    const event = new Event("select", { cancelable: true });
-    failed?.items?.[0]?.onSelect?.(event);
-    expect(onRetry).toHaveBeenCalledWith("b");
-    expect(event.defaultPrevented).toBe(true);
-    // Suggestions are filtered by the search term by hand.
-    expect(failed?.items?.slice(1).map((i) => i.label)).toEqual(["gpt-5-mini"]);
+  it("keeps failures actionable without offering example IDs as real models", () => {
+    const o = options({
+      providers: [provider("a"), provider("b")],
+      lists: { b: list([], { loaded: false, error: "401" }) },
+    });
+    const [loading, failed] = buildPickerGroups(o);
+    expect(loading?.items?.[0]).toMatchObject({
+      loading: true,
+      disabled: true,
+    });
+    expect(failed?.ignoreFilter).toBe(true);
+    for (const item of failed?.items ?? []) {
+      const event = new Event("select", { cancelable: true });
+      item.onSelect?.(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+    expect(o.onRetry).toHaveBeenCalledWith("b");
+    expect(o.onPick).not.toHaveBeenCalled();
+    expect(manualModelGroup(o, "   ")).toBeNull();
+    manualModelGroup(o, " mine ")?.items?.[1]?.onSelect?.(new Event("select"));
+    expect(o.onPick).toHaveBeenCalledWith({ providerId: "b", model: "mine" });
+  });
+
+  it("retains previously discovered models and offers retry after a failed refresh", () => {
+    const o = options({
+      providers: [provider("a")],
+      lists: { a: list(["available"], { error: "offline" }) },
+    });
+    const [warning, models] = buildPickerGroups(o);
+    warning?.items?.[0]?.onSelect?.(new Event("select"));
+    expect(o.onRetry).toHaveBeenCalledWith("a");
+    models?.items?.[0]?.onSelect?.(new Event("select"));
+    expect(o.onPick).toHaveBeenCalledWith({
+      providerId: "a",
+      model: "available",
+    });
   });
 
   it("lists every model, naming the provider when there are several", () => {
@@ -137,18 +151,15 @@ describe("buildPickerGroups", () => {
 
   it("offers the typed id as an override unless it is listed", () => {
     const onPick = vi.fn();
-    const groups = buildPickerGroups(
+    const custom = manualModelGroup(
       options({
         providers: [provider("a", "A"), provider("b", "B")],
         lists: { a: list(["exact"]), b: list([]) },
-        search: " exact ",
         onPick,
       }),
+      " exact ",
     );
-    const custom = groups.find((g) => g.id === "custom");
-    expect(custom?.items?.map((i) => [i.label, i.suffix])).toEqual([
-      ["Use “exact”", "B"],
-    ]);
+    expect(custom?.items).toMatchObject([{ prefix: "B", suffix: "Manual ID" }]);
     custom?.items?.[0]?.onSelect?.(new Event("select"));
     expect(onPick).toHaveBeenCalledWith({ providerId: "b", model: "exact" });
   });

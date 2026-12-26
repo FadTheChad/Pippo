@@ -13,11 +13,11 @@ const showControls = computed(() => isTauri && !isMac && !fullscreen.value);
   <header
     data-tauri-drag-region
     class="fixed inset-x-0 top-0 z-40 flex h-(--titlebar-height) items-center border-b border-muted bg-muted select-none"
-    :class="isMac && !fullscreen ? 'pl-19' : 'pl-1.5'"
+    :class="isMac && !fullscreen ? 'pl-20' : 'pl-2'"
   >
     <TabBar class="shrink" />
     <!-- Always leave some empty title bar to drag the window by. -->
-    <div data-tauri-drag-region class="h-full min-w-12 flex-1" />
+    <div data-tauri-drag-region class="h-full min-w-16 flex-1" />
     <WindowControls v-if="showControls" />
   </header>
 </template>

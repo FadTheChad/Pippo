@@ -5,12 +5,15 @@ import { errorText, TauriChatTransport } from "../transport";
 import { applyTitle, touch } from "./conversationState";
 import { useChatModel } from "./useChatModel";
 import { useChatReplies } from "./useChatReplies";
+import { useDrafts } from "./useDrafts";
 import { projectId, receiveReview, restoreProject } from "./useProject";
+import { useProviders } from "./useProviders";
 import { chatContext } from "./useStudyState";
-import { thinkingFor } from "./useThinking";
+import { effectiveThinkingFor } from "./useThinking";
 
 function createSession(id: string, onIdle: () => void) {
   const { model, usable, remember } = useChatModel(id);
+  const { providers } = useProviders();
 
   const usage = shallowRef<Extract<StreamEvent, { event: "usage" }>>();
   const transport = new TauriChatTransport(
@@ -23,7 +26,11 @@ function createSession(id: string, onIdle: () => void) {
         library: context.library,
         source: context.attachment?.source ?? null,
         projectId: projectId(id),
-        thinking: thinkingFor(id, activeModel),
+        thinking: effectiveThinkingFor(
+          id,
+          activeModel,
+          providers.value.find((p) => p.id === activeModel.providerId)?.kind,
+        ),
       };
     },
     (grant, change) => receiveReview(id, grant, change),
@@ -130,6 +137,8 @@ function release(id: string) {
 }
 
 function discard(id: string) {
+  useDrafts().forget(`attempt:${id}`);
+  useDrafts().forget(`edit:${id}`);
   const entry = entries.get(id);
   if (!entry) return;
   void entry.session.stop();
@@ -137,7 +146,11 @@ function discard(id: string) {
 }
 
 function isStreaming(id: string) {
-  return entries.get(id)?.session.busy.value ?? false;
+  const session = entries.get(id)?.session;
+  return (
+    !!session &&
+    (session.busy.value || session.stopping.value || session.reconciling.value)
+  );
 }
 
 /**

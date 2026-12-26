@@ -111,33 +111,85 @@ pub async fn search_notes(query: String, db: State<'_, Db>) -> AppResult<Vec<Not
         .collect())
 }
 
-async fn blank_note(db: &Db, book_id: String) -> AppResult<Note> {
+async fn insert_manual_note(
+    db: &Db,
+    book_id: String,
+    title: &str,
+    content: String,
+) -> AppResult<NoteSummary> {
     let now = repo::now_ms();
-    repo::insert_note(
+    let note = repo::insert_note(
         db,
         Note::create()
             .id(repo::new_id())
             .book_id(book_id)
-            .title("Untitled note")
-            .content("")
+            .title(crate::text::clean_title(title)?)
+            .content(content)
             .section_ids(toasty::Json(Vec::new()))
             .status(NoteStatus::Done)
             .created_at(now)
             .updated_at(now),
     )
-    .await
+    .await?;
+    Ok(NoteSummary {
+        id: note.id,
+        book_id: note.book_id,
+        title: note.title,
+        status: note.status,
+        updated_at: note.updated_at,
+    })
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn create_note(book_id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
-    Ok(blank_note(&db, book_id).await?.into())
+pub async fn create_note(
+    book_id: String,
+    title: String,
+    content: String,
+    db: State<'_, Db>,
+) -> AppResult<NoteSummary> {
+    insert_manual_note(&db, book_id, &title, content).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_note(id: String, db: State<'_, Db>) -> AppResult<NoteDto> {
     Ok(repo::get_note(&db, &id).await?.into())
+}
+
+/// Retry a failed final write only after the native run has released this book.
+/// A successful write whose acknowledgement was lost is returned unchanged.
+#[tauri::command]
+#[specta::specta]
+pub async fn recover_note(
+    id: String,
+    content: Option<String>,
+    db: State<'_, Db>,
+    registry: State<'_, CancelRegistry>,
+) -> AppResult<NoteDto> {
+    recover(&db, &registry, &id, content).await
+}
+
+async fn recover(
+    db: &Db,
+    registry: &CancelRegistry,
+    id: &str,
+    content: Option<String>,
+) -> AppResult<NoteDto> {
+    let saved = repo::get_note(db, id).await?;
+    if saved.status != NoteStatus::Generating {
+        return Ok(saved.into());
+    }
+    let _guard = registry.register(&repo::new_id(), &saved.book_id)?;
+    repo::update_note_content(
+        db,
+        id,
+        content.unwrap_or(saved.content),
+        NoteStatus::Failed,
+        Some("Generation was interrupted. Check the saved text before continuing.".into()),
+    )
+    .await?;
+    Ok(repo::get_note(db, id).await?.into())
 }
 
 #[tauri::command]
@@ -265,7 +317,19 @@ pub async fn generate_note(
     secrets: State<'_, Secrets>,
     registry: State<'_, CancelRegistry>,
 ) -> AppResult<()> {
-    let registration = registry.register(&request.request_id, &request.book_id)?;
+    let registration = match registry.register(&request.request_id, &request.book_id) {
+        Ok(registration) => registration,
+        Err(error) => {
+            let _ = channel.send(
+                runs::FinalEvent::Error {
+                    kind: error.kind().into(),
+                    message: error.to_string(),
+                }
+                .into(),
+            );
+            return Err(error);
+        }
+    };
     runs::execute(registration, &channel, |cancel| {
         run(request, &channel, &db, &secrets, cancel)
     })
@@ -407,7 +471,11 @@ mod tests {
     #[tokio::test]
     async fn manual_note_needs_only_a_book_and_saves_canonical_title() {
         let db = crate::db::open_url("sqlite::memory:").await.unwrap();
-        assert!(blank_note(&db, "missing".into()).await.is_err());
+        assert!(
+            insert_manual_note(&db, "missing".into(), "Draft", String::new())
+                .await
+                .is_err()
+        );
         repo::insert_book(
             &db,
             crate::db::models::Book::create()
@@ -421,8 +489,17 @@ mod tests {
         )
         .await
         .unwrap();
-        let note: NoteDto = blank_note(&db, "b".into()).await.unwrap().into();
-        assert!(note.model.is_none() && !note.resumable && note.content.is_empty());
+        assert!(insert_manual_note(&db, "b".into(), "  ", "unsaved".into())
+            .await
+            .is_err());
+        assert!(repo::note_outline(&db, "b").await.unwrap().is_empty());
+        let summary = insert_manual_note(&db, "b".into(), "  First  draft ", "*Original*".into())
+            .await
+            .unwrap();
+        let note: NoteDto = repo::get_note(&db, &summary.id).await.unwrap().into();
+        assert!(note.model.is_none() && !note.resumable);
+        assert_eq!(note.content, "*Original*");
+        assert_eq!(note.title, "First draft");
         let saved = repo::save_note(&db, &note.id, "  My   draft ".into(), "**One**".into())
             .await
             .unwrap();
@@ -441,6 +518,58 @@ mod tests {
                 .book_title
                 .is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn recovery_cannot_overwrite_active_or_already_finished_notes() {
+        let db = crate::db::open_url("sqlite::memory:").await.unwrap();
+        repo::insert_book(
+            &db,
+            crate::db::models::Book::create()
+                .id("b")
+                .title("Study")
+                .file_name("b.pdf")
+                .page_count(1)
+                .created_at(1)
+                .updated_at(1),
+            vec![],
+        )
+        .await
+        .unwrap();
+        repo::start_note(
+            &db,
+            repo::NewStudyNote {
+                id: "note",
+                book_id: "b".into(),
+                title: "Notes",
+                part_limit: 100,
+                instructions: None,
+                sections: vec![],
+                provider: "p".into(),
+                model: "m",
+            },
+        )
+        .await
+        .unwrap();
+        let registry = CancelRegistry::default();
+        let run = registry.register("r", "b").unwrap();
+        assert!(recover(&db, &registry, "note", Some("early".into()))
+            .await
+            .is_err());
+        drop(run);
+        let recovered = recover(&db, &registry, "note", Some("partial".into()))
+            .await
+            .unwrap();
+        assert!(recovered.resumable);
+        assert_eq!(recovered.status, NoteStatus::Failed);
+        assert_eq!(recovered.content, "partial");
+        repo::save_note(&db, "note", "Edited".into(), "saved".into())
+            .await
+            .unwrap();
+        let saved = recover(&db, &registry, "note", Some("stale".into()))
+            .await
+            .unwrap();
+        assert_eq!(saved.content, "saved");
     }
 
     #[test]

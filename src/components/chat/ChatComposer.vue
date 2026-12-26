@@ -4,7 +4,6 @@ import type { ChatStatus } from "ai";
 import { computed, useTemplateRef } from "vue";
 import { useChatCommands } from "../../composables/useChatCommands";
 import { useLibrary } from "../../composables/useLibrary";
-import { useProject } from "../../composables/useProject";
 import { chatContext, setContext } from "../../composables/useStudyState";
 import type { CommandContext, CommandId } from "../../lib/commands";
 import ModelPicker from "../ModelPicker.vue";
@@ -22,7 +21,10 @@ const props = defineProps<{
   locked: boolean;
   hasModel: boolean;
   starting: boolean;
-  empty: boolean;
+  hideConnect: boolean;
+  canRetry: boolean;
+  unsaved: boolean;
+  settling: string;
   autofocusPrompt: boolean;
   execute: (id: CommandId) => Promise<void>;
 }>();
@@ -34,30 +36,57 @@ const prompt = useTemplateRef<{ textareaRef?: HTMLTextAreaElement | null }>(
 );
 const context = computed(() => chatContext(props.contextKey));
 const { books } = useLibrary();
-const { project, restoreError } = useProject(() => props.contextKey);
-const contextOnly = computed(
-  () =>
-    !project.value &&
-    !restoreError.value &&
-    context.value.library.mode === "off",
-);
+const libraryLabel = computed(() => {
+  const library = context.value.library;
+  if (library.mode === "off") return "";
+  if (library.mode === "all") return "All books";
+  if (library.books.length !== 1) return `${library.books.length} books`;
+  return (
+    books.value.find((book) => book.id === library.books[0])?.title ??
+    "Selected book"
+  );
+});
 const short = useMediaQuery("(max-height: 600px)");
 const {
   listId,
   promptFocused,
   activeCommand,
-  query,
+  selected,
+  submitCommand,
+  onCompositionEnd,
   matches,
   menuOpen,
   selectCommand,
   onCommandKey,
-} = useChatCommands(input, () => props.commandContext, props.execute);
+} = useChatCommands(
+  input,
+  () => props.commandContext,
+  props.execute,
+  () => props.locked || !props.ready,
+);
+const submitStatus = computed<ChatStatus>(() => {
+  if (props.starting || props.settling) return "ready";
+  if (props.status === "streaming" || props.status === "submitted")
+    return props.status;
+  return props.canRetry && !input.value.trim() ? "error" : "ready";
+});
+const disabled = computed(
+  () =>
+    !props.ready ||
+    props.locked ||
+    !input.value.trim() ||
+    (!selected.value && (!props.hasModel || props.unsaved)),
+);
+const submitLabel = computed(() => {
+  if (props.settling) return props.settling;
+  if (props.starting) return "Starting chat…";
+  if (submitStatus.value === "error") return "Retry reply";
+  if (submitStatus.value === "ready")
+    return selected.value?.label ?? "Send message";
+  return "Stop reply";
+});
 function submit() {
-  const command = matches.value.find((m) => m.id === query.value);
-  if (command) {
-    input.value = "";
-    void props.execute(command.id);
-  } else emit("submit");
+  if (!disabled.value && !submitCommand()) emit("submit");
 }
 function focus(end = false) {
   const el = prompt.value?.textareaRef;
@@ -68,14 +97,18 @@ defineExpose({ focus });
 </script>
 <template
   ><UPopover
-    v-model:open="menuOpen"
+    :open="menuOpen"
     :modal="false"
     :dismissible="false"
     :content="{side:'top',align:'start',sideOffset:6,onOpenAutoFocus:e=>e.preventDefault(),onCloseAutoFocus:e=>e.preventDefault()}"
     :ui="{content:'w-96 max-w-[calc(100vw-2rem)]'}"
     ><template #anchor>
-      <!-- biome-ignore lint/a11y/noStaticElementInteractions: Capture keys from the focused prompt before its Enter handler. -->
-      <div @keydown.capture="onCommandKey">
+      <!-- biome-ignore lint/a11y/noStaticElementInteractions: Intercept menu arrows and Escape before ChatPrompt blurs. -->
+      <div
+        class="@container/composer"
+        @keydown.capture="onCommandKey"
+        @compositionend.capture="onCompositionEnd"
+      >
         <UChatPrompt
           ref="prompt"
           v-model="input"
@@ -93,11 +126,21 @@ defineExpose({ focus });
           @focus="promptFocused=true"
           @blur="promptFocused=false"
           class="prompt-surface rounded-2xl px-3 py-2.5"
-          :ui="{body:'items-center gap-2 px-1',base:'px-2 py-1.5 text-base/6',footer:'flex items-center justify-between gap-2 px-1 pt-1'}"
+          :ui="{body:'items-center gap-2 px-1',base:'px-2 py-1.5 text-base/6',footer:'flex flex-wrap items-center justify-between gap-1.5 px-1 pt-1'}"
           @submit="submit"
         >
-          <template v-if="context.attachment" #header
-            ><UButton
+          <template v-if="context.attachment || settling || unsaved" #header>
+            <p
+              v-if="settling || unsaved"
+              role="status"
+              class="px-2 text-xs text-muted"
+            >
+              {{
+                settling || 'Retry, edit or discard the last attempt to send another message.'
+              }}
+            </p>
+            <UButton
+              v-if="context.attachment"
               size="xs"
               variant="ghost"
               color="neutral"
@@ -113,25 +156,22 @@ defineExpose({ focus });
             ></template
           >
           <template #footer
-            ><div class="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+            ><div
+              class="flex min-w-0 flex-1 basis-60 items-center gap-1 @max-md/composer:basis-full"
+            >
               <ModelPicker
                 v-model:open="modelOpen"
-                :hide-connect="empty"
+                :hide-connect="hideConnect"
                 :disabled="locked"
                 :conversation-id="conversationId??undefined"
-              />
-              <LibraryScopePicker
-                v-if="!contextOnly"
-                :context-id="contextKey"
-                :disabled="locked"
               />
               <ProjectPicker
                 :context-key="contextKey"
                 :disabled="locked || starting"
-                :context-only="contextOnly"
+                :library-label="libraryLabel"
               >
                 <div
-                  v-if="books.length"
+                  v-if="books.length || libraryLabel"
                   class="flex items-center justify-between border-b border-default pb-3"
                 >
                   <span class="text-sm font-medium">Library access</span>
@@ -142,15 +182,18 @@ defineExpose({ focus });
                 </div>
               </ProjectPicker>
             </div>
-            <div class="flex shrink-0 items-center gap-2">
+            <div class="ml-auto flex shrink-0 items-center gap-2">
               <ThinkingPicker
                 :conversation-id="conversationId"
                 :context-key="contextKey"
                 :locked="locked || starting"
               />
               <UChatPromptSubmit
-                :status="starting || (status==='error' && (input.trim() || locked || !hasModel)) ? 'ready' : status"
-                :disabled="!ready || locked || !input.trim() || !hasModel"
+                :status="submitStatus"
+                :disabled="disabled"
+                :loading="!!settling || starting"
+                :title="submitLabel"
+                :aria-label="submitLabel"
                 class="rounded-md"
                 @stop="emit('stop')"
                 @reload="emit('retry')"

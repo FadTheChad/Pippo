@@ -9,6 +9,8 @@ defineProps<{
   bookId: string;
   sections: SectionDto[];
   notes: NoteSummary[];
+  notesError: string;
+  notesLoading: boolean;
   noteActions: NoteActions;
   following: boolean;
   activeSectionId: string | null;
@@ -21,20 +23,21 @@ const emit = defineEmits<{
   create: [];
   edit: [id: string];
   follow: [];
+  retry: [];
 }>();
 </script>
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <div class="flex items-center justify-between gap-1 px-2 pt-2">
-      <h2 class="pl-1 text-xs font-medium text-muted">For notes</h2>
+      <h2 class="pl-1 text-sm font-semibold text-highlighted">Chapters</h2>
       <UButton
         size="xs"
         variant="ghost"
         color="neutral"
-        :label="following ? 'Following' : 'Follow current'"
+        :label="following ? 'Following' : 'Follow'"
         aria-label="Follow current section"
         :aria-pressed="following"
-        :title="following ? 'Stop following the current section' : 'Select the current section for notes'"
+        :title="following ? 'Stop selecting the current section for notes' : 'Select the current section for notes'"
         icon="i-lucide-locate"
         :disabled="!activeSectionId"
         @click="emit('follow')"
@@ -48,6 +51,10 @@ const emit = defineEmits<{
       @read="emit('read',$event)"
     /><BookNotesList
       :notes="notes"
+      :book-id="bookId"
+      :error="notesError"
+      :loading="notesLoading"
+      @retry="emit('retry')"
       :note-actions="noteActions"
       :active-note-id="activeNoteId"
       @open="emit('note',$event)"

@@ -1,9 +1,17 @@
 // @vitest-environment happy-dom
-import { MarkdownManager } from "@tiptap/markdown";
+import { Editor as Tiptap } from "@tiptap/core";
+import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
 import { mount } from "@vue/test-utils";
 import { expect, it, vi } from "vitest";
-import { defineComponent, h, nextTick, type PropType, ref } from "vue";
+import {
+  defineComponent,
+  h,
+  nextTick,
+  onBeforeUnmount,
+  type PropType,
+  ref,
+} from "vue";
 import NoteEditor from "./NoteEditor.vue";
 import { sourceReason } from "./noteMarkdown";
 
@@ -12,7 +20,6 @@ it.each([
   "$$\nx^2\n$$",
   String.raw`\(x\)`,
   String.raw`\[x\]`,
-  "$5",
   "| A | B |\n|---|---|\n| x | y |",
   "```js title=example\nx\n```",
   "~~~ts\nx\n~~~",
@@ -28,6 +35,13 @@ it.each([
   expect(sourceReason(text)).toBeTruthy();
 });
 
+it.each(["Budget: $5", "[reference]", String.raw`C:\Users\Notes`, "A | B"])(
+  "allows plain punctuation to attempt an exact round trip: %s",
+  (text) => {
+    expect(sourceReason(text)).toBeUndefined();
+  },
+);
+
 it("avoids per-transaction rich serialization for large notes", () => {
   expect(sourceReason("long note\n".repeat(15_000))).toBeTruthy();
 });
@@ -36,8 +50,10 @@ it("avoids per-transaction rich serialization for large notes", () => {
 // serializer at the UEditor boundary so these fixtures exercise normalization.
 const manager = new MarkdownManager({ extensions: [StarterKit] });
 const Editor = defineComponent({
+  name: "EditorFixture",
   props: {
     modelValue: { type: String, required: true },
+    editorProps: Object,
     onMount: {
       type: Function as PropType<
         (event: { editor: { getMarkdown: () => string } }) => void
@@ -48,10 +64,34 @@ const Editor = defineComponent({
   emits: ["update:modelValue"],
   setup(props, { emit, slots }) {
     const doc = manager.parse(props.modelValue);
-    const editor = { getMarkdown: () => manager.serialize(doc) };
-    props.onMount({ editor });
+    const editor = new Tiptap({
+      extensions: [StarterKit, Markdown],
+      content: doc,
+      element: null,
+    });
+    const mountEditor = {
+      getMarkdown: () => editor.getMarkdown(),
+      commands: { focus: vi.fn(), setTextSelection: vi.fn() },
+      markdown: editor.markdown,
+      schema: editor.schema,
+      state: editor.state,
+    };
+    props.onMount({ editor: mountEditor });
+    onBeforeUnmount(() => editor.destroy());
+    function paste(event: ClipboardEvent) {
+      editor.commands.setTextSelection(7);
+      mountEditor.state = editor.state;
+      props.editorProps?.handleDOMEvents.paste(
+        {
+          state: editor.state,
+          dispatch: (tr: typeof editor.state.tr) =>
+            emit("update:modelValue", manager.serialize(tr.doc.toJSON())),
+        },
+        event,
+      );
+    }
     return () =>
-      h("div", [
+      h("div", { onPaste: paste }, [
         slots.default?.({ editor }),
         h(
           "button",
@@ -108,6 +148,36 @@ it("keeps untouched rich notes exact and carries edits across mode changes", asy
   expect(text.value).toBe("## Updated");
   w.unmount();
 });
+
+it.each([
+  "Budget: $5",
+  "[reference]",
+  String.raw`C:\Notes`,
+  "x | y",
+  "One\nTwo",
+  "$$E=mc^2$$",
+])(
+  "inserts %s at the rich selection without changing adjacent Markdown",
+  async (paste) => {
+    const { w, text } = await edit("Hello **world**");
+    const data = new DataTransfer();
+    data.setData("text/plain", paste);
+    w.getComponent({ name: "EditorFixture" }).element.dispatchEvent(
+      new ClipboardEvent("paste", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await nextTick();
+    const action = w
+      .findAll("button")
+      .find((button) => button.text() === "Paste in Markdown");
+    if (action) await action.trigger("click");
+    expect(text.value).toBe(`Hello ${paste}**world**`);
+    w.unmount();
+  },
+);
 
 it("rejects lossy normalization before the first rich edit", async () => {
   const original = "Title\n=====\n\n- first\n  - nested";

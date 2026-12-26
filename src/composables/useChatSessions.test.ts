@@ -5,6 +5,7 @@ import { commands, type StreamEvent } from "../bindings";
 import { textOf } from "../lib/messages";
 import { useChatModel } from "./useChatModel";
 import { useChatSessions } from "./useChatSessions";
+import { useDrafts } from "./useDrafts";
 
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class<T> {
@@ -244,6 +245,100 @@ describe("useChatSessions", () => {
     expect(session.retry()).toBeUndefined();
   });
 
+  it("keeps a failed edit and its partial reply independent of the next draft after reopening", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    s.retain("c1");
+    const live = s.session("c1");
+    await live.load();
+    const edit = live.resend(live.messages.value[0], "new wording");
+    await until(() => !!channel);
+    useDrafts().set("c1", "a different draft");
+    s.release("c1");
+    channel?.onmessage({ event: "textDelta", text: "first paragraph" });
+    failStream();
+    await edit;
+    await until(() => !s.peek("c1"));
+    s.retain("c1");
+    const reopened = s.session("c1");
+    await reopened.load();
+    expect(reopened.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    expect(reopened.failedAttempt.value?.parts).toEqual([
+      { type: "text", text: "new wording" },
+    ]);
+    expect(reopened.failedPartial.value).toBe("first paragraph");
+    expect(reopened.error.value?.message).toBe("offline");
+    expect(reopened.submit("a different draft")).toBe(false);
+    expect(useDrafts().get("c1")).toBe("a different draft");
+    useDrafts().forget("c1");
+    const retry = reopened.retry();
+    await until(() => sendMessage.mock.calls.length === 2);
+    expect(sendMessage.mock.calls[1][0].text).toBe("new wording");
+    finishStream();
+    await retry;
+    s.release("c1");
+    const done = s.session("c1");
+    await done.load();
+    expect(done.failedAttempt.value).toBeUndefined();
+    expect(done.failedPartial.value).toBeUndefined();
+  });
+
+  it("restores a rejected first question and only discards the unsaved turn", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: exchange });
+    await s.send("c1", "not inserted");
+    await until(() => !!channel);
+    failStream();
+    await until(() => !s.peek("c1"));
+    const reopened = s.session("c1");
+    await reopened.load();
+    expect(reopened.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+      "not inserted",
+    ]);
+    expect(reopened.canResend(reopened.messages.value[0])).toBe(false);
+    expect(reopened.canResend(reopened.messages.value[2])).toBe(true);
+    reopened.clearError();
+    expect(reopened.messages.value.map(textOf)).toEqual([
+      "question",
+      "original",
+    ]);
+    expect(reopened.canSubmit.value).toBe(true);
+  });
+
+  it("keeps the native partial reply once and retries its original question", async () => {
+    s.retain("c1");
+    const live = s.session("c1");
+    await live.load();
+    live.submit("question");
+    await until(() => !!channel);
+    const { userMessageId, assistantMessageId } = sendMessage.mock.calls[0][0];
+    getMessages.mockResolvedValue({
+      status: "ok",
+      data: [
+        { ...user, id: userMessageId },
+        { ...assistant, id: assistantMessageId },
+      ],
+    });
+    channel?.onmessage({ event: "textDelta", text: "original" });
+    failStream();
+    await until(() => !live.locked.value);
+    expect(live.messages.value.map(textOf)).toEqual(["question", "original"]);
+    expect(live.failedPartial.value).toBeUndefined();
+    const retry = live.retry();
+    await until(() => sendMessage.mock.calls.length === 2);
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({
+      userMessageId,
+      text: "question",
+      replace: true,
+    });
+    finishStream();
+    await retry;
+    expect(live.messages.value.map(textOf)).toEqual(["question", "hi"]);
+  });
+
   it("does not accept an edit while model selection is pending", async () => {
     getMessages.mockResolvedValue({ status: "ok", data: exchange });
     s.retain("c1");
@@ -264,6 +359,32 @@ describe("useChatSessions", () => {
     finishStream();
     await edit;
     expect(session.messages.value.map(textOf)).toEqual(["edited", "hi"]);
+  });
+
+  it("does not let a discarded failed edit erase a saved unanswered question", async () => {
+    getMessages.mockResolvedValue({ status: "ok", data: [user] });
+    s.retain("c1");
+    const live = s.session("c1");
+    await live.load();
+    const pending = live.resend(live.messages.value[0], "different question");
+    await until(() => !!channel);
+    failStream();
+    await pending;
+    live.clearError();
+    expect(live.messages.value.map(textOf)).toEqual(["question"]);
+    expect(live.canSubmit.value).toBe(true);
+  });
+
+  it("forgets a failed attempt even if the chat was deleted after releasing the session", async () => {
+    await s.send("c1", "not saved");
+    await until(() => !!channel);
+    failStream();
+    await until(() => !s.peek("c1"));
+    s.discard("c1");
+    const opened = s.session("c1");
+    await opened.load();
+    expect(opened.messages.value).toEqual([]);
+    expect(opened.failedAttempt.value).toBeUndefined();
   });
 
   it("reports a reply-version lookup error and recovers on retry", async () => {
@@ -345,6 +466,10 @@ describe("useChatSessions", () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(cancelMessage).not.toHaveBeenCalled();
     expect(session.locked.value).toBe(false);
+    expect(session.failedAttempt.value?.parts).toEqual([
+      { type: "text", text: "edit" },
+    ]);
+    expect(session.failedPartial.value).toBeUndefined();
     expect(session.messages.value.map(textOf)).toEqual([
       "question",
       "original",
@@ -361,6 +486,9 @@ describe("useChatSessions", () => {
     channel?.onmessage({ event: "textDelta", text: "partial" });
     await session.stop();
     expect(session.locked.value).toBe(true);
+    expect(session.stopping.value).toBe(true);
+    expect(s.isStreaming("c1")).toBe(true);
+    expect(session.canSubmit.value).toBe(false);
     expect(getMessages).toHaveBeenCalledTimes(1);
     channel?.onmessage({ event: "registered" });
     expect(cancelMessage).toHaveBeenCalledTimes(2);
@@ -378,6 +506,8 @@ describe("useChatSessions", () => {
     finishSend?.({ status: "ok", data: null });
     await pending;
     expect(session.messages.value.map(textOf)).toEqual(["edited", "complete"]);
+    expect(session.stopping.value).toBe(false);
+    expect(session.reconciling.value).toBe(false);
     expect(session.failedAttempt.value).toBeUndefined();
     expect(session.locked.value).toBe(false);
   });
@@ -420,7 +550,7 @@ describe("useChatSessions", () => {
     await session.load();
     const pending = session.regenerate();
     await until(() => !!channel);
-    channel?.onmessage({ event: "textDelta", text: "discard me" });
+    channel?.onmessage({ event: "textDelta", text: "partial version" });
     channel?.onmessage({ event: "cancelled" });
     finishSend?.({ status: "ok", data: null });
     await pending;
@@ -429,7 +559,16 @@ describe("useChatSessions", () => {
       "question",
       "original",
     ]);
-    expect(session.retry()).toBeUndefined();
+    expect(session.failedPartial.value).toBe("partial version");
+    const retry = session.retry();
+    await until(() => sendMessage.mock.calls.length === 2);
+    expect(sendMessage.mock.calls[1][0]).toMatchObject({
+      text: "question",
+      replace: true,
+    });
+    finishStream();
+    await retry;
+    expect(session.failedPartial.value).toBeUndefined();
   });
 
   it("keeps an unsaved first question retryable across a failed reload", async () => {

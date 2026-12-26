@@ -4,7 +4,6 @@ import type {
   ModelRef,
   ProviderDto_Serialize as ProviderDto,
 } from "../bindings";
-import { kindInfo } from "./providers";
 
 export interface ModelListState {
   models: ModelInfo[];
@@ -53,33 +52,60 @@ export interface PickerOptions {
   providers: readonly ProviderDto[];
   lists: Readonly<Record<string, ModelListState | undefined>>;
   current: ModelRef | null;
-  search: string;
   onPick: (model: ModelRef) => void;
   onRetry: (providerId: string) => void;
-  onRefresh: () => void;
-  onManage: () => void;
 }
 
-function matches(text: string, search: string) {
-  return text.toLowerCase().includes(search.toLowerCase());
+/** Keep manual entry independent of catalog construction while searching. */
+export function manualModelGroup(
+  o: PickerOptions,
+  search: string,
+): CommandPaletteGroup<CommandPaletteItem> | null {
+  const model = search.trim();
+  if (!model) return null;
+  const items: CommandPaletteItem[] = [];
+  for (const p of o.providers) {
+    const ref = { providerId: p.id, model };
+    if (
+      sameModel(o.current, ref) ||
+      o.lists[p.id]?.models.some((m) => m.id === model)
+    )
+      continue;
+    items.push({
+      label: `Use “${model}”`,
+      prefix: o.providers.length > 1 ? p.name : undefined,
+      suffix: "Manual ID",
+      icon: "i-lucide-keyboard",
+      onSelect: (e) => {
+        e.preventDefault();
+        o.onPick(ref);
+      },
+    });
+  }
+  return items.length ? { id: "manual", ignoreFilter: true, items } : null;
 }
 
-/** Groups for UCommandPalette: one per provider connection, then actions. */
+/** Keep discovery status visible even when the catalog is filtered. */
 export function buildPickerGroups(
   o: PickerOptions,
 ): CommandPaletteGroup<CommandPaletteItem>[] {
-  const search = o.search.trim();
   const groups: CommandPaletteGroup<CommandPaletteItem>[] = [];
+  const statuses: CommandPaletteGroup<CommandPaletteItem>[] = [];
 
   const modelItem = (p: ProviderDto, m: ModelInfo): CommandPaletteItem => {
     const ref = { providerId: p.id, model: m.id };
+    const active = sameModel(ref, o.current);
     return {
       label: m.name || m.id,
       suffix: m.name && m.name !== m.id ? m.id : undefined,
       // Virtualized palettes flatten their groups, so the provider goes on the row.
       prefix: o.providers.length > 1 ? p.name : undefined,
-      active: sameModel(ref, o.current),
-      onSelect: () => o.onPick(ref),
+      active,
+      class: active ? "before:bg-selected text-highlighted" : undefined,
+      onSelect: (e) => {
+        e.preventDefault();
+        o.onPick(ref);
+      },
     };
   };
 
@@ -91,95 +117,48 @@ export function buildPickerGroups(
         ? o.current.model
         : undefined;
 
-    if (state?.error && !state.models.length) {
-      // Status rows bypass search so failures stay visible while typing.
-      const fallback = kindInfo(p.kind)
-        .suggestions.filter((s) => !search || matches(s, search))
-        .map((s) => modelItem(p, { id: s, name: null }));
-      groups.push({
-        id,
-        label: p.name,
-        ignoreFilter: true,
-        items: [
-          {
-            label: "Could not load models",
-            suffix: state.error,
-            icon: "i-lucide-circle-alert",
-            ui: { itemLeadingIcon: "text-error" },
-            onSelect: (e: Event) => {
-              e.preventDefault();
-              o.onRetry(p.id);
-            },
+    const items = state?.models.map((m) => modelItem(p, m)) ?? [];
+    if (current && !state?.models.some((m) => m.id === current)) {
+      items.unshift({
+        ...modelItem(p, { id: current, name: null }),
+        suffix: "Previously selected",
+      });
+    }
+    if (items.length) groups.push({ id, label: p.name, items });
+
+    const cached = !!state?.models.length;
+    if (cached && !state?.error && !state?.loading) continue;
+    const loading = !state || state.loading;
+    const failed = !!state?.error;
+    const label = loading
+      ? cached
+        ? "Refreshing models…"
+        : "Loading models…"
+      : failed
+        ? cached
+          ? "Refresh failed · Retry"
+          : "Could not load models · Retry"
+        : "No models returned · Retry";
+    statuses.push({
+      id: `status:${p.id}`,
+      ignoreFilter: true,
+      items: [
+        {
+          label,
+          prefix: o.providers.length > 1 ? p.name : undefined,
+          loading,
+          disabled: loading,
+          icon: "i-lucide-refresh-cw",
+          ui: failed
+            ? { itemLeadingIcon: cached ? "text-warning" : "text-error" }
+            : undefined,
+          onSelect: (e) => {
+            e.preventDefault();
+            o.onRetry(p.id);
           },
-          ...fallback,
-        ],
-      });
-      continue;
-    }
-
-    if (!state?.loaded) {
-      groups.push({
-        id,
-        label: p.name,
-        ignoreFilter: true,
-        items: [{ label: "Loading models…", loading: true, disabled: true }],
-      });
-      continue;
-    }
-
-    const models = [...state.models];
-    if (current && !models.some((m) => m.id === current)) {
-      models.unshift({ id: current, name: null });
-    }
-    if (!models.length) {
-      groups.push({
-        id,
-        label: p.name,
-        ignoreFilter: true,
-        items: [{ label: "No models", disabled: true }],
-      });
-      continue;
-    }
-    groups.push({
-      id,
-      label: p.name,
-      items: models.map((m) => modelItem(p, m)),
+        },
+      ],
     });
   }
-
-  if (search) {
-    const overrides = o.providers
-      .filter((p) => !o.lists[p.id]?.models.some((m) => m.id === search))
-      .map<CommandPaletteItem>((p) => ({
-        label: `Use “${search}”`,
-        suffix: o.providers.length > 1 ? p.name : undefined,
-        icon: "i-lucide-corner-down-left",
-        onSelect: () => o.onPick({ providerId: p.id, model: search }),
-      }));
-    if (overrides.length) {
-      groups.push({ id: "custom", ignoreFilter: true, items: overrides });
-    }
-  }
-
-  groups.push({
-    id: "actions",
-    ignoreFilter: true,
-    items: [
-      {
-        label: "Refresh models",
-        icon: "i-lucide-refresh-cw",
-        onSelect: (e: Event) => {
-          e.preventDefault();
-          o.onRefresh();
-        },
-      },
-      {
-        label: "Manage providers",
-        icon: "i-lucide-settings-2",
-        onSelect: () => o.onManage(),
-      },
-    ],
-  });
-
-  return groups;
+  return [...statuses, ...groups];
 }

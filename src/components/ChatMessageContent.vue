@@ -9,7 +9,12 @@ import {
 } from "ai";
 import { computed } from "vue";
 import { citationKey, citations } from "../lib/sources";
-import { formatToolPart, toolStatusText, toolSuffix } from "../lib/tools";
+import {
+  formatToolPart,
+  hasToolDetails,
+  toolStatusText,
+  toolSuffix,
+} from "../lib/tools";
 import AppMarkdown from "./AppMarkdown.vue";
 import ProjectHistory from "./chat/ProjectHistory.vue";
 import StudyCitations from "./chat/StudyCitations.vue";
@@ -66,10 +71,11 @@ const sources = computed(() => [
           icon="i-lucide-circle-x"
           :ui="{label:'text-error',suffix:'truncate',body:'max-h-56 overflow-auto p-2'}"
         >
-          <template v-if="part.input && Object.keys(part.input).length" #default
+          <template v-if="hasToolDetails(part)" #default
             ><pre
               class="whitespace-pre-wrap break-words font-mono text-xs"
-            >{{formatToolPart(part)}}</pre></template
+              v-text="formatToolPart(part)"
+            /></template
           >
         </UChatTool>
         <p role="status" class="mt-1 text-sm break-words text-muted">
@@ -78,22 +84,23 @@ const sources = computed(() => [
       </div>
       <UChatTool
         v-else-if="isToolUIPart(part) && getToolName(part)!=='selected_source' && !(reviewing && isToolStreaming(part) && ['project_edit','project_write'].includes(getToolName(part)))"
-        :text="toolStatusText(part, streaming)"
+        :text="toolStatusText(part, !!streaming)"
         :suffix="toolSuffix(part)"
         icon="i-lucide-wrench"
         :loading="streaming && isToolStreaming(part)"
         :streaming="streaming && isToolStreaming(part)"
         :ui="{
-          trigger:'gap-2 py-1.5',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'truncate font-mono text-xs',trailingIcon:'size-3.5',
-          body: 'max-h-72 overflow-auto bg-muted/50 rounded-lg p-3',
+          trigger:'max-w-full gap-2 py-1.5',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'truncate font-mono text-xs',trailingIcon:'size-3.5',
+          body: 'bg-muted/50 rounded-lg',
         }"
         :unmount-on-hide="true"
-        class="my-1"
+        class="my-2 min-w-0 max-w-full"
       >
-        <template v-if="formatToolPart(part)" #default>
+        <template v-if="hasToolDetails(part)" #default>
           <pre
-            class="whitespace-pre-wrap break-words font-mono text-xs text-muted"
-          >{{ formatToolPart(part) }}</pre>
+            class="max-h-[min(18rem,40dvh)] overflow-auto p-3 font-mono text-xs break-words whitespace-pre-wrap text-toned"
+            v-text="formatToolPart(part)"
+          />
         </template>
       </UChatTool>
 

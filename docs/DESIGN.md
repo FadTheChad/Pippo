@@ -18,7 +18,7 @@ Code owners: tokens, themes and motion utilities live in `src/assets/main.css`; 
 Three regions, nothing else:
 
 1. **Title bar** (`--titlebar-height`, 2.5rem). Window drag region, tabs, the "+" button. macOS keeps native traffic lights; Windows and Linux are undecorated and draw their own controls.
-2. **Sidebar**, collapsible. Background `--surface-sidebar`. Holds the wordmark, chat list and the library entry. Streaming chats show the pulsing dot.
+2. **Sidebar**, collapsible. Background `--surface-sidebar`. Holds the wordmark, workspace search, library and chat list. Keep “Search chats” visible under the Chats heading when expanded. It searches titles and messages in place; Escape clears the query. Streaming chats show the pulsing dot.
 3. **Content panel**. Background `--surface-canvas` (`bg-default`). Shows the active tab's page: chat, library or book reader. Switching tabs cross-fades the page.
 
 There is no dashboard. Nothing sits between launching the app and typing.
@@ -40,7 +40,7 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 ## Commands and wizards
 
 - Slash commands are discovered only by typing `/` as the whole draft. There are no chips, hints or a launcher button. The menu is a compact list anchored above the prompt: icon, verb label, a short muted description. Focus stays in the prompt; arrows move, Enter runs, Escape closes.
-- Hide a command where it does not apply rather than showing it disabled.
+- Hide a command where it does not apply rather than showing it disabled. Escape leaves the text intact and treats it as a normal message until edited.
 - A wizard is one `UModal` with a `UStepper`: one decision per step, verb buttons in the footer ("Continue", "Connect", "Use model"), Back only while it is safe. Step content enters with `pippo-rise`; the old step leaves at once.
 
 ## Workspace status and permissions
@@ -65,6 +65,7 @@ Before shipping UI changes, inspect the built surface at 720×480 and desktop wi
 - The note header (title, status line, actions, progress) stays fixed; only the body scrolls. One bar counts completed sections; a single section is indeterminate. Continue notes resumes at the last completed part. Keep in-progress edits when changing tabs or notes.
 - While generating, the status line reads "Thinking · n of m" or "Writing notes · n of m". Reasoning is a collapsed "Thinking…" row above the body that disappears when text starts. It is never saved.
 - A failed note shows one inline error with the stored reason; a toast appears only for notes you are not looking at.
+- Keep the current selection and instructions on failure. A chapter includes its subsections; show the included children and mark partial selections distinctly. Keep a previous unfinished part until its replacement is checkpointed. If a final save cannot be verified, keep the output available for copying and retry.
 - Math in notes and chat renders with KaTeX and inherits the text colour; long display formulas scroll sideways.
 
 ## Tabs
@@ -85,7 +86,7 @@ Look:
 - Soft pills in the title bar. No dividers, no rings.
 - Resting tab: transparent, muted text.
 - Hover: a gentle tint.
-- Active tab: canvas colour with a soft shadow, so it reads as the page you are on and joins the content below.
+- Active tab: a persistent selected fill, stronger title and soft shadow. Use a quieter fill for hover.
 - Close button: visible on hover and on the active tab.
 - Library and book tabs show a small book icon. A streaming chat shows a pulsing accent dot (`pippo-pulse`).
 - Tabs grow in when opened, shrink out when closed and slide when reordered.
@@ -109,6 +110,7 @@ A rounded lowercase "p" drawn as a single stroke. Its bowl is a speech bubble. I
 - Fonts come from `@fontsource-variable/*` and are declared in `@theme` as `--font-sans`, `--font-display` and `--font-mono`.
 - The display face is rare on purpose. Do not use it for headings, buttons or labels.
 - Sentence case everywhere. No all-caps labels.
+- Use 16px semibold section headings, 14px navigation, 12–13px secondary details and 15–16px reading text. Distinguish the current row by weight as well as fill. Keep compact icon targets at least 28px across.
 
 ## Shape
 
@@ -132,7 +134,15 @@ Palettes are defined only in `src/assets/main.css` through five surface tokens:
 | `--surface-ink` | Text | `--ui-text*`, `--ui-bg-inverted`, muted and dimmed mixes |
 | `--surface-accent` | The one accent | `--ui-primary`, selection, code keywords |
 
-Borders and muted text are `color-mix` blends of canvas and ink, so a theme never defines them by hand.
+Borders and text levels are derived from the palette. Use `text-highlighted` for headings and active labels, `text-default` for reading, `text-toned` for supporting text, `text-muted` for secondary information and `text-dimmed` for tertiary metadata. Use `text-primary` for accent labels, `text-inverted` on solid fills. Keep `text-warning`, `text-error`, `text-success` and `text-info` for status, not decoration. Check these on plain and tinted surfaces in both modes.
+
+### Interaction tokens
+
+- Use weight and spacing before colour: 20–24px medium or semibold document titles, 16px semibold section headings, 14px semibold subheadings, 14px regular navigation and 15–16px reading text. Metadata and technical annotations use 12–13px regular or medium type. Reserve light display type (30–36px) for greetings.
+- Mark the current row with `bg-selected text-highlighted` and a heavier label. For other rows use `hover:bg-hover` (includes a pressed state). Keyboard focus gets a 2px inset outline, contrasting with solid fills. Selection persists when focus moves.
+- Keep a single line for navigation labels (`truncate-label` on the shrinking span, `min-w-0` on the row). Preserve the full label for inspection. Let prose and errors wrap; scroll wide tables, code and equations locally.
+- Use `compact-action` for small icon buttons (28px minimum, 36px with a coarse pointer). Use 32px for ordinary actions, 34–36px for navigation rows and 36–40px for form fields and toolbars. Separate groups by 16–20px and larger sections by 24–32px.
+- In anchored panels, limit the list to the space available on the chosen side of the trigger. Keep search and recovery actions reachable; only the results should scroll. Put failures with their recovery action in the affected view, not just in a toast.
 
 Rules:
 
@@ -172,6 +182,7 @@ All animation and transitions are disabled under `prefers-reduced-motion: reduce
 - The greeting follows the time of day and is the only friendly sentence on the screen.
 - Empty states say nothing they do not need to. If the prompt is obvious, add no instruction.
 - Errors state what failed and what to do next, without apology or jargon.
+- Keep failures beside the affected work with a way to recover. Use transient feedback for successful actions and background notifications, never as the only way to recover unsaved text.
 - Visual choices (themes, modes) get a real preview and a short phrase, not a paragraph.
 
 ## Don't

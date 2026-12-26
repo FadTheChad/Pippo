@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { effectScope, nextTick, ref } from "vue";
 import { commands, type ProviderKind, type ThinkingOptions } from "../bindings";
 import {
+  effectiveThinkingFor,
   forgetThinking,
   promoteThinking,
   thinkingFor,
@@ -137,6 +138,34 @@ it("does not apply the previous model's stops during a switch or failed lookup",
     bar.scope.stop();
   }
 });
+
+it.each(["unavailable", "unsupported"])(
+  "uses Auto instead of an %s saved effort and allows reset",
+  async (reason) => {
+    lookup.mockResolvedValueOnce({ levels: ["high"], fallback: false });
+    if (reason === "unsupported")
+      lookup.mockResolvedValueOnce({ levels: ["low"], fallback: false });
+    else lookup.mockRejectedValueOnce(new Error("offline"));
+    const bar = setup();
+    try {
+      await nextTick();
+      bar.select(1);
+      expect(effectiveThinkingFor("new:draft", model, "openai")).toBe("high");
+      bar.context.value = null;
+      bar.context.value = "new:draft";
+      expect(bar.effort.value).toBeNull();
+      expect(effectiveThinkingFor("new:draft", model, "openai")).toBeNull();
+      await nextTick();
+      expect(bar.remembered.value).toBe("high");
+      expect(bar.position.value).toBe(0);
+      expect(effectiveThinkingFor("new:draft", model, "openai")).toBeNull();
+      bar.select(0);
+      expect(thinkingFor("new:draft", model)).toBeNull();
+    } finally {
+      bar.scope.stop();
+    }
+  },
+);
 
 it("ignores a late failure during a new lookup and resets outside chats", async () => {
   const first = Promise.withResolvers<ThinkingOptions>();

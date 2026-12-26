@@ -22,6 +22,12 @@ describe("editing a chat message", () => {
     await field.setValue(" edited ");
     await field.trigger("keydown", { key: "Enter", isComposing: true });
     await field.trigger("keydown", { key: "Enter", shiftKey: true });
+    await field.trigger("keydown", { key: "Enter", ctrlKey: true });
+    await field.trigger("keydown", { key: "Enter", metaKey: true });
+    await field.trigger("keydown", { key: "Enter", altKey: true });
+    await field.trigger("keydown", { key: "Escape", isComposing: true });
+    expect(wrapper.emitted("cancel")).toBeUndefined();
+    expect(wrapper.emitted("change")).toEqual([[" edited "]]);
     await wrapper.setProps({ disabled: true });
     await field.trigger("keydown", { key: "Enter" });
     expect(wrapper.emitted("save")).toBeUndefined();

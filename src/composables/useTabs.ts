@@ -3,7 +3,7 @@ import * as T from "../lib/tabs";
 import { router } from "../router";
 import { useChatSessions } from "./useChatSessions";
 import { useDrafts } from "./useDrafts";
-import { forgetProject, useProject } from "./useProject";
+import { forgetProject, projectId, useProject } from "./useProject";
 import { useSettings } from "./useSettings";
 import { forgetContext, hasDraftContext } from "./useStudyState";
 import { forgetThinking, hasDraftThinking } from "./useThinking";
@@ -18,6 +18,7 @@ const activeTabId = computed(() => state.value.activeTabId);
 const activeTab = computed(() => T.activeOf(state.value));
 // Bumped to ask the visible chat prompt for focus.
 const promptFocus = ref(0);
+const pendingClose = shallowRef<{ count: number; next: T.TabState }>();
 
 let count = 0;
 // Draft ids live in the URL, which can outlive this counter (a reload).
@@ -45,17 +46,14 @@ const draftKey = computed(() =>
   T.isDraft(activeTab.value) ? `new:${activeTab.value.id}` : "",
 );
 const folder = useProject(() => draftKey.value);
-function occupiedDraft() {
-  const key = draftKey.value;
-  return (
-    !!key &&
-    !!(
-      useDrafts().get(key) ||
+function occupiedDraft(key = draftKey.value) {
+  return !!(
+    key &&
+    (useDrafts().get(key) ||
       hasDraftContext(key) ||
       hasDraftThinking(key) ||
-      folder.project.value ||
-      folder.busy.value
-    )
+      projectId(key) ||
+      (draftKey.value === key && folder.busy.value))
   );
 }
 
@@ -63,6 +61,9 @@ function start() {
   if (started) return;
   started = true;
   effectScope(true).run(() => {
+    // A first send may promote a draft while confirmation is on screen.
+    // Never restore the old tab strip or discard work added after the prompt.
+    watch(state, cancelClose, { flush: "sync" });
     // The route decides what is shown; the tab list follows it. Home has
     // no tab of its own: it becomes an empty chat at its own URL.
     watch(
@@ -172,16 +173,37 @@ async function apply(next: T.TabState) {
   }
 }
 
+function requestClose(next: T.TabState, singleId?: string) {
+  if (next === state.value) return;
+  const kept = singleId ? null : new Set(next.tabs);
+  let count = 0;
+  for (const tab of tabs.value) {
+    if (!T.isDraft(tab) || (kept ? kept.has(tab) : tab.id !== singleId))
+      continue;
+    if (occupiedDraft(`new:${tab.id}`)) count++;
+  }
+  if (!count) return apply(next);
+  pendingClose.value = { count, next };
+}
+
 async function closeTab(tabId: string) {
-  await apply(T.closeTab(state.value, tabId, newId));
+  await requestClose(T.closeTab(state.value, tabId, newId), tabId);
 }
 
 async function closeOthers(tabId: string) {
-  await apply(T.closeOthers(state.value, tabId));
+  await requestClose(T.closeOthers(state.value, tabId));
 }
 
 async function closeToRight(tabId: string) {
-  await apply(T.closeToRight(state.value, tabId));
+  await requestClose(T.closeToRight(state.value, tabId));
+}
+
+async function confirmCloseDiscard() {
+  if (pendingClose.value) await apply(pendingClose.value.next);
+}
+
+function cancelClose() {
+  pendingClose.value = undefined;
 }
 
 async function closeChat(conversationId: string) {
@@ -258,6 +280,9 @@ export function useTabs() {
     closeTab,
     closeOthers,
     closeToRight,
+    pendingClose,
+    confirmCloseDiscard,
+    cancelClose,
     closeChat,
     closeBook,
     activate,

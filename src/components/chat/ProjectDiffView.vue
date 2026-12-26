@@ -126,8 +126,9 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
         color="neutral"
         variant="ghost"
         size="xs"
-        :title="diff?'Copy revised text':'Copy code'"
-        :aria-label="diff?'Copy revised text':'Copy code'"
+        class="compact-action"
+        :title="copied ? 'Copied' : diff?'Copy revised text':'Copy code'"
+        :aria-label="copied ? 'Copied' : diff?'Copy revised text':'Copy code'"
         @click="copyCode"
       />
       <UButton
@@ -136,6 +137,7 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
         color="neutral"
         variant="ghost"
         size="xs"
+        class="compact-action"
         title="Copy relative path"
         :aria-label="pathClipboard.copied.value ? 'Path copied' : 'Copy relative path'"
         @click="copyPath"
@@ -148,13 +150,15 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
         @vue:mounted="centerChange"
         :items="rows"
         :virtualize="rows.length>400?{estimateSize:22,skipMeasurement:true}:false"
-        class="source overflow-auto border-t border-default bg-default font-mono text-xs select-text"
+        tabindex="0"
+        :aria-label="`${label} ${change.path}`"
+        class="source overflow-auto border-t border-default bg-default font-mono text-[13px] select-text"
         :style="{'--digits':`${digits}ch`}"
         :ui="{viewport:'min-w-full w-max'}"
       >
         <div
           v-if="row.kind==='gap'"
-          class="h-[22px] bg-muted/60 px-4 text-[11px] leading-[22px] text-muted"
+          class="h-[22px] bg-muted/60 px-4 text-xs leading-[22px] text-toned"
         >
           ⋯ {{ row.text }} unchanged lines
         </div>
@@ -180,7 +184,7 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
           >
           <span
             v-if="row.ending && !change.excerpt"
-            class="ml-3 text-[10px] text-muted select-none"
+            class="ml-3 text-xs text-toned select-none"
             >{{
               row.ending
             }}</span
@@ -189,6 +193,14 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
       </UScrollArea>
       <p v-else class="border-t border-default px-3 py-2 text-xs text-muted">
         Empty file
+      </p>
+      <p
+        v-if="change.truncated || change.excerpt"
+        class="border-t border-default px-3 py-1.5 text-xs text-muted"
+      >
+        {{
+          change.truncated ? 'Only part of this file was returned.' : 'Only the edited passage is available.'
+        }}
       </p>
     </template>
     <div
@@ -200,15 +212,13 @@ function tokens(row: ReturnType<typeof projectDiff>[number]) {
   </section>
 </template>
 <style scoped>
-.file-view {
-  scroll-margin-bottom: calc(var(--prompt-h, 0px) + 1rem);
-}
 .source {
   max-height: clamp(
     6rem,
-    calc(100dvh - var(--prompt-h, 0px) - 15rem),
-    min(38dvh, 24rem)
+    calc(100dvh - var(--prompt-h, 0px) - 14rem),
+    min(42dvh, 24rem)
   );
+  overscroll-behavior: contain;
 }
 code span {
   color: color-mix(in oklch, var(--syntax) 73%, var(--ui-text-highlighted));
@@ -232,7 +242,8 @@ code span {
 .file-view header .text-success {
   --mark: var(--ui-success);
 }
-.removed {
+.removed,
+.file-view header .text-error {
   --mark: var(--ui-error);
 }
 .added,
@@ -257,7 +268,7 @@ code span {
 .rail span {
   width: var(--digits);
   text-align: right;
-  font-size: 11px;
+  font-size: 12px;
 }
 .rail b {
   width: 1ch;

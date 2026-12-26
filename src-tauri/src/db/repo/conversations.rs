@@ -3,7 +3,7 @@ use crate::db::models::{
     AppSetting, Conversation, Message, MessagePart, MessageRole, ReplyVariant,
 };
 use crate::error::{AppError, AppResult};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use toasty::{schema::Load, stmt::Type, Db, Json};
 
 mod history;
@@ -33,34 +33,31 @@ pub(super) fn search_pattern(needle: &str) -> Option<String> {
     (pattern.len() <= 50_000).then_some(pattern)
 }
 
-/// Match titles and visible text parts (not reasoning, tool data or JSON keys).
-pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conversation>> {
-    let (predicate, parameter) = if let Some(pattern) = search_pattern(needle) {
-        (
-            r"c.title LIKE ?1 ESCAPE '\' OR EXISTS (
-                SELECT 1 FROM messages m, json_each(m.parts) part
-                WHERE m.conversation_id = c.id AND part.value ->> '$.type' = 'text'
-                AND part.value ->> '$.text' LIKE ?1 ESCAPE '\')",
-            pattern,
-        )
-    } else {
-        let ids = matching_chat_ids(db, &needle.to_lowercase()).await?;
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        // A single bound array avoids SQLite's parameter limit and keeps the
-        // same pinned/recency ordering as the LIKE query, including ties.
-        (
-            "c.id IN (SELECT value FROM json_each(?1))",
-            serde_json::to_string(&ids).map_err(|e| AppError::Database(e.to_string()))?,
-        )
-    };
-    let rows = toasty::sql::query(format!(
+pub struct ConversationSearchHit {
+    pub conversation: Conversation,
+    pub message_id: Option<String>,
+    pub excerpt: Option<String>,
+}
+
+/// Match one visible text part per conversation. Title matches open normally.
+pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<ConversationSearchHit>> {
+    let mut matches = matching_chats(db, needle).await?;
+    if matches.is_empty() {
+        return Ok(Vec::new());
+    }
+    // One bound array keeps the ordering independent of how SQLite folded the query.
+    use serde::Serializer;
+    let mut ids = Vec::new();
+    serde_json::Serializer::new(&mut ids)
+        .collect_seq(matches.keys())
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let rows = toasty::sql::query(
         "SELECT c.id, c.title, c.pinned, c.created_at, c.updated_at,
                 c.model_provider_id, c.model FROM conversations c
-            WHERE {predicate} ORDER BY c.pinned DESC, c.updated_at DESC, c.rowid"
-    ))
-    .bind(parameter)
+            WHERE c.id IN (SELECT value FROM json_each(?1))
+            ORDER BY c.pinned DESC, c.updated_at DESC, c.rowid",
+    )
+    .bind(String::from_utf8(ids).map_err(|e| AppError::Database(e.to_string()))?)
     .column_types([
         Type::String,
         Type::String,
@@ -72,31 +69,70 @@ pub async fn search_conversations(db: &Db, needle: &str) -> AppResult<Vec<Conver
     ])
     .exec(&mut db.clone())
     .await?;
-    Ok(rows
-        .into_iter()
-        .map(Conversation::load)
-        .collect::<toasty::Result<_>>()?)
+    rows.into_iter()
+        .map(|row| {
+            let conversation = Conversation::load(row)?;
+            let (message_id, excerpt) = matches.remove(&conversation.id).flatten().unzip();
+            Ok(ConversationSearchHit {
+                conversation,
+                message_id,
+                excerpt,
+            })
+        })
+        .collect()
 }
 
-async fn matching_chat_ids(db: &Db, folded: &str) -> AppResult<HashSet<String>> {
+// A lowercased byte offset cannot slice the original string: e.g. İ expands
+// and K contracts. Count folded bytes back to the source character instead.
+fn search_excerpt(text: &str, folded: &str) -> Option<String> {
+    let offset = text.to_lowercase().find(folded)?;
+    let mut bytes = 0;
+    let mut preceding = 0_usize;
+    for ch in text.chars() {
+        bytes += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+        if bytes > offset {
+            break;
+        }
+        preceding += 1;
+    }
+    let start = preceding.saturating_sub(18);
+    let mut chars = text.chars().skip(start);
+    let mut excerpt = String::new();
+    if start != 0 {
+        excerpt.push('…');
+    }
+    excerpt.extend(chars.by_ref().take(144));
+    if chars.next().is_some() {
+        excerpt.push('…');
+    }
+    Some(excerpt)
+}
+
+type ChatMatches = HashMap<String, Option<(String, String)>>;
+
+async fn matching_chats(db: &Db, needle: &str) -> AppResult<ChatMatches> {
     const PAGE: usize = 128;
-    let mut ids = HashSet::new();
+    let mut hits = HashMap::new();
     let mut db = db.clone();
+    let folded = needle.to_lowercase();
+    let pattern = search_pattern(needle);
     let mut after = 0_i64;
     loop {
         let rows = toasty::sql::query(
-            "SELECT rowid, id, title FROM conversations WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+            r"SELECT rowid, id, title FROM conversations WHERE rowid > ?1
+            AND (?3 IS NULL OR title LIKE ?3 ESCAPE '\') ORDER BY rowid LIMIT ?2",
         )
         .bind(after)
         .bind(PAGE as i64)
+        .bind_typed(pattern.as_deref(), toasty::schema::db::Type::Text)
         .exec(&mut db)
         .await?;
         let count = rows.len();
         for row in rows {
             let (cursor, id, title) = <(i64, String, String)>::load(row)?;
             after = cursor;
-            if title.to_lowercase().contains(folded) {
-                ids.insert(id);
+            if pattern.is_some() || title.to_lowercase().contains(&folded) {
+                hits.insert(id, None);
             }
         }
         if count < PAGE {
@@ -104,33 +140,43 @@ async fn matching_chat_ids(db: &Db, folded: &str) -> AppResult<HashSet<String>> 
         }
     }
 
-    // A page can end in the middle of a message. Seek by message rowid
-    // and array index, keeping adjacent text parts separate.
+    // Keep adjacent text parts separate, including when a page ends mid-message.
     let (mut message, mut part) = (0_i64, -1_i64);
     loop {
         let rows = toasty::sql::query(
-            "SELECT m.rowid, p.key, m.conversation_id, p.value ->> '$.text'
+            r"SELECT m.rowid, p.key, m.conversation_id, m.id, p.value ->> '$.text'
              FROM messages m CROSS JOIN json_each(m.parts) p
              WHERE m.rowid >= ?1 AND (m.rowid, p.key) > (?1, ?2)
                AND p.value ->> '$.type' = 'text'
+               AND (?4 IS NULL OR p.value ->> '$.text' LIKE ?4 ESCAPE '\')
              ORDER BY m.rowid, p.key LIMIT ?3",
         )
         .bind(message)
         .bind(part)
         .bind(PAGE as i64)
-        .column_types([Type::I64, Type::I64, Type::String, Type::String])
+        .bind_typed(pattern.as_deref(), toasty::schema::db::Type::Text)
+        .column_types([
+            Type::I64,
+            Type::I64,
+            Type::String,
+            Type::String,
+            Type::String,
+        ])
         .exec(&mut db)
         .await?;
         let count = rows.len();
         for row in rows {
-            let (cursor, key, id, text) = <(i64, i64, String, String)>::load(row)?;
+            let (cursor, key, id, message_id, text) =
+                <(i64, i64, String, String, String)>::load(row)?;
             (message, part) = (cursor, key);
-            if !ids.contains(&id) && text.to_lowercase().contains(folded) {
-                ids.insert(id);
+            if let std::collections::hash_map::Entry::Vacant(slot) = hits.entry(id) {
+                if let Some(excerpt) = search_excerpt(&text, &folded) {
+                    slot.insert(Some((message_id, excerpt)));
+                }
             }
         }
         if count < PAGE {
-            return Ok(ids);
+            return Ok(hits);
         }
     }
 }

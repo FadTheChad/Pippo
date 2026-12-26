@@ -8,6 +8,40 @@ vi.mock("./AppMarkdown.vue", () => ({ default: { template: "<div />" } }));
 vi.mock("./chat/StudyCitations.vue", () => ({
   default: { template: "<div />" },
 }));
+it("renders redacted interrupted edits as a quiet activity row", () => {
+  const message = toUiMessage({
+    id: "a",
+    role: "assistant",
+    createdAt: 0,
+    conversationId: "c",
+    parts: [
+      {
+        type: "tool",
+        name: "project_edit",
+        id: "edit",
+        arguments: "{}",
+        result: null,
+        isError: false,
+      },
+    ],
+  });
+  const view = mount(ChatMessageContent, {
+    props: { message },
+    global: {
+      stubs: {
+        UChatTool: {
+          props: ["text"],
+          template:
+            '<div>{{ text }}<button v-if="$slots.default">Details</button></div>',
+        },
+      },
+    },
+  });
+  expect(view.text()).toContain("Edit interrupted");
+  expect(view.find("button").exists()).toBe(false);
+  view.unmount();
+});
+
 it("shows recovery guidance without exposing raw arguments until a tool is expanded", async () => {
   const message = toUiMessage({
     id: "a",

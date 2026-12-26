@@ -119,20 +119,43 @@ pub async fn get_messages(
     Ok(msgs.into_iter().map(Into::into).collect())
 }
 
+/// A conversation search result with optional message context.
+#[derive(Debug, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConversationSearchHitDto {
+    pub conversation: ConversationDto,
+    pub message_id: Option<String>,
+    pub excerpt: Option<String>,
+}
+
 /// Case-insensitive match on title or any message content.
 #[tauri::command]
 #[specta::specta]
 pub async fn search_conversations(
     query: String,
     db: State<'_, Db>,
-) -> AppResult<Vec<ConversationDto>> {
+) -> AppResult<Vec<ConversationSearchHitDto>> {
     let needle = query.trim();
-    let list = if needle.is_empty() {
-        repo::list_conversations(&db).await?
-    } else {
-        repo::search_conversations(&db, needle).await?
-    };
-    Ok(list.into_iter().map(Into::into).collect())
+    if needle.is_empty() {
+        return Ok(repo::list_conversations(&db)
+            .await?
+            .into_iter()
+            .map(|conversation| ConversationSearchHitDto {
+                conversation: conversation.into(),
+                message_id: None,
+                excerpt: None,
+            })
+            .collect());
+    }
+    Ok(repo::search_conversations(&db, needle)
+        .await?
+        .into_iter()
+        .map(|hit| ConversationSearchHitDto {
+            conversation: hit.conversation.into(),
+            message_id: hit.message_id,
+            excerpt: hit.excerpt,
+        })
+        .collect())
 }
 
 #[derive(Debug, Serialize, Type)]

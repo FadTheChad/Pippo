@@ -22,7 +22,7 @@ const motion = usePreferredReducedMotion();
       :plugins="markdownPlugins"
       :components="components"
       :effects="motion==='reduce'?undefined:fadeIn?fadeEffects:caretEffects"
-      class="prose max-w-none select-text *:first:mt-0 *:last:mb-0"
+      class="prose min-w-0 max-w-none wrap-anywhere select-text *:first:mt-0 *:last:mb-0"
     /><template #fallback
       ><p class="whitespace-pre-wrap">{{ text }}</p></template
     ></Suspense

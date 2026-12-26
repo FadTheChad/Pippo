@@ -13,7 +13,13 @@ import { discardBookDrafts, useNoteDraft } from "./useNoteDraft";
 
 const ask = vi.fn();
 vi.mock("../bindings", () => ({
-  commands: { listNotes: vi.fn(), getNote: vi.fn(), saveNote: vi.fn() },
+  commands: {
+    listNotes: vi.fn(),
+    getNote: vi.fn(),
+    saveNote: vi.fn(),
+    createNote: vi.fn(),
+    deleteNote: vi.fn(),
+  },
 }));
 vi.mock("./useLibrary", () => ({
   useLibrary: () => ({ refreshNoteCount: vi.fn() }),
@@ -76,7 +82,7 @@ it.each(["UContextMenu", "UDropdownMenu"])(
     });
     await loadNotes();
     const list = mount(BookNotesList, {
-      props: { noteActions, notes: allNotes.value },
+      props: { bookId: "book", noteActions, notes: allNotes.value },
       global: {
         stubs: {
           UContextMenu: { ...menu, name: "UContextMenu" },
@@ -122,6 +128,96 @@ it.each(["UContextMenu", "UDropdownMenu"])(
     }
   },
 );
+
+it("keeps list and note fetch failures recoverable without moving the selection", async () => {
+  const reader = setup();
+  vi.mocked(commands.listNotes)
+    .mockRejectedValueOnce("List unavailable")
+    .mockResolvedValueOnce({ status: "ok", data: [summary("A")] });
+  await reader.loadNotes();
+  expect(reader.notesError.value).toBe("List unavailable");
+  await reader.loadNotes();
+  expect(reader.notesError.value).toBe("");
+  expect(reader.allNotes.value).toEqual([summary("A")]);
+  vi.mocked(commands.getNote)
+    .mockRejectedValueOnce("Offline")
+    .mockResolvedValueOnce({ status: "ok", data: note("A") });
+  reader.selectNote("A");
+  await flushPromises();
+  expect(reader.noteError.value).toBe("Offline");
+  await reader.loadActive();
+  expect(reader.noteError.value).toBe("");
+  expect(reader.activeNote.value?.content).toBe("Saved content");
+});
+
+it("discards untouched local notes without ever creating or deleting a stored note", () => {
+  const reader = setup();
+  reader.createNote();
+  const local = reader.activeNote.value;
+  if (!local) throw new Error("No provisional draft");
+  const draft = reader.scope.run(() => useNoteDraft(() => local));
+  expect(draft?.editing.value).toBe(true);
+  draft?.discard();
+  reader.selected.value = null;
+  expect(reader.allNotes.value).toEqual([]);
+  expect(commands.createNote).not.toHaveBeenCalled();
+  expect(commands.deleteNote).not.toHaveBeenCalled();
+});
+
+it("promotes a local draft only on save and retains later edits under its permanent ID", async () => {
+  const reader = setup();
+  reader.createNote();
+  const local = reader.activeNote.value;
+  if (!local) throw new Error("No provisional draft");
+  const draft = reader.scope.run(() => useNoteDraft(() => local));
+  if (!draft) throw new Error("No editor");
+  draft.content.value = "Local $x$";
+  expect(commands.createNote).not.toHaveBeenCalled();
+  vi.mocked(commands.createNote).mockResolvedValueOnce({
+    status: "ok",
+    data: summary("created"),
+  });
+  const saved = draft.save();
+  draft.content.value = "Newer **edit**";
+  await saved;
+  expect(commands.createNote).toHaveBeenCalledWith(
+    "book",
+    local.title,
+    "Local $x$",
+  );
+  expect(commands.saveNote).not.toHaveBeenCalled();
+  expect(reader.selected.value).toBe("created");
+  expect(reader.activeNote.value?.content).toBe("Local $x$");
+  expect(localStorage.getItem(`pippo:note-draft:${local.id}`)).toBeNull();
+  expect(localStorage.getItem("pippo:note-draft:created")).toContain(
+    "Newer **edit**",
+  );
+  expect(reader.noteActions.askable("created")).toBeNull();
+});
+
+it("keeps the local text for Retry when first save fails", async () => {
+  const reader = setup();
+  reader.createNote();
+  const local = reader.activeNote.value;
+  if (!local) throw new Error("No draft");
+  const draft = reader.scope.run(() => useNoteDraft(() => local));
+  if (!draft) throw new Error("No editor");
+  draft.content.value = "First draft";
+  vi.mocked(commands.createNote)
+    .mockResolvedValueOnce({
+      status: "error",
+      error: { kind: "database", message: "Save failed" },
+    })
+    .mockResolvedValueOnce({ status: "ok", data: summary("success") });
+  await draft.save();
+  expect(commands.deleteNote).not.toHaveBeenCalled();
+  expect(draft.saveError.value).toBeTruthy();
+  expect(draft.content.value).toBe("First draft");
+  expect(reader.activeNote.value?.id).toBe(local.id);
+  await draft.save();
+  expect(reader.activeNote.value?.content).toBe("First draft");
+  expect(reader.selected.value).toBe("success");
+});
 
 it("ignores a late menu check after the user moves to another note", async () => {
   const { noteActions, loadNotes, allNotes } = setup();

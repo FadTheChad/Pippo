@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageDto, MessagePart } from "../bindings";
-import { lastWithRole, textOf, toUiMessage } from "./messages";
+import { copyTextOf, lastWithRole, textOf, toUiMessage } from "./messages";
 
 function dto(
   parts: MessagePart[],
@@ -111,6 +111,31 @@ describe("helpers", () => {
 
   it("textOf joins text parts", () => {
     expect(textOf(list[0])).toBe("q");
+  });
+
+  it("keeps paragraph boundaries around internal parts when copying", () => {
+    const message = toUiMessage(
+      dto([
+        { type: "text", text: "before" },
+        tool(),
+        { type: "text", text: "after" },
+      ]),
+    );
+    expect(textOf(message)).toBe("beforeafter");
+    expect(copyTextOf(message)).toBe("before\n\nafter");
+  });
+
+  it("does not split adjacent deltas, duplicate existing breaks or copy private reasoning", () => {
+    const message = toUiMessage(
+      dto([
+        { type: "text", text: "**head" },
+        { type: "text", text: "ing**\n" },
+        { type: "reasoning", text: "private" },
+        tool({ arguments: "secret" }),
+        { type: "text", text: "\nparagraph" },
+      ]),
+    );
+    expect(copyTextOf(message)).toBe("**heading**\n\nparagraph");
   });
 
   it("lastWithRole can skip empty messages", () => {

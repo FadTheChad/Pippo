@@ -13,6 +13,7 @@ const emit = defineEmits<{ decide: [apply: boolean] }>();
   >
     <UButton
       label="Decline"
+      :aria-label="`Decline change to ${change.path}`"
       color="neutral"
       variant="ghost"
       size="sm"
@@ -21,6 +22,7 @@ const emit = defineEmits<{ decide: [apply: boolean] }>();
     />
     <UButton
       label="Apply"
+      :aria-label="`Apply change to ${change.path}`"
       icon="i-lucide-check"
       size="sm"
       :disabled="busy"

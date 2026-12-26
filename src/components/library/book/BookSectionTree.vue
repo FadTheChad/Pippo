@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import type { TreeItem } from "@nuxt/ui";
 import type { TreeItemSelectEvent, TreeItemToggleEvent } from "reka-ui";
-import { computed, ref } from "vue";
+import { computed, nextTick, onMounted, ref, useTemplateRef } from "vue";
 import type { SectionDto } from "../../../bindings";
 import { useLibrary } from "../../../composables/useLibrary";
 import { useStudyNavigation } from "../../../composables/useStudyNavigation";
+import { readerState } from "../../../composables/useStudyState";
 import {
-  effectiveSectionIds,
+  generationScope,
   type NoteSelection,
+  selectionFromTree,
   toggleWholeBook,
 } from "../../../lib/notes";
 import { notify, notifyError } from "../../../lib/notify";
@@ -44,32 +46,71 @@ const outline = computed(() => {
     if (parent) {
       parent.children ??= [];
       parent.children.push(node);
-      parent.defaultExpanded = true;
     } else roots.push(node);
   }
   return { roots, nodes };
 });
 
+const workspace = readerState(props.bookId);
+const tree = useTemplateRef<{ $el: HTMLElement }>("tree");
+const expandedIds = computed({
+  get: () =>
+    workspace.expanded ??
+    outline.value.roots
+      .filter((item) => item.children?.length)
+      .map((item) => item.id),
+  set: (ids: string[]) => {
+    workspace.expanded = ids;
+  },
+});
+onMounted(async () => {
+  await nextTick();
+  if (tree.value && workspace.treeScroll)
+    tree.value.$el.scrollTop = workspace.treeScroll;
+});
+function rememberScroll(event: Event) {
+  workspace.treeScroll = (event.target as HTMLElement).scrollTop;
+}
+async function revealCurrent() {
+  const id = props.activeSectionId;
+  if (!id) return;
+  const parent = outline.value.nodes.get(id)?.section.parentId;
+  if (parent && !expandedIds.value.includes(parent))
+    expandedIds.value = [...expandedIds.value, parent];
+  await nextTick();
+  const root = tree.value?.$el;
+  if (!root) return;
+  const current = root.querySelector<HTMLElement>('[aria-current="true"]');
+  if (current) current.scrollIntoView({ block: "nearest" });
+  else if (virtualize.value) {
+    const expanded = new Set(expandedIds.value);
+    let index = 0;
+    for (const section of props.sections) {
+      if (section.id === id) break;
+      if (!section.parentId || expanded.has(section.parentId)) index++;
+    }
+    root.scrollTop = index * virtualize.value.estimateSize;
+  }
+}
+const scope = computed(() => generationScope(props.sections, selection.value));
 const treeValue = computed<BookTreeItem[]>({
   get: () => {
-    const { nodes } = outline.value;
-    if (selection.value.wholeBook) return [...nodes.values()];
     const picked: BookTreeItem[] = [];
-    for (const id of selection.value.sectionIds) {
-      const node = nodes.get(id);
+    for (const id of scope.value.included) {
+      const node = outline.value.nodes.get(id);
       if (node) picked.push(node);
     }
     return picked;
   },
   set: (next) => {
     if (selection.value.wholeBook) return;
-    const sectionIds = next.map((item) => item.id);
     selection.value = {
       wholeBook: false,
-      sectionIds: effectiveSectionIds(props.sections, {
-        wholeBook: false,
-        sectionIds,
-      }),
+      sectionIds: selectionFromTree(
+        props.sections,
+        scope.value.included,
+        new Set(next.map((item) => item.id)),
+      ),
     };
   },
 });
@@ -164,21 +205,31 @@ function pages(section: SectionDto) {
         size="sm"
         color="neutral"
       />
-      <span class="shrink-0 text-xs text-dimmed tabular-nums">
-        {{
-          selection.wholeBook ? `${sections.length} sections` : `${treeValue.length} selected`
-        }}
-      </span>
+      <UButton
+        class="compact-action"
+        aria-label="Show current section"
+        title="Show current section"
+        icon="i-lucide-map-pin"
+        size="xs"
+        variant="ghost"
+        color="neutral"
+        :disabled="!activeSectionId"
+        @click="revealCurrent"
+      />
+      <span class="w-full text-xs text-muted tabular-nums" aria-live="polite"
+        >For notes: {{ scope.summary }}</span
+      >
     </div>
 
     <UTree
       v-model="treeValue"
+      ref="tree"
+      v-model:expanded="expandedIds"
+      @scroll.passive="rememberScroll"
       :items="outline.roots"
       :virtualize="virtualize"
       :get-key="(item: BookTreeItem) => item.id"
       multiple
-      propagate-select
-      bubble-select
       color="neutral"
       size="sm"
       class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-3"
@@ -190,7 +241,7 @@ function pages(section: SectionDto) {
       @toggle="onToggle"
     >
       <template
-        #item-wrapper="{ item, level, selected, indeterminate, expanded, handleSelect, handleToggle, ui }"
+        #item-wrapper="{ item, level, selected, expanded, handleSelect, handleToggle, ui }"
       >
         <!-- Reka attaches the treeitem role and roving focus to this wrapper. -->
         <!-- biome-ignore lint/a11y/noStaticElementInteractions: The tree supplies the role and keyboard focus. -->
@@ -206,19 +257,20 @@ function pages(section: SectionDto) {
             @update:open="setMenu(item.id,$event)"
           >
             <div
-              class="flex h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1.5"
+              class="group flex h-8 w-full min-w-0 items-center gap-1 rounded-md px-1.5"
               :style="virtualize && level > 1 ? {paddingInlineStart: `${0.375 + (level - 1) * 1.125}rem`} : undefined"
-              :class="activeSectionId === item.id ? 'bg-primary/10 text-primary hover:bg-primary/15' : 'text-default hover:bg-elevated/70 hover:text-highlighted'"
+              :class="activeSectionId === item.id ? 'bg-selected text-highlighted font-medium border-s-2 border-primary' : 'text-default hover:bg-hover'"
             >
               <UCheckbox
                 :model-value="
             selection.wholeBook
               ? true
-              : indeterminate
+              : scope.mixed.has(item.id)
                 ? 'indeterminate'
                 : selected
           "
                 :disabled="selection.wholeBook"
+                :ui="{base: 'relative after:absolute after:-inset-1.5'}"
                 color="neutral"
                 :aria-label="`Include ${item.section.title}`"
                 tabindex="-1"
@@ -236,13 +288,15 @@ function pages(section: SectionDto) {
                   v-if="activeSectionId === item.id"
                   class="text-xs font-medium text-primary [@media(hover:hover)]:group-hover:invisible [@media(hover:hover)]:group-focus-within:invisible"
                   :title="pages(item.section)"
-                  >Current</span
+                  ><span class="sr-only">Current</span>
+                  {{ item.section.startPage ?? 'Here' }}</span
                 >
                 <span
                   v-else
                   class="text-xs font-normal text-muted [@media(hover:hover)]:group-hover:invisible [@media(hover:hover)]:group-focus-within:invisible"
+                  :title="pages(item.section)"
                   >{{
-                    pages(item.section)
+                    item.section.startPage
                   }}</span
                 >
                 <UButton
@@ -254,7 +308,7 @@ function pages(section: SectionDto) {
                   aria-haspopup="menu"
                   :aria-expanded="menuId === item.id"
                   :aria-label="`Section actions: ${item.section.title}`"
-                  class="p-0.5 [@media(hover:hover)]:absolute [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
+                  class="compact-action justify-center p-1 [@media(hover:hover)]:absolute [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover:opacity-100 [@media(hover:hover)]:group-focus-within:opacity-100"
                   @click.stop="setMenu(item.id,true)"
                 />
               </span>
@@ -272,7 +326,7 @@ function pages(section: SectionDto) {
               expanded && 'rotate-180',
             ],
           }"
-                class="-me-1 p-0.5"
+                class="compact-action -me-1 justify-center p-1"
                 @click.stop="handleToggle"
               />
             </div>

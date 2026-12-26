@@ -7,7 +7,7 @@ import {
   ref,
 } from "vue";
 import type { ReplyVersionDto } from "../../bindings";
-import { textOf } from "../../lib/messages";
+import { copyTextOf } from "../../lib/messages";
 import { notifyError } from "../../lib/notify";
 
 const props = defineProps<{
@@ -40,7 +40,7 @@ function onContextMenu(event: MouseEvent) {
 }
 
 const user = computed(() => props.message.role === "user");
-const text = computed(() => textOf(props.message));
+const text = computed(() => copyTextOf(props.message));
 const copied = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 async function copy() {
@@ -58,7 +58,7 @@ onScopeDispose(() => clearTimeout(timer));
 const actions = computed(() => {
   const items = [
     {
-      label: "Copy message",
+      label: copied.value ? "Message copied" : "Copy message",
       icon: copied.value ? "i-lucide-check" : "i-lucide-copy",
       disabled: !text.value,
       onSelect: () => {
@@ -90,7 +90,7 @@ const history = computed(() => {
     timeStyle: "medium",
   });
   return {
-    label: "Reply versions",
+    label: "Restore a reply version",
     icon: "i-lucide-history",
     children: versions.map(({ id, createdAt }, i) => ({
       label: `${versions.length - i} · ${time.format(createdAt)}`,
@@ -111,6 +111,7 @@ const menu = computed(() => {
   >
     <UChatMessage
       :ref="register"
+      :data-message-id="message.id"
       v-bind="message"
       :side="user ? 'right' : 'left'"
       :variant="user ? 'soft' : 'naked'"
@@ -123,27 +124,39 @@ const menu = computed(() => {
     >
       <template #content><slot /></template>
       <template #actions>
-        <div v-if="!hidden" class="flex items-center gap-0.5">
+        <div v-if="!hidden" class="flex items-center gap-1">
           <UDropdownMenu v-if="history" :items="history.children">
+            <UTooltip :text="history.label">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                :icon="history.icon"
+                :aria-label="history.label"
+                class="compact-action"
+              />
+            </UTooltip>
+          </UDropdownMenu>
+          <UTooltip
+            v-for="(action, index) in actions"
+            :key="index"
+            :text="action.label"
+            disable-closing-trigger
+          >
             <UButton
+              :icon="action.icon"
               color="neutral"
               variant="ghost"
               size="xs"
-              :icon="history.icon"
-              :aria-label="history.label"
+              :aria-label="action.label"
+              :disabled="action.disabled"
+              class="compact-action"
+              @click="action.onSelect"
             />
-          </UDropdownMenu>
-          <UButton
-            v-for="action in actions"
-            :key="action.label"
-            :icon="action.icon"
-            color="neutral"
-            variant="ghost"
-            size="xs"
-            :aria-label="action.label"
-            :disabled="action.disabled"
-            @click="action.onSelect"
-          />
+          </UTooltip>
+          <span role="status" class="sr-only">{{
+            copied ? 'Message copied' : ''
+          }}</span>
         </div>
       </template>
     </UChatMessage>

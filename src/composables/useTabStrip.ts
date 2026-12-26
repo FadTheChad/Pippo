@@ -25,14 +25,25 @@ export function useTabStrip(
 
   // Tabs shrink to their minimum width, then the strip scrolls.
   const { arrivedState, measure } = useScroll(scroller);
+  const overflow = computed(
+    () => tabs.value.length > 1 && (!arrivedState.left || !arrivedState.right),
+  );
   const fade = computed(() => {
-    const l = arrivedState.left ? "#000" : "transparent";
-    const r = arrivedState.right ? "#000" : "transparent";
-    const mask = `linear-gradient(to right, ${l}, #000 1.5rem, #000 calc(100% - 1.5rem), ${r})`;
+    if (!overflow.value) return;
+    const l = arrivedState.left ? "currentColor" : "transparent";
+    const r = arrivedState.right ? "currentColor" : "transparent";
+    const mask = `linear-gradient(to right, ${l}, currentColor 1rem, currentColor calc(100% - 1rem), ${r})`;
     return { maskImage: mask, WebkitMaskImage: mask };
   });
-  onMounted(measure);
-  useResizeObserver(scroller, () => measure());
+  function reveal(id: string) {
+    els.get(id)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function refresh() {
+    measure();
+    reveal(focusId.value ?? activeTabId.value);
+  }
+  onMounted(refresh);
+  useResizeObserver(scroller, refresh);
 
   function onWheel(event: WheelEvent) {
     const el = scroller.value;
@@ -40,44 +51,47 @@ export function useTabStrip(
     el.scrollLeft += event.deltaY;
   }
 
-  watch(
-    [activeTabId, () => tabs.value.length],
-    async () => {
-      await nextTick();
-      measure();
-      els
-        .get(activeTabId.value)
-        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    },
-    { flush: "post" },
-  );
+  watch(activeTabId, (id) => reveal(id), { flush: "post" });
 
   // Roving focus: Tab lands on the focused (else active) tab, arrows move.
   const focusId = ref<string | null>(null);
   const tabIndex = (tab: Tab) =>
     (focusId.value ?? activeTabId.value) === tab.id ? 0 : -1;
 
+  function focusTab(id: string) {
+    els.get(id)?.focus({ preventScroll: true });
+    reveal(id);
+  }
+
   function focusAt(i: number) {
     const n = tabs.value.length;
     const tab = tabs.value[(i + n) % n];
-    if (tab) els.get(tab.id)?.focus();
+    if (tab) focusTab(tab.id);
   }
 
+  // Wait for an actual removal: shortcuts and confirmation dialogs can also
+  // close a tab, and a cancelled close must not move keyboard focus.
+  watch(tabs, (next, previous) => {
+    const focused = focusId.value;
+    if (!focused || next.some((tab) => tab.id === focused)) return;
+    const index = previous.findIndex((tab) => tab.id === focused);
+    focusId.value = null;
+    void nextTick(() => focusAt(Math.min(index, next.length - 1)));
+  });
+
   function onKeydown(e: KeyboardEvent, i: number) {
+    if (e.target !== e.currentTarget || e.isComposing) return;
     const tab = tabs.value[i];
     if (e.altKey && ["ArrowLeft", "ArrowRight"].includes(e.key)) {
       move(i, i + (e.key === "ArrowRight" ? 1 : -1));
-      void nextTick(() => els.get(tab.id)?.focus());
+      void nextTick(() => focusTab(tab.id));
     } else if (e.key === "ArrowRight") focusAt(i + 1);
     else if (e.key === "ArrowLeft") focusAt(i - 1);
     else if (e.key === "Home") focusAt(0);
     else if (e.key === "End") focusAt(tabs.value.length - 1);
     else if (e.key === "Enter" || e.key === " ") void activate(tab.id);
-    else if (e.key === "Delete" && closable(tab)) {
-      void closeTab(tab.id);
-      // closeTab updates the list synchronously; focus what took its place.
-      void nextTick(() => focusAt(Math.min(i, tabs.value.length - 1)));
-    } else return;
+    else if (e.key === "Delete" && closable(tab)) void closeTab(tab.id);
+    else return;
     e.preventDefault();
   }
 
@@ -89,6 +103,9 @@ export function useTabStrip(
   return {
     setEl,
     fade,
+    overflow,
+    refresh,
+    focusTab,
     onWheel,
     focusId,
     tabIndex,

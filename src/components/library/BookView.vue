@@ -12,12 +12,13 @@ import { type BookDetailDto, commands } from "../../bindings";
 import { useBookNotes } from "../../composables/useBookNotes";
 import { useDefaultModel } from "../../composables/useChatModel";
 import { useLibrary } from "../../composables/useLibrary";
+import { provisionalId } from "../../composables/useNoteDraft";
 import { useNoteJobs } from "../../composables/useNoteJobs";
 import { useProviders } from "../../composables/useProviders";
 import { useShell } from "../../composables/useShell";
 import { useStudyNavigation } from "../../composables/useStudyNavigation";
 import { readerState } from "../../composables/useStudyState";
-import { noteRequestSectionIds } from "../../lib/notes";
+import { generationScope, noteRequestSectionIds } from "../../lib/notes";
 import { errorText } from "../../transport";
 import BookNavigation from "./book/BookNavigation.vue";
 import BookNoteView from "./book/BookNoteView.vue";
@@ -35,7 +36,16 @@ const overlayRail = computed(
 );
 const railButton = useTemplateRef<{ $el: HTMLElement }>("railButton");
 const railOpen = ref(false);
-const railCollapsed = ref(false);
+const noteView = useTemplateRef<InstanceType<typeof BookNoteView>>("noteView");
+const workspace = readerState(props.bookId);
+const { railCollapsed, split: wantsSplit } = toRefs(workspace);
+let openingEditor = false;
+function restoreFocus(event: Event) {
+  event.preventDefault();
+  if (openingEditor || editing.value) noteView.value?.focusEditor();
+  else railButton.value?.$el.focus();
+  openingEditor = false;
+}
 const { providers, loaded: providersLoaded } = useProviders();
 const { sidebarCollapsed } = useShell();
 const focused = ref(false);
@@ -57,7 +67,6 @@ watch(sidebarCollapsed, (collapsed) => {
 onScopeDispose(() => {
   if (restoreSidebar) sidebarCollapsed.value = false;
 });
-const wantsSplit = ref(false);
 const canSplit = computed(() => width.value >= 780);
 const split = computed(
   () => wantsSplit.value && canSplit.value && !!activeNoteId.value,
@@ -66,7 +75,6 @@ const panels = [
   { slot: "source" as const, defaultSize: 50, minSize: 40 },
   { slot: "notes" as const, defaultSize: 50, minSize: 40 },
 ];
-const workspace = readerState(props.bookId);
 const {
   sectionId: activeSectionId,
   navigation: navigationRequest,
@@ -85,6 +93,8 @@ const {
   editing,
   editRequest,
   noteError,
+  notesError,
+  notesLoading,
   loadNotes,
   loadActive,
   selectNote,
@@ -107,12 +117,28 @@ watch([activeNoteId, split], ([id, enabled]) => {
 });
 
 const sections = computed(() => detail.value?.sections ?? []);
+const title = computed(
+  () =>
+    books.value.find((b) => b.id === props.bookId)?.title ||
+    detail.value?.book.title ||
+    "Book",
+);
+const scope = computed(() => generationScope(sections.value, selection.value));
+const jobScope = computed(() => {
+  const ids = activeJob.value?.sectionIds;
+  return ids
+    ? generationScope(sections.value, {
+        wholeBook: !ids.length,
+        sectionIds: ids,
+      }).summary
+    : undefined;
+});
 const activeSection = computed(
   () =>
     sections.value.find((section) => section.id === activeSectionId.value) ??
     null,
 );
-const generating = computed(() => activeNote.value?.status === "generating");
+const generating = computed(() => activeJob.value?.status === "generating");
 const missingProvider = computed(
   () =>
     activeNote.value?.resumable &&
@@ -128,8 +154,9 @@ const canMake = computed(
   () =>
     loaded.value &&
     !!defaultModel.value?.model &&
-    sections.value.length > 0 &&
-    (selection.value.wholeBook || selection.value.sectionIds.length > 0) &&
+    scope.value.units.length > 0 &&
+    (selection.value.wholeBook ||
+      selection.value.sectionIds.every((id) => scope.value.included.has(id))) &&
     !noteJobs.all.value.some((job) => job.bookId === props.bookId),
 );
 
@@ -175,8 +202,25 @@ function follow() {
 }
 
 function editNote(id: string) {
+  if (id === provisionalId(props.bookId)) return newNote();
+  openingEditor = railOpen.value;
   railOpen.value = false;
   selectNote(id, true);
+}
+function newNote() {
+  if (activeNoteId.value !== provisionalId(props.bookId))
+    workspace.beforeDraft = activeNoteId.value;
+  openingEditor = railOpen.value;
+  railOpen.value = false;
+  createNote();
+  if (!openingEditor && editing.value) noteView.value?.focusEditor();
+}
+function cancelNewNote() {
+  const previous = workspace.beforeDraft;
+  workspace.beforeDraft = null;
+  if (previous && allNotes.value.some((note) => note.id === previous))
+    selectNote(previous);
+  else activeNoteId.value = null;
 }
 function readSection(sectionId: string) {
   workspace.page =
@@ -198,6 +242,7 @@ function pageChanged(page: number) {
 }
 
 function openNote(noteId: string) {
+  if (noteId === provisionalId(props.bookId)) return newNote();
   railOpen.value = false;
   selectNote(noteId);
 }
@@ -211,22 +256,23 @@ function makeNotes() {
   );
   if (!noteId) return;
   activeNoteId.value = noteId;
-  instructions.value = "";
 }
 
 function stopNotes() {
   if (activeNoteId.value) noteJobs.stop(activeNoteId.value);
 }
 
-const makeLabel = computed(() =>
-  selection.value.wholeBook
-    ? "Make notes for whole book"
-    : !selection.value.sectionIds.length
-      ? "Select sections for notes"
-      : selection.value.sectionIds.length === 1
-        ? `Make notes for ${sections.value.find((s) => s.id === selection.value.sectionIds[0])?.title ?? "section"}`
-        : `Make notes for ${selection.value.sectionIds.length} sections`,
-);
+const makeLabel = computed(() => {
+  const { units, summary } = scope.value;
+  if (!units.length) return "Select sections for notes";
+  if (selection.value.wholeBook)
+    return `Make notes for whole book · ${summary}`;
+  if (units.length === 1 && scope.value.included.size === 1) {
+    const title = sections.value.find((s) => s.id === units[0].id)?.title;
+    if (title) return `Make notes for ${title}`;
+  }
+  return `Make notes for ${summary}`;
+});
 function askSource() {
   if (!canAsk.value) return;
   if (activeNoteId.value) return noteActions.askNote(activeNoteId.value);
@@ -252,11 +298,13 @@ function resume() {
     <template #header>
       <UDashboardNavbar>
         <template #title>
-          <span class="truncate py-1 text-sm font-medium text-highlighted">
-            {{
-              books.find(b=>b.id===bookId)?.title || detail?.book.title || "Book"
-            }}
-          </span>
+          <span
+            :title="title"
+            class="truncate py-1 text-sm font-medium text-highlighted"
+            >{{
+              title
+            }}</span
+          >
         </template>
         <template #right>
           <UButton
@@ -271,13 +319,14 @@ function resume() {
             @click="setFocus(!focused)"
           />
           <UButton
-            v-if="activeNoteId && canSplit"
+            v-if="activeNoteId && (canSplit || wantsSplit)"
             size="sm"
             variant="ghost"
             color="neutral"
             :aria-pressed="split"
             icon="i-lucide-columns-2"
-            :label="split?'Note only':'Split view'"
+            :label="split?'Note only':canSplit?'Split view':'Split paused'"
+            :title="canSplit ? undefined : 'Split view resumes when there is room. Click to keep note only.'"
             @click="wantsSplit=!wantsSplit"
           />
           <UButton
@@ -285,7 +334,8 @@ function resume() {
             color="neutral"
             variant="ghost"
             size="sm"
-            :label="activeNote?'Ask about note':'Ask about section'"
+            :label="compact ? 'Ask' : activeNote?'Ask about note':'Ask about section'"
+            :title="activeNote?'Ask about note':'Ask about section'"
             @click="askSource"
           />
           <UButton
@@ -346,6 +396,9 @@ function resume() {
             @update:selection="workspace.followSection=false"
             :sections="sections"
             :notes="allNotes"
+            :notes-error="notesError"
+            :notes-loading="notesLoading"
+            @retry="loadNotes"
             :note-actions="noteActions"
             :following="workspace.followSection"
             :active-section-id="activeSectionId"
@@ -353,7 +406,7 @@ function resume() {
             @read="readSection"
             @note="openNote"
             @edit="editNote"
-            @create="createNote"
+            @create="newNote"
             @follow="follow"
           />
         </aside>
@@ -363,7 +416,7 @@ function resume() {
           title="Book navigation"
           side="left"
           :ui="{content:'top-(--titlebar-height) w-72',body:'min-h-0 overflow-hidden p-0 sm:p-0',overlay:'top-(--titlebar-height)'}"
-          @after:leave="railButton?.$el.focus()"
+          :content="{ onCloseAutoFocus: restoreFocus }"
           ><template #body
             ><BookNavigation
               id="book-navigation"
@@ -372,6 +425,9 @@ function resume() {
               @update:selection="workspace.followSection=false"
               :sections="sections"
               :notes="allNotes"
+              :notes-error="notesError"
+              :notes-loading="notesLoading"
+              @retry="loadNotes"
               :note-actions="noteActions"
               :following="workspace.followSection"
               :active-section-id="activeSectionId"
@@ -379,7 +435,7 @@ function resume() {
               @read="readSection"
               @note="openNote"
               @edit="editNote"
-              @create="createNote"
+              @create="newNote"
               @follow="follow"
             /></template
           ></USlideover
@@ -422,6 +478,8 @@ function resume() {
                 />
                 <BookNoteView
                   v-else-if="activeNote"
+                  ref="noteView"
+                  :scope-label="jobScope"
                   class="min-h-0 flex-1"
                   :note="activeNote"
                   :start-editing="editRequest===activeNote.id"
@@ -429,7 +487,10 @@ function resume() {
                   @editing="editing=$event; if($event) editRequest=null"
                   :continuable="activeNote.resumable && !missingProvider && !noteJobs.all.value.some(j=>j.bookId===bookId)"
                   @resume="resume"
+                  @retry="noteJobs.retryLoad"
+                  @dismiss="noteJobs.dismiss"
                   @source="activeNoteId=null"
+                  @cancel-draft="cancelNewNote"
                   :job="activeJob"
                   @deleted="onDeleted"
                 />
@@ -450,6 +511,7 @@ function resume() {
               :generating="generating"
               :stopping="activeJob?.stopping"
               :label="makeLabel"
+              :scope-label="scope.summary"
               @make="makeNotes"
               @stop="stopNotes"
             />

@@ -24,7 +24,11 @@ export function useConversationMenu() {
     if (c) await remove(c.id);
   }
 
-  function items(c: ConversationDto, onRename: () => void) {
+  function items(
+    c: ConversationDto,
+    onRename: () => void,
+    messageId?: string | null,
+  ) {
     const open = !!findChat(tabs.value, c.id);
     return [
       [
@@ -34,7 +38,7 @@ export function useConversationMenu() {
               {
                 label: "Open in new tab",
                 icon: "i-lucide-square-plus",
-                onSelect: () => select(c.id, { newTab: true }),
+                onSelect: () => select(c.id, { newTab: true, messageId }),
               },
             ]),
         {

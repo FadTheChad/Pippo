@@ -161,13 +161,10 @@ export function useProject(context: () => string) {
       if (pending.get(key) === token) pending.delete(key);
     }
   }
-  function setAccess(change: Partial<ProjectInfo["access"]>) {
+  function setAccess(access: ProjectInfo["access"]) {
     return operation(async (_, current) => {
       if (!current) return null;
-      const result = await commands.projectAccess(current.id, {
-        ...current.access,
-        ...change,
-      });
+      const result = await commands.projectAccess(current.id, access);
       if (result.status === "error") throw result.error;
       return result.data;
     });

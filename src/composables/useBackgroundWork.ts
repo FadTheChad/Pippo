@@ -1,8 +1,9 @@
 import { computed } from "vue";
-import { useChatSessions } from "./useChatSessions";
+import { noteProgressText } from "../lib/notes";
+import { type ChatSession, useChatSessions } from "./useChatSessions";
 import { useConversations } from "./useConversations";
 import { useLibrary } from "./useLibrary";
-import { useNoteJobs } from "./useNoteJobs";
+import { type NoteJob, useNoteJobs } from "./useNoteJobs";
 import { hasPendingReview } from "./useProject";
 import { useStudyNavigation } from "./useStudyNavigation";
 import { readerState } from "./useStudyState";
@@ -17,10 +18,30 @@ type Task = {
   open: () => Promise<void>;
 };
 
+function noteStatus(note: NoteJob) {
+  if (note.stopping) return "Stopping…";
+  const phase = note.phase === "thinking" ? "Thinking" : "Writing notes";
+  return note.progress
+    ? `${phase} · ${noteProgressText(note.progress)}`
+    : phase;
+}
+
+function chatStatus(session: ChatSession | undefined, review: boolean) {
+  if (session?.stopping.value) return "Stopping…";
+  if (
+    session?.reconciling.value ||
+    (session?.locked.value && !session.busy.value)
+  )
+    return "Finishing…";
+  if (review) return "Review needed";
+  if (!session?.busy.value) return;
+  return session.status.value === "submitted" ? "Connecting…" : "Responding";
+}
+
 export function useBackgroundWork() {
   const { activeTab, openLibrary } = useTabs();
   const { conversations, select } = useConversations();
-  const { isStreaming } = useChatSessions();
+  const { peek } = useChatSessions();
   const { active: notes } = useNoteJobs();
   const { importing } = useLibrary();
   const { openSource } = useStudyNavigation();
@@ -35,17 +56,36 @@ export function useBackgroundWork() {
     return notes.value.find((job) => job.id === noteId);
   });
 
+  const chat = computed(() => (chatId.value ? peek(chatId.value) : undefined));
+  const current = computed(() => {
+    if (activeNote.value) return noteStatus(activeNote.value);
+    const session = chat.value;
+    const status = chatStatus(
+      session,
+      !!chatId.value && hasPendingReview(chatId.value),
+    );
+    if (status !== "Responding" || !session) return status;
+    // Inspect live parts only for the foreground chat, not on every background token.
+    const last = session.messages.value.at(-1);
+    const part = last?.role === "assistant" ? last.parts.at(-1) : undefined;
+    if (part?.type === "reasoning" && part.state === "streaming")
+      return "Thinking…";
+    if (part?.type === "text" && part.state === "streaming") return "Writing…";
+    return status;
+  });
+
   // Sessions outlive tabs. A review can pause a reply, but is still one task.
   const chats = computed(() => {
     const tasks: Task[] = [];
     for (const chat of conversations.value) {
       if (chat.id === chatId.value) continue;
-      const review = hasPendingReview(chat.id);
-      if (!review && !isStreaming(chat.id)) continue;
+      const status = chatStatus(peek(chat.id), hasPendingReview(chat.id));
+      if (!status) continue;
+      const review = status === "Review needed";
       tasks.push({
         id: `chat:${chat.id}`,
         label: chat.title || "Untitled",
-        status: review ? "Awaiting review" : "Responding",
+        status,
         icon: review ? "i-lucide-file-clock" : "i-lucide-message-square",
         review,
         open: () => select(chat.id, { newTab: true }),
@@ -61,11 +101,7 @@ export function useBackgroundWork() {
       tasks.push({
         id: `note:${note.id}`,
         label: note.title,
-        status: note.stopping
-          ? "Stopping"
-          : note.phase === "thinking"
-            ? "Thinking"
-            : "Making notes",
+        status: noteStatus(note),
         icon: "i-lucide-notebook",
         open: () => openSource(note.bookId, null, null, note.id),
       });
@@ -81,5 +117,5 @@ export function useBackgroundWork() {
     }
     return tasks;
   });
-  return { chatId, activeNote, background };
+  return { chatId, chat, activeNote, current, background };
 }

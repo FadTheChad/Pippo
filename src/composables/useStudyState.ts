@@ -56,11 +56,17 @@ export function promoteContext(from: string, to: string) {
 type ReaderState = {
   sectionId: string | null;
   noteId: string | null;
+  beforeDraft: string | null;
   selection: NoteSelection;
   instructions: string;
   page: number | null;
   navigation: number;
   followSection: boolean;
+  split: boolean;
+  railCollapsed: boolean;
+  treeScroll: number;
+  notesScroll: number;
+  expanded: string[] | null;
 };
 const readers = reactive(new Map<string, ReaderState>());
 export function readerState(id: string) {
@@ -68,11 +74,17 @@ export function readerState(id: string) {
     readers.set(id, {
       sectionId: null,
       noteId: null,
+      beforeDraft: null,
       selection: { wholeBook: noteDefault.value === "book", sectionIds: [] },
       instructions: "",
       page: null,
       navigation: 0,
       followSection: noteDefault.value !== "book",
+      split: false,
+      railCollapsed: false,
+      treeScroll: 0,
+      notesScroll: 0,
+      expanded: null,
     });
   const state = readers.get(id);
   if (!state) throw new Error("Missing reader state");

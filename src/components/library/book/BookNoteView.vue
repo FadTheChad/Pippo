@@ -2,8 +2,10 @@
 import {
   computed,
   defineAsyncComponent,
+  nextTick,
   onScopeDispose,
   ref,
+  useTemplateRef,
   watch,
 } from "vue";
 import { commands, type NoteDto } from "../../../bindings";
@@ -23,6 +25,7 @@ const props = defineProps<{
   job?: NoteJob;
   continuable?: boolean;
   startEditing?: boolean;
+  scopeLabel?: string;
   pdfExport?: boolean;
 }>();
 const emit = defineEmits<{
@@ -30,6 +33,9 @@ const emit = defineEmits<{
   resume: [];
   editing: [editing: boolean];
   source: [];
+  cancelDraft: [];
+  retry: [id: string];
+  dismiss: [id: string];
 }>();
 
 const {
@@ -41,7 +47,31 @@ const {
   dirty,
   saving,
   save,
+  saveError,
+  storageWarning,
+  provisional,
 } = useNoteDraft(() => props.note);
+const editor = useTemplateRef<InstanceType<typeof NoteEditor>>("editor");
+const body = useTemplateRef<HTMLElement>("body");
+function focusEditor() {
+  editor.value?.focus();
+}
+defineExpose({ focusEditor });
+let readingPosition = 0;
+watch(editing, (active) => {
+  if (active) readingPosition = body.value?.scrollTop ?? 0;
+  else
+    void nextTick(() => {
+      if (body.value) {
+        body.value.scrollTop = readingPosition;
+        body.value.focus({ preventScroll: true });
+      }
+    });
+});
+function cancelEdit() {
+  discard();
+  if (provisional.value) emit("cancelDraft");
+}
 const exporting = ref(false);
 const discardOpen = ref(false);
 const pdfOpen = ref(false);
@@ -54,6 +84,16 @@ const generating = computed(() => props.note.status === "generating");
 const progress = computed(() => props.job?.progress);
 const phase = computed(() => props.job?.phase);
 const progressText = computed(() => noteProgressText(progress.value));
+const status = computed(() => {
+  if (props.job?.unsaved) return "Not saved";
+  if (generating.value) {
+    if (props.job && props.job.status !== "generating") return "Saving…";
+    return `${phase.value === "thinking" ? "Thinking" : "Writing notes"} · ${progressText.value}`;
+  }
+  if (props.note.status === "failed") return "Generation failed";
+  if (props.note.status === "cancelled") return "Generation stopped";
+  return "";
+});
 
 watch(
   [() => props.note.id, () => props.startEditing],
@@ -69,6 +109,7 @@ watch([() => props.note.id, editing], () => emit("editing", editing.value), {
 watch(
   () => props.note.id,
   () => {
+    readingPosition = 0;
     pdfOpen.value = false;
     deleteOpen.value = false;
     discardOpen.value = false;
@@ -77,18 +118,20 @@ watch(
   },
 );
 
-async function saveEdit() {
-  try {
-    await save();
-  } catch (error) {
-    notifyError("Could not save notes", error);
-  }
+function retryStored() {
+  if (props.job?.unsaved) emit("retry", props.job.id);
+}
+function discardTemporary() {
+  if (props.job?.unsaved) emit("dismiss", props.job.id);
 }
 
 async function copy() {
-  if (!props.note.content) return;
+  const content = editing.value
+    ? [editTitle.value, editContent.value].filter(Boolean).join("\n\n")
+    : props.note.content;
+  if (!content) return;
   try {
-    await navigator.clipboard.writeText(props.note.content);
+    await navigator.clipboard.writeText(content);
     copied.value = true;
     clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
@@ -168,7 +211,9 @@ onScopeDispose(() => clearTimeout(copyTimer));
             @click="emit('source')"
           />
           <span v-if="editing" role="status" class="text-xs text-muted">
-            {{ saving ? 'Saving…' : dirty ? 'Unsaved changes' : 'Editing' }}
+            {{
+              saving ? 'Saving…' : dirty ? 'Unsaved changes' : provisional ? 'Draft' : 'Editing'
+            }}
           </span>
         </div>
         <div v-if="editing" class="flex flex-wrap items-center gap-2">
@@ -184,15 +229,40 @@ onScopeDispose(() => clearTimeout(copyTimer));
             variant="ghost"
             size="sm"
             :disabled="saving"
-            @click="dirty ? discardOpen=true : discard()"
+            @click="dirty ? discardOpen=true : cancelEdit()"
           />
           <UButton
-            label="Save"
+            :label="saveError ? 'Retry save' : 'Save'"
             size="sm"
             :loading="saving"
             :disabled="!editTitle.trim()"
-            @click="saveEdit"
+            @click="save"
           />
+          <div
+            v-if="storageWarning || saveError"
+            role="alert"
+            class="flex w-full items-center justify-between gap-2 text-xs"
+          >
+            <div class="min-w-0 [overflow-wrap:anywhere]">
+              <p
+                v-if="saveError"
+                class="line-clamp-2 text-error"
+                :title="saveError"
+              >
+                Could not save: {{ saveError }}
+              </p>
+              <p v-if="storageWarning" class="text-warning">
+                These changes are only available in this window.
+              </p>
+            </div>
+            <UButton
+              :label="copied?'Copied':'Copy'"
+              size="xs"
+              color="neutral"
+              variant="ghost"
+              @click="copy"
+            />
+          </div>
           <UAlert
             v-if="note.resumable || continuable"
             class="w-full [@media(max-height:600px)]:p-2"
@@ -206,22 +276,19 @@ onScopeDispose(() => clearTimeout(copyTimer));
           <div class="min-w-0 flex-1 basis-32">
             <h2
               :title="note.title"
-              class="line-clamp-2 text-xl font-light tracking-tight [overflow-wrap:anywhere] text-highlighted [@media(max-height:600px)]:line-clamp-1 [@media(max-height:600px)]:text-base"
+              class="line-clamp-2 text-xl font-semibold tracking-tight [overflow-wrap:anywhere] text-highlighted [@media(max-height:600px)]:line-clamp-1 [@media(max-height:600px)]:text-base"
             >
               {{ note.title || "Untitled notes" }}
             </h2>
             <p
-              v-if="generating || note.status === 'failed' || note.status === 'cancelled'"
+              v-if="status"
               class="mt-1 text-xs [@media(max-height:600px)]:mt-0"
               :class="note.status === 'failed' ? 'text-error' : 'text-dimmed'"
             >
-              {{
-                generating
-                  ? `${phase === 'thinking' ? 'Thinking' : 'Writing notes'} · ${progressText}`
-                  : note.status === "failed"
-                    ? "Generation failed"
-                    : "Generation stopped"
-              }}
+              {{ status }}
+            </p>
+            <p v-if="generating && scopeLabel" class="mt-1 text-xs text-muted">
+              {{ scopeLabel }}
             </p>
           </div>
 
@@ -232,6 +299,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
               color="neutral"
               variant="outline"
               label="Continue notes"
+              title="Continue from the last completed part. The unfinished part will be regenerated."
               @click="emit('resume')"
             />
             <UButton
@@ -240,7 +308,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
               size="xs"
               icon="i-lucide-pencil"
               label="Edit"
-              :disabled="generating"
+              :disabled="generating || !!job"
               @click="startEdit"
             />
             <UButton
@@ -249,12 +317,14 @@ onScopeDispose(() => clearTimeout(copyTimer));
               variant="ghost"
               size="xs"
               aria-label="Copy notes"
+              class="compact-action"
+              :title="copied ? 'Copied' : 'Copy notes'"
               :disabled="!note.content"
               @click="copy"
             />
             <UDropdownMenu
               :items="exportItems"
-              :disabled="generating || exporting"
+              :disabled="generating || !!job || exporting"
               :content="{ align: 'end' }"
             >
               <UButton
@@ -263,8 +333,10 @@ onScopeDispose(() => clearTimeout(copyTimer));
                 variant="ghost"
                 size="xs"
                 aria-label="Export notes"
+                class="compact-action"
+                title="Export notes"
                 :loading="exporting"
-                :disabled="generating"
+                :disabled="generating || !!job"
               />
             </UDropdownMenu>
             <UButton
@@ -273,7 +345,9 @@ onScopeDispose(() => clearTimeout(copyTimer));
               variant="ghost"
               size="xs"
               aria-label="Delete notes"
-              :disabled="generating"
+              class="compact-action"
+              title="Delete notes"
+              :disabled="generating || !!job"
               @click="deleteOpen = true"
             />
           </div>
@@ -289,18 +363,42 @@ onScopeDispose(() => clearTimeout(copyTimer));
         />
       </header>
     </div>
-    <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-8 sm:px-6">
+    <div
+      v-if="editing"
+      class="mx-auto min-h-0 w-full max-w-3xl flex-1 px-4 pt-2 pb-3"
+    >
+      <NoteEditor ref="editor" :key="note.id" v-model="editContent" />
+    </div>
+    <div
+      v-else
+      ref="body"
+      tabindex="-1"
+      class="min-h-0 flex-1 overflow-y-auto px-4 pb-8 sm:px-6"
+    >
       <div
         class="mx-auto w-full max-w-3xl pt-5 [@media(max-height:600px)]:pt-2"
       >
         <UAlert
-          v-if="note.status === 'failed' && note.error"
+          v-if="!job?.unsaved && note.status === 'failed' && note.error"
           class="mb-5"
           title="Could not finish these notes"
           :description="note.error"
           color="error"
           variant="subtle"
           icon="i-lucide-circle-alert"
+        />
+        <UAlert
+          v-if="job?.unsaved"
+          class="mb-5"
+          title="These notes were not saved"
+          :description="job.error || 'The generated text is only available in this window.'"
+          color="warning"
+          variant="subtle"
+          :actions="[
+            { label: 'Retry save', disabled:job.recovering, onClick: retryStored },
+            { label: copied?'Copied':'Copy text', disabled:!note.content, onClick: copy },
+            { label: 'Discard temporary result', disabled:job.recovering, onClick: discardTemporary },
+          ]"
         />
 
         <UChatReasoning
@@ -318,10 +416,12 @@ onScopeDispose(() => clearTimeout(copyTimer));
           <AppMarkdown :text="job.reasoning" streaming />
         </UChatReasoning>
 
-        <NoteEditor v-if="editing" :key="note.id" v-model="editContent" />
-
+        <p v-if="continuable" class="mb-4 text-xs text-muted">
+          Continue from the last completed part. The unfinished part will be
+          regenerated.
+        </p>
         <UChatShimmer
-          v-else-if="generating && !note.content && phase !== 'thinking'"
+          v-if="generating && !note.content && phase !== 'thinking'"
           text="Writing notes…"
           class="text-sm"
         />
@@ -340,6 +440,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
     <UModal
       v-model:open="discardOpen"
       title="Discard unsaved edits?"
+      :content="{onCloseAutoFocus: event => { if(editing) {event.preventDefault(); focusEditor()} }}"
       :ui="{footer:'justify-end'}"
       ><template #footer
         ><UButton
@@ -350,7 +451,7 @@ onScopeDispose(() => clearTimeout(copyTimer));
         /><UButton
           color="error"
           label="Discard"
-          @click="discardOpen=false;discard()"
+          @click="discardOpen=false;cancelEdit()"
         /></template
       ></UModal
     >

@@ -1,54 +1,91 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed } from "vue";
 import { useProject } from "../../composables/useProject";
 
 const props = defineProps<{
   contextKey: string;
   disabled: boolean;
-  contextOnly?: boolean;
+  libraryLabel?: string;
 }>();
-const openedAsContext = ref(false);
+const modes = [
+  {
+    value: "read",
+    label: "Read only",
+    description: "Pippo can read eligible files. It cannot change them.",
+  },
+  {
+    value: "review",
+    label: "Review changes",
+    description: "Pippo asks you to approve each change before writing a file.",
+  },
+  {
+    value: "auto",
+    label: "Apply automatically",
+    description: "Pippo can create and edit files without asking first.",
+  },
+];
 const { project, busy, restoreError, attach, disconnect, setAccess } =
   useProject(() => props.contextKey);
 const locked = computed(() => props.disabled || busy.value);
-const label = computed(() => {
-  const folder = project.value;
-  if (props.contextOnly) return "Context";
-  if (!folder) return restoreError.value ? "Reconnect project" : "Project off";
-  const mode = !folder.access.writable
-    ? "Read-only"
-    : folder.access.autoApply
-      ? "Auto-apply"
-      : "Review edits";
-  return `Project: ${folder.name} · ${mode}`;
-});
+const mode = computed<"read" | "auto" | "review">(() =>
+  !project.value?.access.writable
+    ? "read"
+    : project.value.access.autoApply
+      ? "auto"
+      : "review",
+);
+const permission = computed(
+  () =>
+    ({ read: "Read-only", review: "Review edits", auto: "Auto-apply" })[
+      mode.value
+    ],
+);
+const folderLabel = computed(() =>
+  project.value
+    ? `${project.value.name} · ${permission.value}`
+    : restoreError.value
+      ? "Reconnect project"
+      : "",
+);
+const label = computed(() =>
+  ["Context", props.libraryLabel, folderLabel.value]
+    .filter(Boolean)
+    .join(" · "),
+);
+function choose(value: string | undefined) {
+  if (!value || locked.value || mode.value === value) return;
+  void setAccess({ writable: value !== "read", autoApply: value === "auto" });
+}
 </script>
 
 <template>
   <UModal
     :key="contextKey"
-    :title="contextOnly || openedAsContext ? 'Chat context' : 'Project folder'"
-    @update:open="openedAsContext = $event && !!contextOnly"
+    title="Chat context"
     description="Your provider can read eligible files in the folder you choose. This chat remembers access and saves file excerpts, search results and applied changes locally."
     :ui="{ content: 'max-w-lg', body: 'space-y-4' }"
   >
     <UButton
       :disabled="!project && locked"
-      :color="restoreError ? 'warning' : project ? 'primary' : 'neutral'"
+      :color="restoreError ? 'warning' : project || libraryLabel ? 'primary' : 'neutral'"
       variant="ghost"
       size="xs"
-      :icon="contextOnly ? 'i-lucide-plus' : project?.access.writable ? 'i-lucide-folder-pen' : project ? 'i-lucide-folder-open' : 'i-lucide-folder'"
+      :icon="project?.access.writable ? 'i-lucide-folder-pen' : project ? 'i-lucide-folder-open' : libraryLabel ? 'i-lucide-book-open' : 'i-lucide-plus'"
       :aria-label="label"
       :title="label"
-      class="min-w-0 max-w-52"
+      class="min-w-0 max-w-72"
     >
-      <span class="truncate"> {{ project?.name ?? label }}</span>
-      <span v-if="project?.access.writable" class="shrink-0 text-muted">{{
-        project.access.autoApply?'Auto-apply':'Review edits'
+      <span v-if="libraryLabel" class="truncate-label">{{ libraryLabel }}</span>
+      <span v-if="project" class="truncate-label"
+        >{{ libraryLabel ? '· ' : '' }}{{ project.name }}</span
+      >
+      <span v-if="project" class="shrink-0 text-muted">{{ permission }}</span>
+      <span v-else-if="restoreError || !libraryLabel" class="truncate-label">{{
+        folderLabel || 'Context'
       }}</span>
     </UButton>
     <template #body>
-      <slot v-if="contextOnly || openedAsContext" />
+      <slot />
       <div
         v-if="!project"
         class="flex flex-wrap items-center justify-between gap-2"
@@ -92,19 +129,12 @@ const label = computed(() => {
             >Disconnect</UButton
           >
         </div>
-        <USwitch
-          label="Allow file changes"
-          :model-value="project.access.writable"
+        <URadioGroup
+          legend="Folder access"
+          :items="modes"
+          :model-value="mode"
           :disabled="locked"
-          :description="project.access.autoApply ? 'Pippo can create and edit files immediately, without asking.' : 'Pippo asks before writing each file.'"
-          @update:model-value="setAccess({writable:$event})"
-        />
-        <USwitch
-          label="Auto-apply changes"
-          :model-value="project.access.autoApply"
-          :disabled="locked"
-          :description="project.access.writable ? 'Turn off to review each diff before it is written.' : 'Applies only when file changes are allowed.'"
-          @update:model-value="setAccess({autoApply:$event})"
+          @update:model-value="choose"
         />
       </template>
     </template>

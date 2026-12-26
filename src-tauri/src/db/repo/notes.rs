@@ -189,6 +189,24 @@ pub async fn update_note_content(
 ) -> AppResult<()> {
     super::transaction(db, async move |tx| {
         let mut note = require_running(tx, id).await?;
+        // On resume the saved body still includes the previous unfinished part.
+        // Replace it only once that part has a durable checkpoint of its own.
+        let content = if status != NoteStatus::Done && !note.content.is_empty() {
+            let parts = NotePart::filter(NotePart::fields().note_id().eq(id))
+                .order_by(NotePart::fields().position().asc())
+                .exec(tx)
+                .await?;
+            let completed: String = parts.into_iter().map(|p| p.content).collect();
+            if note.content.starts_with(&completed) && note.content.len() > completed.len() {
+                std::mem::take(&mut note.content)
+            } else if content.starts_with(&completed) {
+                content
+            } else {
+                completed
+            }
+        } else {
+            content
+        };
         note.update()
             .content(content)
             .status(status)
@@ -272,7 +290,9 @@ pub async fn delete_note(db: &Db, id: &str) -> AppResult<()> {
 pub async fn fail_interrupted_notes(db: &Db) -> AppResult<u64> {
     Ok(toasty::sql::statement(
         "UPDATE notes SET status = 'failed', error = 'Interrupted when Pippo closed.', \
-         content = COALESCE((SELECT group_concat(content, '') FROM (SELECT content FROM note_parts WHERE note_id=notes.id ORDER BY position)), content), \
+         content = (SELECT CASE WHEN body IS NULL OR instr(notes.content, body) = 1 \
+            THEN notes.content ELSE body END FROM (SELECT group_concat(content, '') AS body FROM \
+            (SELECT content FROM note_parts WHERE note_id=notes.id ORDER BY position))), \
          updated_at = ?1 WHERE status = 'generating'",
     )
     .bind(now_ms())

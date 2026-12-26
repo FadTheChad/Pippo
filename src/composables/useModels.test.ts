@@ -37,6 +37,22 @@ describe("useModels", () => {
     expect(lists.p?.models).toEqual([]);
   });
 
+  it("keeps a working catalog after a refresh rejects and clears the warning on retry", async () => {
+    const { lists, listModels } = useModels();
+    const data = [{ id: "m", name: null }];
+    listModelsMock.mockResolvedValue({ status: "ok", data });
+    await listModels("p");
+    listModelsMock.mockRejectedValueOnce(new Error("offline"));
+    await listModels("p", true);
+    expect(lists.p).toMatchObject({
+      models: data,
+      error: "offline",
+      loading: false,
+    });
+    await listModels("p", true);
+    expect(lists.p).toMatchObject({ models: data, error: "" });
+  });
+
   it("records errors and drops responses after invalidate", async () => {
     const { lists, listModels, invalidate } = useModels();
     listModelsMock.mockResolvedValue({

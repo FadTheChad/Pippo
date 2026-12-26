@@ -4,11 +4,11 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   useDevicePixelRatio,
   usePreferredReducedMotion,
+  useTimeoutFn,
   useWindowSize,
 } from "@vueuse/core";
 import { computed, onMounted, ref } from "vue";
 import { version } from "../../package.json";
-import { notify, notifyError } from "../lib/notify";
 import AppLogo from "./AppLogo.vue";
 
 const agent = navigator.userAgent;
@@ -80,59 +80,102 @@ const localDetails = [
   },
 ];
 
+const copied = ref(false);
+const copyFailed = ref(false);
+const { start: resetCopy } = useTimeoutFn(
+  () => {
+    copied.value = false;
+  },
+  1800,
+  { immediate: false },
+);
+
 async function copyReport() {
   const lines = report.value.map(({ label, value }) => `${label}: ${value}`);
   try {
     await navigator.clipboard.writeText(
       `Pippo ${version}\n${lines.join("\n")}`,
     );
-    notify({ title: "Diagnostics copied" });
-  } catch (error) {
-    notifyError("Could not copy diagnostics", error);
+    copied.value = true;
+    copyFailed.value = false;
+    resetCopy();
+  } catch {
+    copied.value = false;
+    copyFailed.value = true;
   }
 }
 </script>
 
 <template>
-  <div class="space-y-8">
-    <div class="py-6">
+  <div class="mx-auto max-w-lg">
+    <div class="flex flex-col items-center pb-6 pt-2 md:pb-8 md:pt-6">
       <AppLogo size="lg" />
-      <p class="mt-3 text-xs text-muted">Pippo · Version {{ version }}</p>
-      <p class="mt-3 text-sm text-muted">
+      <h2
+        class="mt-3 flex items-baseline gap-2 select-text text-xl font-semibold text-highlighted"
+      >
+        Pippo
+        <span class="text-sm font-normal tabular-nums text-muted"
+          >v{{ version }}</span
+        >
+      </h2>
+      <p class="mt-1 text-sm text-muted">
         Made with
         <span class="text-primary" aria-label="love" role="img">♥</span>
         by F.
       </p>
-      <a
-        class="mt-2 inline-block text-sm text-primary underline"
-        href="https://github.com/FadTheChad/Pippo"
-        >Project repository</a
-      >
-    </div>
-    <details>
-      <summary class="mb-3 text-sm font-medium text-highlighted">
-        Device diagnostics
-      </summary>
-      <dl class="divide-y divide-default border-y border-default">
-        <div
-          v-for="detail in [...report, ...localDetails]"
-          :key="detail.label"
-          class="flex flex-wrap justify-between gap-2 py-3 text-sm"
-        >
-          <dt class="text-muted">{{ detail.label }}</dt>
-          <dd class="text-highlighted">{{ detail.value }}</dd>
-        </div>
-      </dl>
       <UButton
-        class="mt-3"
+        class="mt-4"
         color="neutral"
         variant="outline"
         size="sm"
-        icon="i-lucide-copy"
-        label="Copy diagnostics"
-        title="Excludes language and time zone"
-        @click="copyReport"
+        to="https://github.com/FadTheChad/Pippo"
+        external
+        label="View on GitHub"
+        trailing-icon="i-lucide-arrow-up-right"
       />
-    </details>
+    </div>
+    <UCollapsible class="border-t border-default pt-2">
+      <UButton
+        class="group w-full justify-between"
+        color="neutral"
+        variant="ghost"
+        label="Device diagnostics"
+        trailing-icon="i-lucide-chevron-down"
+        :ui="{trailingIcon:'size-4 text-muted group-aria-expanded:rotate-180'}"
+      />
+      <template #content>
+        <div class="px-2.5 pt-2">
+          <dl class="select-text space-y-2 text-sm">
+            <div
+              v-for="detail in [...report, ...localDetails]"
+              :key="detail.label"
+              class="flex flex-wrap justify-between gap-x-4 gap-y-1"
+            >
+              <dt class="text-muted">{{ detail.label }}</dt>
+              <dd class="tabular-nums text-highlighted wrap-anywhere">
+                {{ detail.value }}
+              </dd>
+            </div>
+          </dl>
+          <div class="mt-4 flex flex-wrap items-center gap-3">
+            <UButton
+              color="neutral"
+              variant="outline"
+              size="sm"
+              :icon="copied ? 'i-lucide-check' : 'i-lucide-copy'"
+              :label="copied ? 'Diagnostics copied' : 'Copy diagnostics'"
+              @click="copyReport"
+            />
+            <span class="text-xs text-muted"
+              >Excludes language and time zone.</span
+            >
+          </div>
+          <p v-if="copyFailed" role="alert" class="mt-2 text-sm text-error">
+            Could not copy diagnostics. Select the details above and copy them
+            manually.
+          </p>
+        </div>
+      </template>
+    </UCollapsible>
   </div>
 </template>

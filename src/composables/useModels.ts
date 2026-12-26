@@ -1,4 +1,4 @@
-import { reactive } from "vue";
+import { markRaw, reactive } from "vue";
 import { commands, type ModelInfo_Serialize as ModelInfo } from "../bindings";
 import type { ModelListState } from "../lib/models";
 import { errorText } from "../transport";
@@ -34,14 +34,15 @@ function listModels(
       if (r.status === "error") throw r.error;
       models = r.data;
     } catch (e) {
-      error = errorText(e);
+      error = errorText(e) || "The provider did not respond.";
     }
     const state = lists[providerId];
     if (state && (versions.get(providerId) ?? 0) === version) {
       state.loading = false;
       state.error = error;
       if (models) {
-        state.models = models;
+        // Catalogs are replaced as a whole. Avoid proxying every model during search.
+        state.models = markRaw(models);
         state.loaded = true;
       }
     }

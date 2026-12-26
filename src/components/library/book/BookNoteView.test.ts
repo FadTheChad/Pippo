@@ -178,6 +178,52 @@ it("warns before saving interrupted notes and preserves untouched Markdown", asy
   w.unmount();
 });
 
+it("warns about window-only drafts and clears the warning once recovery writes succeed", async () => {
+  vi.useFakeTimers();
+  const { w, body } = open(note("only-here"), true);
+  const storage = localStorage;
+  vi.stubGlobal("localStorage", {
+    getItem: storage.getItem.bind(storage),
+    removeItem: storage.removeItem.bind(storage),
+    setItem: vi.fn(storage.setItem.bind(storage)).mockImplementationOnce(() => {
+      throw new Error("Quota exceeded");
+    }),
+  });
+  try {
+    await body().setValue("Only here $x$");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(w.text()).toContain("only available in this window");
+    await body().setValue("Now durable $x$");
+    await vi.advanceTimersByTimeAsync(500);
+    expect(w.text()).not.toContain("only available in this window");
+    expect(localStorage.getItem("pippo:note-draft:only-here")).toContain(
+      "Now durable $x$",
+    );
+  } finally {
+    vi.unstubAllGlobals();
+    w.unmount();
+  }
+});
+
+it("retries a failed save without losing edits", async () => {
+  vi.mocked(commands.saveNote).mockRejectedValueOnce(new Error("Unavailable"));
+  const { w, body, click } = open(note("retry"), true);
+  await body().setValue("Recovered $5");
+  await click("Save");
+  await flushPromises();
+  expect(w.text()).toContain("Could not save: Unavailable");
+  expect(body().element).toHaveProperty("value", "Recovered $5");
+  const finish = deferredSave();
+  await click("Retry save");
+  await finish();
+  expect(commands.saveNote).toHaveBeenLastCalledWith(
+    "retry",
+    "retry",
+    "Recovered $5",
+  );
+  expect(w.text()).not.toContain("Could not save");
+  w.unmount();
+});
 it("debounces durable writes and flushes on navigation and pagehide", async () => {
   vi.useFakeTimers();
   const { w, body } = open(note("A"), true);

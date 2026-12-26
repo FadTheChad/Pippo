@@ -1,6 +1,6 @@
 import type { CommandPaletteGroup, CommandPaletteItem } from "@nuxt/ui";
 import { computed } from "vue";
-import { useConversations } from "./useConversations";
+import { type ConversationDto, useConversations } from "./useConversations";
 import { useLibrary } from "./useLibrary";
 import { useSettings } from "./useSettings";
 import { useShell } from "./useShell";
@@ -16,6 +16,19 @@ export function useCommandPalette() {
   const { openSource } = useStudyNavigation();
   const { openSettings } = useSettings();
   const { term, chats, notes, error, loading, retry } = useWorkspaceSearch();
+
+  function chatItem(
+    chat: ConversationDto,
+    messageId?: string | null,
+    excerpt?: string | null,
+  ) {
+    return {
+      label: chat.title || "Untitled",
+      description: excerpt ?? undefined,
+      icon: chat.pinned ? "i-lucide-pin" : "i-lucide-message-square",
+      onSelect: () => select(chat.id, { messageId }),
+    };
+  }
 
   const actions: CommandPaletteItem[] = [
     {
@@ -82,11 +95,11 @@ export function useCommandPalette() {
         id: "chats",
         label: "Chats",
         ignoreFilter: searching,
-        items: (searching ? chats.value : conversations.value).map((chat) => ({
-          label: chat.title || "Untitled",
-          icon: chat.pinned ? "i-lucide-pin" : "i-lucide-message-square",
-          onSelect: () => select(chat.id),
-        })),
+        items: searching
+          ? chats.value.map((hit) =>
+              chatItem(hit.conversation, hit.messageId, hit.excerpt),
+            )
+          : conversations.value.map((chat) => chatItem(chat)),
       },
       { id: "books", label: "Books", items: bookItems.value },
       {
@@ -109,6 +122,10 @@ export function useCommandPalette() {
           {
             label: "Retry search",
             description: error.value,
+            ui: {
+              itemDescription:
+                "line-clamp-none whitespace-normal wrap-anywhere",
+            },
             onSelect: (event) => {
               event.preventDefault();
               retry();

@@ -11,6 +11,7 @@ import type { NotePhase, NoteProgress } from "../lib/notes";
 import { notify, notifyError } from "../lib/notify";
 import { errorText } from "../transport";
 import { useDefaultModel } from "./useChatModel";
+import { readerState } from "./useStudyState";
 
 export type NoteJobStatus = "generating" | "done" | "cancelled" | "failed";
 
@@ -23,6 +24,8 @@ export type NoteJob = {
   sectionIds: string[];
   status: NoteJobStatus;
   stopping: boolean;
+  unsaved: boolean;
+  recovering: boolean;
   phase: NotePhase;
   reasoning: string;
   progress: NoteProgress | null;
@@ -35,6 +38,10 @@ export type NoteJob = {
 type Entry = {
   job: NoteJob;
   pendingText: string;
+  // A resume replays completed checkpoints before the first section starts.
+  // Keep the old partial visible until new text actually arrives.
+  replay?: string;
+  instructions?: string;
   pendingReasoning: string;
   timer?: ReturnType<typeof setTimeout>;
   settled: boolean;
@@ -117,6 +124,14 @@ function onEvent(entry: Entry, event: NoteEvent) {
       break;
     case "textDelta":
       if (!event.text) return;
+      if (entry.replay !== undefined) {
+        if (!job.progress) {
+          entry.replay += event.text;
+          return;
+        }
+        job.content = entry.replay;
+        entry.replay = undefined;
+      }
       job.phase = "writing";
       job.reasoning = "";
       entry.pendingReasoning = "";
@@ -154,36 +169,78 @@ async function run(entry: Entry, instructions?: string, resume = false) {
       },
       channel,
     );
-    if (result.status === "error") fail(entry, result.error);
-    else if (!entry.settled) await entry.terminal;
+    // Invoke can beat queued deltas. Native errors also have a terminal event,
+    // except when the channel itself has closed.
+    if (result.status === "error" && result.error.kind === "channelClosed")
+      fail(entry, result.error);
+    if (!entry.settled) await entry.terminal;
   } catch (error) {
     fail(entry, error);
   }
-  if (current(job.id) !== entry) return;
+  if (current(job.id) === entry) await reconcile(entry);
+}
+
+async function reconcile(entry: Entry, action?: "retry" | "dismiss") {
+  const { job } = entry;
+  if (job.recovering) return false;
+  job.recovering = true;
   try {
-    const stored = await commands.getNote(job.id);
-    if (current(job.id) !== entry) return;
-    if (stored.status === "ok") {
-      await settledNotes.trigger(stored.data);
-      if (
-        job.status === "failed" &&
-        (!entry.started ||
-          stored.data.status !== "failed" ||
-          job.id !== viewedNoteId)
-      )
-        notifyError("Could not make notes", job.error);
-      else if (job.status === "done" && job.id !== viewedNoteId)
-        notify({
-          title: "Notes ready",
-          description: stored.data.title,
-          color: "success",
-        });
-    } else notifyError("Could not make notes", job.error || stored.error);
+    const stored = action
+      ? await commands.recoverNote(
+          job.id,
+          action === "retry" ? job.content : null,
+        )
+      : await commands.getNote(job.id);
+    if (current(job.id) !== entry) return false;
+    if (stored.status === "error") throw stored.error;
+    const note = stored.data;
+    if (note.status === "generating") {
+      throw new Error(job.error || "The final save did not finish.");
+    }
+    if (note.status === "done" && entry.instructions) {
+      const reader = readerState(job.bookId);
+      if (reader.instructions.trim() === entry.instructions.trim())
+        reader.instructions = "";
+    }
+    await settledNotes.trigger(note);
+    if (current(job.id) !== entry) return false;
+    entries.delete(job.id);
+    if (action) return true;
+    if (
+      job.status === "failed" &&
+      (!entry.started || note.status !== "failed" || job.id !== viewedNoteId)
+    )
+      notifyError("Could not make notes", job.error);
+    else if (job.status === "done" && job.id !== viewedNoteId)
+      notify({
+        title: "Notes ready",
+        description: note.title,
+        color: "success",
+      });
+    return true;
   } catch (error) {
-    notifyError("Could not reload notes", error);
+    if (current(job.id) !== entry) return false;
+    if (!entry.started && !job.content) {
+      entries.delete(job.id);
+      notifyError("Could not make notes", job.error || error);
+    } else {
+      job.status = "failed";
+      job.stopping = false;
+      job.unsaved = true;
+      job.error = errorText(error);
+      if (job.id !== viewedNoteId)
+        notifyError("Could not confirm note save", job.error);
+    }
+    return false;
   } finally {
-    if (current(job.id) === entry) entries.delete(job.id);
+    job.recovering = false;
   }
+}
+
+async function recover(id: string, action: "retry" | "dismiss") {
+  const entry = current(id);
+  if (!entry?.job.unsaved) return false;
+  return reconcile(entry, action);
 }
 
 function start(
@@ -206,11 +263,13 @@ function start(
     id: noteId,
     requestId: crypto.randomUUID(),
     bookId,
-    title: "New notes",
-    content: "",
+    title: previous?.title ?? "New notes",
+    content: previous?.content ?? "",
     sectionIds: [...sectionIds],
     status: "generating",
     stopping: false,
+    unsaved: false,
+    recovering: false,
     phase: "waiting",
     reasoning: "",
     progress: null,
@@ -225,6 +284,8 @@ function start(
   });
   const entry: Entry = {
     job,
+    replay: previous ? "" : undefined,
+    instructions,
     pendingText: "",
     pendingReasoning: "",
     settled: false,
@@ -277,6 +338,8 @@ export function useNoteJobs() {
     start,
     job,
     stop,
+    retryLoad: (id: string) => recover(id, "retry"),
+    dismiss: (id: string) => recover(id, "dismiss"),
     onFinished: settledNotes.on,
     discardBook,
     setViewed,

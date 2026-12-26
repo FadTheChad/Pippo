@@ -81,6 +81,8 @@ pub struct NoteDocument {
 #[derive(Debug, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PdfPreview {
+    /// Whether this document has enough headings for a table of contents.
+    pub has_contents: bool,
     /// One SVG document per page, painted with stand-in colours.
     pub pages: Vec<String>,
     /// CSS that repaints the stand-ins from `--pdf-<token>` variables, so the
@@ -138,6 +140,8 @@ fn details(doc: &NoteDocument) -> String {
     line
 }
 
+const MIN_OUTLINE_HEADINGS: usize = 2;
+
 fn source(doc: &NoteDocument, options: &PdfOptions, palette: &theme::Palette) -> String {
     assemble(doc, options, palette, markdown::to_typst(&doc.markdown))
 }
@@ -173,7 +177,7 @@ fn assemble(
         .unwrap();
     }
     src.push_str("#line(length: 100%, stroke: 0.55pt + note-rule)\n\n");
-    if options.contents && converted.headings >= 2 {
+    if options.contents && converted.headings >= MIN_OUTLINE_HEADINGS {
         src.push_str("#outline(title: [Contents], depth: 2)\n\n");
     }
     src.push_str(&converted.body);
@@ -236,7 +240,9 @@ fn pdf(document: &PagedDocument) -> AppResult<Vec<u8>> {
 /// stand-in colours that `style` maps to `--pdf-<token>`.
 /// CPU-bound: call from a blocking thread.
 pub fn preview(doc: &NoteDocument, options: &PdfOptions) -> AppResult<PdfPreview> {
-    let document = compile(source(doc, options, &theme::PREVIEW))?;
+    let converted = markdown::to_typst(&doc.markdown);
+    let has_contents = converted.headings >= MIN_OUTLINE_HEADINGS;
+    let document = compile(assemble(doc, options, &theme::PREVIEW, converted))?;
     let svg_options = typst_svg::SvgOptions::default();
     let pages = document
         .pages()
@@ -244,6 +250,7 @@ pub fn preview(doc: &NoteDocument, options: &PdfOptions) -> AppResult<PdfPreview
         .map(|page| typst_svg::svg(page, &svg_options))
         .collect();
     Ok(PdfPreview {
+        has_contents,
         pages,
         style: theme::PREVIEW.recolor_css(),
     })
@@ -260,11 +267,16 @@ pub fn export(doc: &NoteDocument, options: &PdfOptions) -> AppResult<Vec<u8>> {
 
 /// Every theme with its miniature preview, computed once and cached.
 pub fn themes() -> AppResult<Vec<PdfThemeInfo>> {
-    static THEMES: OnceLock<Result<Vec<PdfThemeInfo>, String>> = OnceLock::new();
-    THEMES
-        .get_or_init(|| READING_THEMES.into_iter().map(miniature).collect())
-        .clone()
-        .map_err(AppError::Invalid)
+    static THEMES: OnceLock<Vec<PdfThemeInfo>> = OnceLock::new();
+    if let Some(cached) = THEMES.get() {
+        return Ok(cached.clone());
+    }
+    let previews = READING_THEMES
+        .into_iter()
+        .map(miniature)
+        .collect::<Result<_, _>>()
+        .map_err(AppError::Invalid)?;
+    Ok(THEMES.get_or_init(|| previews).clone())
 }
 
 fn miniature(value: PdfTheme) -> Result<PdfThemeInfo, String> {
@@ -442,6 +454,7 @@ A #link("https://example.org")[reference] and $x^2$.
         let svg = preview(&doc, &options).unwrap();
         let bytes = export(&doc, &options).unwrap();
         let pdf = lopdf::Document::load_mem(&bytes).unwrap();
+        assert!(svg.has_contents);
         assert!(svg.pages.len() > 1);
         assert!(svg.pages.iter().all(|p| p.starts_with("<svg")));
         assert_eq!(svg.pages.len(), pdf.get_pages().len());

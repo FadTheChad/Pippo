@@ -10,6 +10,7 @@ const props = defineProps<{
   generating?: boolean;
   stopping?: boolean;
   label: string;
+  scopeLabel: string;
 }>();
 const emit = defineEmits<{ make: []; stop: [] }>();
 const instructions = defineModel<string>("instructions", { required: true });
@@ -62,12 +63,15 @@ function submit() {
           :ui="{
         body: 'items-center gap-2 px-1',
         base: 'px-2 py-1.5 text-sm/6',
-        footer: 'flex items-center justify-between gap-2 px-1 pt-1',
+        footer: 'flex min-w-0 flex-wrap items-center justify-between gap-2 px-1 pt-1',
       }"
           @submit="submit"
         >
           <template #footer>
-            <ModelPicker />
+            <div class="min-w-0 flex-1 basis-28"><ModelPicker /></div>
+            <span class="min-w-0 max-w-[40%] text-right text-xs text-muted">{{
+              scopeLabel
+            }}</span>
             <UButton
               label="Make notes"
               size="sm"

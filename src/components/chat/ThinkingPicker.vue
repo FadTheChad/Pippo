@@ -15,12 +15,20 @@ const { providers, loaded, loadError } = useProviders();
 const kind = computed(
   () => providers.value.find((p) => p.id === model.value?.providerId)?.kind,
 );
-const { options, position, select, loading, unavailable, fallback } =
-  useThinking(
-    computed(() => props.contextKey),
-    model,
-    kind,
-  );
+const {
+  options,
+  position,
+  select,
+  effort,
+  remembered,
+  loading,
+  unavailable,
+  fallback,
+} = useThinking(
+  computed(() => props.contextKey),
+  model,
+  kind,
+);
 const labels: Record<Thinking, string> = {
   off: "Off",
   minimal: "Minimal",
@@ -30,7 +38,9 @@ const labels: Record<Thinking, string> = {
   extraHigh: "Extra high",
   max: "Max",
 };
-const effort = computed(() => options.value[position.value - 1]);
+const unsupported = computed(
+  () => !!remembered.value && !effort.value && !loading.value,
+);
 const label = computed(() => (effort.value ? labels[effort.value] : "Auto"));
 const lock = computed(() => {
   if (loadError.value || unavailable.value)
@@ -40,6 +50,8 @@ const lock = computed(() => {
   if (!kind.value || !model.value?.model)
     return "Choose a model to adjust thinking.";
   if (props.locked) return "Available when this reply finishes.";
+  if (!options.value.length)
+    return "This model has no adjustable thinking levels.";
   return "";
 });
 const hint = computed(
@@ -92,7 +104,7 @@ const tone = computed(() =>
       variant="ghost"
       :color="position?'primary':'neutral'"
       :aria-label="`Thinking: ${label}`"
-      :title="`Thinking: ${label}`"
+      :title="unsupported ? 'Saved thinking level unavailable · using Auto' : `Thinking: ${label}`"
       class="gap-1.5 px-2"
     >
       <span class="inline-flex h-4 items-center gap-0.5" aria-hidden="true">
@@ -103,11 +115,18 @@ const tone = computed(() =>
           :style="{height:`${3+height*strength*0.8}px` }"
         />
       </span>
-      <span class="hidden sm:inline">{{ position?label:'Thinking' }}</span>
+      <span :class="{'hidden @sm/composer:inline': !remembered}">{{
+        remembered ? label : 'Thinking'
+      }}</span>
+      <UIcon
+        v-if="unsupported"
+        name="i-lucide-circle-alert"
+        class="size-3.5 text-warning"
+      />
     </UButton>
     <template #content>
       <div
-        class="effort p-4"
+        class="effort anchored-menu p-4"
         :style="{'--tone':tone,width:`${Math.max(16,12+options.length)}rem` }"
       >
         <div
@@ -169,7 +188,28 @@ const tone = computed(() =>
             {{ labels[options[options.length-1]] }}
           </button>
         </div>
-        <p class="mt-3 text-xs leading-relaxed text-muted">{{ hint }}</p>
+        <p
+          v-if="unsupported && remembered"
+          class="mt-3 text-xs leading-relaxed text-muted"
+        >
+          {{ labels[remembered] }} is unavailable. Replies use Auto.
+        </p>
+        <p
+          v-if="!unsupported || lock"
+          class="mt-3 text-xs leading-relaxed text-muted"
+        >
+          {{ hint }}
+        </p>
+        <UButton
+          v-if="unsupported"
+          variant="link"
+          color="neutral"
+          size="xs"
+          class="mt-1 px-0"
+          label="Reset to Auto"
+          :disabled="locked || picking"
+          @click="select(0)"
+        />
       </div>
     </template>
   </UPopover>

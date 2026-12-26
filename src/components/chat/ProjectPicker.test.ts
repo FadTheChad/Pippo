@@ -1,23 +1,25 @@
 // @vitest-environment happy-dom
 import { mount } from "@vue/test-utils";
 import { expect, it, vi } from "vitest";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import ProjectPicker from "./ProjectPicker.vue";
 import ProjectReview from "./ProjectReview.vue";
 
 const disconnect = vi.hoisted(() => vi.fn());
+const setAccess = vi.hoisted(() => vi.fn());
+const access = ref({ writable: true, autoApply: false });
 vi.mock("../../composables/useProject", () => ({
   useProject: () => ({
     project: computed(() => ({
       id: "grant",
       name: "notes",
       root: "/notes",
-      access: { writable: true, autoApply: false },
+      access: access.value,
     })),
     busy: computed(() => false),
     restoreError: computed(() => undefined),
     disconnect,
-    setAccess: vi.fn(),
+    setAccess,
   }),
 }));
 it("allows disconnect while a running chat waits for review", async () => {
@@ -27,7 +29,7 @@ it("allows disconnect while a running chat waits for review", async () => {
       stubs: {
         UModal: { template: '<div><slot/><slot name="body"/></div>' },
         UButton: { template: "<button><slot/></button>" },
-        USwitch: true,
+        URadioGroup: true,
       },
     },
   });
@@ -38,6 +40,40 @@ it("allows disconnect while a running chat waits for review", async () => {
   await button.trigger("click");
   expect(disconnect).toHaveBeenCalledOnce();
   wrapper.unmount();
+});
+it("uses read-only for a dormant auto-apply flag and requires an explicit write policy", async () => {
+  access.value = { writable: false, autoApply: true };
+  const wrapper = mount(ProjectPicker, {
+    props: { contextKey: "chat", disabled: false },
+    global: {
+      stubs: {
+        UModal: { template: '<div><slot/><slot name="body"/></div>' },
+        UButton: { template: "<button><slot/></button>" },
+        URadioGroup: {
+          props: ["items", "modelValue"],
+          template: `<div><button v-for="item in items" :aria-pressed="modelValue===item.value" @click="$emit('update:modelValue',item.value)">{{item.label}}</button></div>`,
+        },
+      },
+    },
+  });
+  try {
+    expect(wrapper.get('[aria-pressed="true"]').text()).toBe("Read only");
+    expect(wrapper.get("button").text()).toContain("Read-only");
+    const choices = wrapper.findAll("button[aria-pressed]");
+    await choices[1].trigger("click");
+    expect(setAccess).toHaveBeenCalledWith({
+      writable: true,
+      autoApply: false,
+    });
+    await choices[2].trigger("click");
+    expect(setAccess).toHaveBeenLastCalledWith({
+      writable: true,
+      autoApply: true,
+    });
+  } finally {
+    wrapper.unmount();
+    access.value = { writable: true, autoApply: false };
+  }
 });
 it("shows literal changes inline and prevents a second decision while saving", async () => {
   const wrapper = mount(ProjectReview, {

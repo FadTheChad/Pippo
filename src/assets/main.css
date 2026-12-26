@@ -53,6 +53,11 @@
   --color-ochre-950: #33190b;
 }
 
+@theme inline {
+  --background-color-selected: var(--ui-bg-selected);
+  --text-color-primary: var(--ui-text-primary);
+}
+
 :root {
   /* Radius scale from Nuxt UI: sm 5px, md 7.5px, lg 10px, xl 15px */
   --ui-radius: 0.3125rem;
@@ -153,31 +158,69 @@
     var(--surface-ink)
   );
   --ui-text: var(--surface-ink);
-  --ui-text-highlighted: var(--surface-ink);
-  --ui-text-toned: var(--surface-ink);
+  --ui-text-highlighted: color-mix(
+    in srgb,
+    var(--surface-ink) 80%,
+    var(--ink-pole)
+  );
+  --ui-text-toned: color-mix(
+    in srgb,
+    var(--surface-ink) 92%,
+    var(--surface-canvas)
+  );
   --ui-text-inverted: var(--surface-canvas);
   --ui-bg-inverted: var(--surface-ink);
   --ui-border-inverted: var(--surface-ink);
   --ui-text-muted: color-mix(
     in srgb,
-    var(--surface-ink) 82%,
+    var(--surface-ink) 85%,
     var(--surface-canvas)
   );
   --ui-text-dimmed: color-mix(
     in srgb,
-    var(--surface-ink) 80%,
+    var(--surface-ink) 78%,
     var(--surface-canvas)
   );
+  --ui-bg-hover: color-mix(
+    in srgb,
+    var(--surface-ink) 6%,
+    var(--surface-sidebar)
+  );
+  --ui-bg-selected: color-mix(
+    in srgb,
+    var(--surface-accent) 16%,
+    var(--surface-sidebar)
+  );
+  --ui-bg-pressed: color-mix(
+    in srgb,
+    var(--surface-ink) 11%,
+    var(--surface-sidebar)
+  );
+  /* Preserve the brand fill. Small labels need more contrast on soft tints. */
+  --ink-pole: var(--color-black);
   --ui-primary: var(--surface-accent);
+  --ui-text-primary: color-mix(in srgb, var(--ui-primary) 82%, var(--ink-pole));
+  --ui-success: color-mix(
+    in srgb,
+    var(--color-green-800) 80%,
+    var(--surface-ink)
+  );
+  --ui-info: color-mix(in srgb, var(--color-blue-800) 80%, var(--surface-ink));
+  --ui-warning: color-mix(
+    in srgb,
+    var(--color-yellow-800) 80%,
+    var(--surface-ink)
+  );
+  --ui-error: color-mix(in srgb, var(--color-red-800) 80%, var(--surface-ink));
   --shiki-background: var(--ui-bg-muted);
   --shiki-foreground: var(--ui-text);
   --shiki-token-comment: var(--ui-text-muted);
-  --shiki-token-keyword: var(--ui-primary);
+  --shiki-token-keyword: var(--ui-text-primary);
   --shiki-token-constant: var(--ui-info);
   --shiki-token-string: var(--ui-success);
   --shiki-token-string-expression: var(--ui-success);
   --shiki-token-parameter: var(--ui-text-toned);
-  --shiki-token-function: var(--ui-primary);
+  --shiki-token-function: var(--ui-text-primary);
   --shiki-token-punctuation: var(--ui-text-muted);
   --shiki-token-link: var(--ui-info);
 }
@@ -254,6 +297,22 @@
   --surface-accent: #45d9f0;
 }
 
+:root.dark {
+  --ink-pole: var(--color-white);
+  --ui-success: color-mix(
+    in srgb,
+    var(--color-green-300) 80%,
+    var(--surface-ink)
+  );
+  --ui-info: color-mix(in srgb, var(--color-blue-300) 80%, var(--surface-ink));
+  --ui-warning: color-mix(
+    in srgb,
+    var(--color-yellow-300) 80%,
+    var(--surface-ink)
+  );
+  --ui-error: color-mix(in srgb, var(--color-red-300) 80%, var(--surface-ink));
+}
+
 html {
   font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
@@ -282,21 +341,103 @@ body {
   scrollbar-color: var(--ui-border-accented) transparent;
 }
 
-/*
- * One focus style: a 2px inset ring in the primary colour. Inset, so it
- * always follows the element's own radius (no mismatched curves).
- * Text fields draw their own ring and have the outline removed.
- */
-@layer base {
-  button:focus-visible,
-  a:focus-visible,
-  [role="button"]:focus-visible,
-  [role="menuitem"]:focus-visible,
-  [role="option"]:focus-visible,
-  [role="tab"]:focus-visible {
-    outline: 2px solid var(--ui-primary);
-    outline-offset: -2px;
+/* A pressed row stays neutral; reserve the accent for persistent selection. */
+@utility bg-hover {
+  background-color: var(--ui-bg-hover);
+  &:active {
+    background-color: var(--ui-bg-pressed);
   }
+}
+
+/* Nuxt UI sets per-variant outlines in utilities. Keep the shared focus ring
+   outside layers so it also wins on menus, options and solid buttons. */
+:where(
+  button,
+  a,
+  summary,
+  [role="button"],
+  [role="menuitem"],
+  [role="menuitemcheckbox"],
+  [role="menuitemradio"],
+  [role="option"],
+  [role="tab"],
+  [role="treeitem"],
+  [role="switch"],
+  [role="checkbox"],
+  [role="radio"]
+):focus-visible {
+  outline: 2px solid var(--ui-text-primary);
+  outline-offset: -2px;
+}
+
+:where(button, a, [role="button"]).text-inverted:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -3px;
+}
+
+/* Nuxt fades solid buttons and links to 75% on hover. Tint toward ink
+   instead, retaining contrast between inverted labels and solid fills. */
+:is(button, a):not(:disabled, [aria-disabled="true"]):is(:hover, :active) {
+  &.text-inverted.bg-primary {
+    background-color: var(--ui-text-primary);
+  }
+  &.text-inverted.bg-error {
+    background-color: color-mix(
+      in srgb,
+      var(--ui-error) 85%,
+      var(--surface-ink)
+    );
+  }
+  &.text-inverted.bg-warning {
+    background-color: color-mix(
+      in srgb,
+      var(--ui-warning) 85%,
+      var(--surface-ink)
+    );
+  }
+  &.text-inverted.bg-success {
+    background-color: color-mix(
+      in srgb,
+      var(--ui-success) 85%,
+      var(--surface-ink)
+    );
+  }
+  &.text-inverted.bg-info {
+    background-color: color-mix(
+      in srgb,
+      var(--ui-info) 85%,
+      var(--surface-ink)
+    );
+  }
+  &:is(
+      [class~="hover:text-primary/75"],
+      [class~="hover:text-error/75"],
+      [class~="hover:text-warning/75"],
+      [class~="hover:text-info/75"],
+      [class~="hover:text-success/75"]
+    ) {
+    color: var(--ui-text-highlighted);
+  }
+}
+
+/* Respect each trigger's available space and tighter per-component caps.
+   Reka positions the wrapper; Nuxt's content slot owns the visible surface. */
+@layer components {
+  [data-reka-popper-content-wrapper] > [data-slot="content"] {
+    max-width: calc(100dvw - 2rem);
+  }
+  [data-reka-popper-content-wrapper] > [data-slot="content"][role="dialog"] {
+    max-height: var(--reka-popover-content-available-height);
+    overflow-y: auto;
+  }
+}
+
+[data-reka-popper-content-wrapper] > [data-slot="content"] {
+  animation-duration: var(--motion-fast);
+  animation-timing-function: var(--ease-soft);
+}
+
+@layer base {
   input:focus-visible,
   textarea:focus-visible,
   [contenteditable]:focus-visible {
@@ -309,6 +450,20 @@ body {
 }
 
 /* Utilities */
+/* Keep compact icon controls easy to hit without changing their visual size. */
+@utility compact-action {
+  @apply inline-flex min-h-7 min-w-7 items-center justify-center;
+}
+
+@media (pointer: coarse) {
+  .compact-action {
+    @apply min-h-9 min-w-9;
+  }
+}
+/* Apply to the text span inside a min-width-constrained row or control. */
+@utility truncate-label {
+  @apply min-w-0 overflow-hidden text-ellipsis whitespace-nowrap;
+}
 /* Only the floating chat prompt samples the content behind it. */
 @utility acrylic {
   background-color: color-mix(in oklab, var(--ui-bg) 68%, transparent);
@@ -401,6 +556,11 @@ body {
   }
 }
 
+[data-message-id][data-search-hit] {
+  background: var(--ui-bg-selected);
+  border-radius: var(--radius-lg);
+}
+
 /* Markdown prose */
 @layer components {
   .katex-display {
@@ -419,12 +579,26 @@ body {
     padding: 0.1em 0.35em;
     font-size: 0.875em;
   }
+  .prose {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .prose :where(img, video) {
+    max-width: 100%;
+    height: auto;
+  }
   .prose table {
+    display: block;
+    max-width: 100%;
     border-collapse: separate;
     border-spacing: 0;
     border: 1px solid var(--ui-border);
     border-radius: var(--radius-md);
-    overflow: hidden;
+    overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .prose :where(table, pre, .katex-display) {
+    overflow-wrap: normal;
   }
   .prose th {
     background: var(--ui-bg-elevated);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { ContextMenuItem } from "@nuxt/ui";
-import { computed, useTemplateRef } from "vue";
+import { computed, ref, useTemplateRef } from "vue";
 import { useChatSessions } from "../composables/useChatSessions";
 import { useConversationMenu } from "../composables/useConversationMenu";
 import { useConversations } from "../composables/useConversations";
@@ -17,6 +17,7 @@ const {
   closeTab,
   closeOthers,
   closeToRight,
+  pendingClose,
   move,
 } = useTabs();
 const { conversations, create } = useConversations();
@@ -42,8 +43,13 @@ const closable = (tab: Tab) => tabs.value.length > 1 || tab.kind !== "draft";
 // Rename opens the page's inline editor, which must keep the focus the
 // closing menu would hand back to the tab.
 let keepFocus = false;
+let closingTab = false;
 function onCloseAutoFocus(e: Event) {
-  if (keepFocus) e.preventDefault();
+  if (keepFocus || closingTab) e.preventDefault();
+  if (closingTab) {
+    if (!pendingClose.value) focusTab(activeTabId.value);
+    closingTab = false;
+  }
   keepFocus = false;
 }
 
@@ -64,7 +70,10 @@ function menu(tab: Tab, i: number): ContextMenuItem[][] {
       icon: "i-lucide-x",
       kbds: ["meta", "w"],
       disabled: !closable(tab),
-      onSelect: () => closeTab(tab.id),
+      onSelect: () => {
+        closingTab = true;
+        void closeTab(tab.id);
+      },
     },
     {
       label: "Close other tabs",
@@ -126,6 +135,9 @@ const scroller = useTemplateRef<HTMLElement>("scroller");
 const {
   setEl,
   fade,
+  overflow,
+  refresh,
+  focusTab,
   onWheel,
   focusId,
   tabIndex,
@@ -147,9 +159,48 @@ function tabLabel(tab: Tab) {
   return title(tab);
 }
 
-function onAuxClick(e: MouseEvent, tab: Tab) {
-  if (e.button === 1 && closable(tab)) void closeTab(tab.id);
+const tooltip = ref<string>();
+function showTooltip(id: string, open: boolean) {
+  if (!open) {
+    if (tooltip.value === id) tooltip.value = undefined;
+    return;
+  }
+  const label = document
+    .getElementById(`tab-${id}`)
+    ?.querySelector("[data-tab-label]");
+  if (label && label.scrollWidth > label.clientWidth) tooltip.value = id;
 }
+
+function closeFromStrip(tab: Tab) {
+  if (!closable(tab)) return;
+  focusTab(tab.id);
+  void closeTab(tab.id);
+}
+
+let listedTab: string | undefined;
+function onListClose(event: Event) {
+  if (!listedTab) return;
+  event.preventDefault();
+  focusTab(listedTab);
+  listedTab = undefined;
+}
+
+const tabList = computed(() =>
+  tabs.value.map((tab) => ({
+    label: tabLabel(tab),
+    active: activeTabId.value === tab.id,
+    icon:
+      activeTabId.value === tab.id
+        ? "i-lucide-check"
+        : tab.kind === "book" || tab.kind === "library"
+          ? "i-lucide-book-open"
+          : "i-lucide-message-square",
+    onSelect: () => {
+      listedTab = tab.id;
+      void activate(tab.id);
+    },
+  })),
+);
 </script>
 
 <template>
@@ -159,73 +210,104 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
       role="tablist"
       aria-label="Open tabs"
       data-tauri-drag-region
-      class="no-scrollbar flex h-full min-w-0 items-center overflow-x-auto px-0.5"
+      class="no-scrollbar flex h-full min-w-0 scroll-px-4 items-center overflow-x-auto px-0.5"
       :style="fade"
       @focusout="onFocusOut"
       @wheel.passive="onWheel"
     >
-      <TransitionGroup name="tab">
+      <TransitionGroup
+        name="tab"
+        @before-leave="el => el.setAttribute('inert', '')"
+        @after-enter="refresh"
+        @after-leave="refresh"
+      >
         <div
           v-for="(tab, i) in tabs"
           :key="tab.id"
-          class="tab-slot flex h-7 w-48 min-w-24 shrink px-0.5"
+          class="tab-slot flex h-8 w-48 min-w-28 shrink px-0.5"
           :class="{'z-10':dragging===tab.id}"
         >
           <UContextMenu :items="menu(tab, i)" :content="{ onCloseAutoFocus }">
-            <div
-              :ref="(el) => setEl(tab.id, el)"
-              role="tab"
-              :id="`tab-${tab.id}`"
-              :aria-controls="`panel-${tab.id}`"
-              aria-haspopup="menu"
-              :aria-label="tabLabel(tab)"
-              :style="dragging===tab.id?{translate:`${displacement}px 0`}:undefined"
-              :aria-selected="activeTabId === tab.id"
-              :tabindex="tabIndex(tab)"
-              :title="tabLabel(tab)"
-              class="tab flex h-full w-full min-w-0 items-center gap-2 pr-1 pl-3 text-xs"
-              :class="{ dragging: dragging === tab.id }"
-              @pointerdown="onPointerDown($event, tab)"
-              @click="activate(tab.id)"
-              @auxclick="onAuxClick($event, tab)"
-              @mousedown.middle.prevent
-              @focus="focusId = tab.id"
-              @keydown="onKeydown($event, i)"
+            <UTooltip
+              :text="tabLabel(tab)"
+              :open="tooltip === tab.id"
+              :ui="{ content: 'h-auto max-w-sm', text: 'whitespace-normal wrap-anywhere' }"
+              @update:open="showTooltip(tab.id, $event)"
             >
-              <UIcon
-                v-if="awaitingReview(tab)"
-                name="i-lucide-file-clock"
-                class="size-3.5 shrink-0 text-warning"
-                aria-hidden="true"
-              />
-              <span
-                v-else-if="tab.kind === 'chat' && isStreaming(tab.conversationId)"
-                class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
-                aria-hidden="true"
-              />
-              <UIcon
-                v-else-if="tab.kind === 'library' || tab.kind === 'book'"
-                name="i-lucide-book-open"
-                class="size-3.5 shrink-0 opacity-70"
-              />
-              <span class="min-w-0 flex-1 truncate">{{ title(tab) }}</span>
-              <button
-                v-if="closable(tab)"
-                type="button"
-                tabindex="-1"
-                aria-label="Close tab"
-                class="close flex size-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-accented hover:text-highlighted"
-                @pointerdown.stop
-                @click.stop="closeTab(tab.id)"
+              <div
+                :ref="(el) => setEl(tab.id, el)"
+                role="tab"
+                :id="`tab-${tab.id}`"
+                :aria-controls="`panel-${tab.id}`"
+                aria-haspopup="menu"
+                :aria-label="tabLabel(tab)"
+                :style="dragging===tab.id?{translate:`${displacement}px 0`}:undefined"
+                :aria-selected="activeTabId === tab.id"
+                :tabindex="tabIndex(tab)"
+                class="tab flex h-full w-full min-w-0 items-center gap-1.5 pr-0.5 pl-2.5 text-xs"
+                :class="{ dragging: dragging === tab.id }"
+                @pointerdown="onPointerDown($event, tab)"
+                @click="activate(tab.id)"
+                @auxclick.middle.prevent="closeFromStrip(tab)"
+                @mousedown.middle.prevent
+                @focus="focusId = tab.id"
+                @keydown="onKeydown($event, i)"
               >
-                <UIcon name="i-lucide-x" class="size-3" />
-              </button>
-            </div>
+                <UIcon
+                  v-if="awaitingReview(tab)"
+                  name="i-lucide-file-clock"
+                  class="size-3.5 shrink-0 text-warning"
+                  aria-hidden="true"
+                />
+                <span
+                  v-else-if="tab.kind === 'chat' && isStreaming(tab.conversationId)"
+                  class="pippo-pulse size-1.5 shrink-0 rounded-full bg-primary"
+                  aria-hidden="true"
+                />
+                <UIcon
+                  v-else-if="tab.kind === 'library' || tab.kind === 'book'"
+                  name="i-lucide-book-open"
+                  class="size-3.5 shrink-0 opacity-70"
+                />
+                <span data-tab-label class="truncate-label flex-1">{{
+                  title(tab)
+                }}</span>
+                <button
+                  v-if="closable(tab)"
+                  type="button"
+                  tabindex="-1"
+                  aria-label="Close tab"
+                  title="Close tab"
+                  class="close compact-action flex shrink-0 rounded-md text-muted hover:bg-selected hover:text-highlighted"
+                  @pointerdown.stop
+                  @mousedown.prevent
+                  @click.stop="closeFromStrip(tab)"
+                >
+                  <UIcon name="i-lucide-x" class="size-3.5" />
+                </button>
+              </div>
+            </UTooltip>
           </UContextMenu>
         </div>
       </TransitionGroup>
     </div>
 
+    <UDropdownMenu
+      v-if="overflow"
+      :items="tabList"
+      :content="{ align: 'end', onCloseAutoFocus: onListClose }"
+      :ui="{ content: 'w-72', itemLabel: 'whitespace-normal wrap-anywhere' }"
+    >
+      <UButton
+        color="neutral"
+        variant="ghost"
+        icon="i-lucide-chevron-down"
+        size="xs"
+        aria-label="List open tabs"
+        title="List open tabs"
+        class="compact-action shrink-0 text-muted"
+      />
+    </UDropdownMenu>
     <UTooltip text="New chat" :kbds="['meta', 'T']">
       <UButton
         color="neutral"
@@ -234,7 +316,7 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
         icon="i-lucide-plus"
         aria-label="New chat"
         square
-        class="shrink-0 rounded-full text-muted"
+        class="compact-action shrink-0 rounded-full text-muted"
         @click="create({ newTab: true })"
       />
     </UTooltip>
@@ -259,12 +341,13 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
     box-shadow var(--motion-normal) var(--ease-soft);
 }
 .tab:hover {
-  background: color-mix(in srgb, var(--ui-bg-elevated) 80%, transparent);
+  background: var(--ui-bg-hover);
   color: var(--ui-text-highlighted);
 }
 .tab[aria-selected="true"] {
-  background: var(--ui-bg);
+  background: var(--ui-bg-selected);
   color: var(--ui-text-highlighted);
+  font-weight: 600;
   box-shadow:
     0 1px 2px color-mix(in srgb, var(--ui-text) 7%, transparent),
     0 2px 8px -2px color-mix(in srgb, var(--ui-text) 9%, transparent);
@@ -278,7 +361,7 @@ function onAuxClick(e: MouseEvent, tab: Tab) {
 /* Close shows on the active tab and on hover, keeping its space. */
 .close {
   opacity: 0;
-  transition: opacity 120ms var(--ease-soft);
+  transition: opacity var(--motion-fast) var(--ease-soft);
 }
 .tab:hover .close,
 .tab:focus-visible .close,

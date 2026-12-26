@@ -72,13 +72,13 @@ const items = computed<DropdownMenuItem[][]>(() => [
 </script>
 <template
   ><UDropdownMenu
-    v-if="books.length"
+    v-if="books.length || scope.mode !== 'off'"
     v-model:search-term="search"
     :filter="{ placeholder: 'Search books', icon: 'i-lucide-search' }"
     :filter-fields="['label', 'description', 'fileName']"
     :items="items"
     :content="{side:'top',align:'start'}"
-    :ui="{content:'w-72 max-w-[calc(100vw-2rem)]',viewport:'max-h-72'}"
+    :ui="{content:'w-72 max-w-[calc(100vw-2rem)] max-h-(--reka-dropdown-menu-content-available-height)',viewport:'min-h-0 max-h-72 overflow-y-auto'}"
     @update:open="!$event && (search = '')"
     ><UButton
       :disabled="disabled"

@@ -220,7 +220,11 @@ async fn search_matches_titles_and_messages_case_insensitively() {
     insert_message(&db, "Rust Borrow", "c2", 1).await;
     insert_message(&db, "100% sure", "c3", 1).await;
 
-    let ids = |list: Vec<Conversation>| list.into_iter().map(|c| c.id).collect::<Vec<_>>();
+    let ids = |list: Vec<ConversationSearchHit>| {
+        list.into_iter()
+            .map(|c| c.conversation.id)
+            .collect::<Vec<_>>()
+    };
     let mut by_title = ids(search_conversations(&db, "TEST").await.unwrap());
     by_title.sort();
     assert_eq!(by_title, ["c1", "c2", "c3"]);
@@ -237,6 +241,28 @@ async fn search_matches_titles_and_messages_case_insensitively() {
         .await
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn search_hits_include_visible_message_context() {
+    let db = test_db().await;
+    insert_conversation(&db, "chat").await;
+    insert_message(&db, "message", "chat", 1).await;
+
+    let hits = search_conversations(&db, "message").await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].conversation.id, "chat");
+    assert_eq!(hits[0].message_id.as_deref(), Some("message"));
+    assert_eq!(hits[0].excerpt.as_deref(), Some("message"));
+
+    let title_hits = search_conversations(&db, "Test chat").await.unwrap();
+    assert_eq!(title_hits[0].message_id, None);
+    let text = format!("{}Kİé end", "東京".repeat(130));
+    insert_message(&db, &text, "chat", 2).await;
+    for needle in ["é", "END"] {
+        let hits = search_conversations(&db, needle).await.unwrap();
+        assert!(hits[0].excerpt.as_deref().unwrap().ends_with("Kİé end"));
+    }
 }
 
 #[tokio::test]
@@ -318,6 +344,20 @@ async fn resumable_parts_survive_stop_and_release_on_commit() {
     .unwrap();
     let (n, skip) = resume_note(&db, "n", "b").await.unwrap();
     assert_eq!((n.content.as_str(), skip), ("first", 1));
+    update_note_content(
+        &db,
+        "n",
+        "first + interrupted retry".into(),
+        NoteStatus::Cancelled,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(get_note(&db, "n").await.unwrap().content, "first + partial");
+    resume_note(&db, "n", "b").await.unwrap();
+    fail_interrupted_notes(&db).await.unwrap();
+    assert_eq!(get_note(&db, "n").await.unwrap().content, "first + partial");
+    resume_note(&db, "n", "b").await.unwrap();
     checkpoint(&db, "n", 1, " second").await.unwrap();
     update_note_content(&db, "n", "first second".into(), NoteStatus::Done, None)
         .await
@@ -495,13 +535,10 @@ async fn round_trips_ordered_parts_and_only_searches_visible_text() {
     let message = list_messages(&db, "c").await.unwrap().pop().unwrap();
     assert_eq!(message.role, MessageRole::Assistant);
     assert_eq!(message.parts.0, parts);
-    assert_eq!(
-        search_conversations(&db, "\"words\"\n100%")
-            .await
-            .unwrap()
-            .len(),
-        1
-    );
+    let hits = search_conversations(&db, "\"words\"\n100%").await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].message_id.as_deref(), Some("m"));
+    assert_eq!(hits[0].excerpt.as_deref(), Some("Quoted \"words\"\n100%"));
     for not_visible in ["private", "lookup", "isError"] {
         assert!(search_conversations(&db, not_visible)
             .await
@@ -542,12 +579,17 @@ async fn search_chat_handles_late_parts_unicode_and_duplicate_hits() {
     for query in ["kéy", "K"] {
         let results = search_conversations(&db, query).await.unwrap();
         assert_eq!(
-            results.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            results
+                .iter()
+                .map(|c| c.conversation.id.as_str())
+                .collect::<Vec<_>>(),
             ["pin", "recent", "old"]
         );
     }
     assert_eq!(
-        search_conversations(&db, "I").await.unwrap()[0].id,
+        search_conversations(&db, "I").await.unwrap()[0]
+            .conversation
+            .id,
         "recent"
     );
     for query in ["秘密", "ak", "aKÉY"] {

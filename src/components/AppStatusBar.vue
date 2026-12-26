@@ -1,21 +1,33 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useBackgroundWork } from "../composables/useBackgroundWork";
-import { useChatSessions } from "../composables/useChatSessions";
+import { useChatModel } from "../composables/useChatModel";
+import { useConversations } from "../composables/useConversations";
+import { useDraftPromotion } from "../composables/useDraftPromotion";
 import { useLibrary } from "../composables/useLibrary";
-import { hasPendingReview } from "../composables/useProject";
+import { useProject } from "../composables/useProject";
+import { useProviders } from "../composables/useProviders";
 import { useTabs } from "../composables/useTabs";
 
 const { activeTab } = useTabs();
-const { books } = useLibrary();
-const { peek } = useChatSessions();
-const { chatId, activeNote, background } = useBackgroundWork();
+const { books, loading: loadingBooks, loadError: booksError } = useLibrary();
+const { loaded: chatsLoaded, loadError: chatsError } = useConversations();
+const {
+  providers,
+  loaded: providersLoaded,
+  loading: loadingProviders,
+  loadError: providersError,
+} = useProviders();
+const { chatId, chat, current, background } = useBackgroundWork();
+const { usable, picking } = useChatModel(chatId);
+const { starting } = useDraftPromotion(() =>
+  activeTab.value?.kind === "draft" ? activeTab.value.id : undefined,
+);
+const { busy: projectBusy } = useProject(
+  () => chatId.value ?? `new:${activeTab.value?.id}`,
+);
 const open = ref(false);
 const hasReviews = computed(() => background.value.some((task) => task.review));
-const reviewing = computed(
-  () => !!chatId.value && hasPendingReview(chatId.value),
-);
-const chat = computed(() => (chatId.value ? peek(chatId.value) : undefined));
 const messageCount = computed(() => chat.value?.messages.value.length ?? 0);
 const usage = computed(() => chat.value?.usage.value);
 const fraction = computed(() => {
@@ -23,17 +35,47 @@ const fraction = computed(() => {
   return u?.limit && u.input != null ? Math.min(1, u.input / u.limit) : null;
 });
 const number = new Intl.NumberFormat(undefined);
+function idle(label: string) {
+  return { label, dot: "bg-current opacity-50" };
+}
+function working(label: string) {
+  return { label, dot: "pippo-pulse bg-primary" };
+}
+function failed(label: string) {
+  return { label, dot: "bg-error" };
+}
 const status = computed(() => {
-  if (reviewing.value) return "Awaiting review";
-  if (chat.value?.busy.value) return "Responding";
-  if (activeNote.value)
-    return activeNote.value.phase === "thinking" ? "Thinking" : "Making notes";
-  if (activeTab.value?.kind === "book") return "Reading";
-  if (activeTab.value?.kind === "library")
-    return `${books.value.length} ${books.value.length === 1 ? "book" : "books"}`;
-  if (chat.value?.loadError.value) return "Could not load chat";
-  if (chat.value?.error.value) return "Reply interrupted";
-  return "Ready";
+  if (current.value === "Review needed")
+    return { label: current.value, dot: "bg-warning" };
+  if (current.value) return working(current.value);
+  const tab = activeTab.value;
+  if (!tab) return working("Loading…");
+  if (tab.kind === "library" || tab.kind === "book") {
+    if (booksError.value) return failed("Could not load library");
+    if (loadingBooks.value) return working("Loading library…");
+    if (tab.kind === "book") return idle("Reading");
+    return idle(
+      `${books.value.length} ${books.value.length === 1 ? "book" : "books"}`,
+    );
+  }
+  if (starting.value) return working("Connecting…");
+  const session = chat.value;
+  if (session?.loadError.value) return failed("Could not load chat");
+  if (tab.kind === "chat" && !session?.loaded.value)
+    return working("Loading chat…");
+  if (session?.error.value) return failed("Could not finish");
+  if (session?.unsaved.value) return failed("Message not saved");
+  if (projectBusy.value) return working("Updating folder…");
+  if (picking.value) return working("Changing model…");
+  if (chatsError.value) return failed("Could not load chats");
+  if (providersError.value) return failed("Could not load providers");
+  if (!providersLoaded.value || loadingProviders.value || !chatsLoaded.value)
+    return working("Loading…");
+  if (!usable.value)
+    return idle(
+      providers.value.length ? "No model selected" : "No provider connected",
+    );
+  return idle("Ready");
 });
 </script>
 <template>
@@ -44,9 +86,9 @@ const status = computed(() => {
       <span
         aria-hidden="true"
         class="size-1.5 shrink-0 rounded-full"
-        :class="reviewing?'bg-warning':chat?.busy.value||activeNote?'pippo-pulse bg-primary':'bg-current opacity-50'"
+        :class="status.dot"
       />
-      <span class="truncate">{{ status }}</span>
+      <span class="truncate-label">{{ status.label }}</span>
     </div>
     <UPopover
       v-if="background.length || open"
@@ -59,6 +101,7 @@ const status = computed(() => {
         size="xs"
         trailing-icon="i-lucide-chevron-up"
         class="shrink-0 text-muted"
+        :aria-label="hasReviews ? `${background.length} in background, review needed` : `${background.length} in background`"
       >
         <UIcon
           v-if="hasReviews"
@@ -67,13 +110,10 @@ const status = computed(() => {
         />
         {{ background.length }}
         in background
-        <span v-if="hasReviews" class="sr-only"
-          >Includes chats awaiting review</span
-        >
       </UButton>
       <template #content>
-        <div class="w-80 p-1">
-          <div class="flex items-center justify-between pl-2">
+        <div class="anchored-menu flex w-80 flex-col p-1">
+          <div class="flex shrink-0 items-center justify-between pl-2">
             <h2 class="text-xs font-medium text-muted">Background work</h2>
             <UButton
               color="neutral"
@@ -84,13 +124,14 @@ const status = computed(() => {
               @click="open = false"
             />
           </div>
-          <ul v-if="background.length" class="max-h-[60vh] overflow-y-auto">
+          <ul v-if="background.length" class="min-h-0 overflow-y-auto">
             <li v-for="task in background" :key="task.id">
               <UButton
                 color="neutral"
                 variant="ghost"
                 class="w-full justify-start gap-2 text-left"
                 :title="task.label"
+                :aria-label="`${task.label} · ${task.status}`"
                 @click="open = false; task.open()"
               >
                 <UIcon
@@ -99,7 +140,7 @@ const status = computed(() => {
                   class="size-4 shrink-0"
                   :class="task.review ? 'text-warning' : 'text-muted'"
                 />
-                <span class="min-w-0 truncate">{{ task.label }}</span>
+                <span class="truncate-label">{{ task.label }}</span>
                 <span
                   class="ml-auto shrink-0 text-xs"
                   :class="task.review ? 'font-medium text-default' : 'text-muted'"
@@ -116,10 +157,6 @@ const status = computed(() => {
       </template>
     </UPopover>
     <div class="ml-auto flex shrink-0 items-center gap-4">
-      <span v-if="activeNote?.progress"
-        >Part {{ activeNote.progress.index+1 }} of
-        {{ activeNote.progress.total }}</span
-      >
       <span v-if="messageCount" :class="usage&&'hidden md:inline'"
         >{{ messageCount }} {{ messageCount===1?'message':'messages' }}</span
       >

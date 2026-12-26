@@ -31,20 +31,25 @@ export function installExternalLinkHandler() {
     if (event.defaultPrevented) return;
     const link = (event.target as Element | null)?.closest("a");
     const href = link?.getAttribute("href");
-    if (!href) return;
+    if (!link || !href) return;
     event.preventDefault();
     if (href.startsWith("#")) {
-      fragmentTarget(href)?.scrollIntoView({ block: "start" });
+      fragmentTarget(link, href)?.scrollIntoView({ block: "start" });
     } else if (/^(https?:\/\/|mailto:)/i.test(href)) {
       void openUrl(href);
     }
   });
 }
 
-function fragmentTarget(href: string) {
+function fragmentTarget(link: Element, href: string) {
   try {
     const id = decodeURIComponent(href.slice(1));
-    return id ? document.getElementById(id) : null;
+    if (!id) return null;
+    // Repeated headings in different answers must not navigate to an older reply.
+    const root = link.closest(".prose");
+    return root
+      ? root.querySelector(`#${CSS.escape(id)}`)
+      : document.getElementById(id);
   } catch {
     return null;
   }

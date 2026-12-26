@@ -40,6 +40,34 @@ export function textOf(m: UIMessage): string {
   return m.parts.map((p) => (p.type === "text" ? p.text : "")).join("");
 }
 
+/** Text for the clipboard: omit internal reasoning and tools, but retain the
+ * paragraph break visible between separately rendered text blocks. */
+export function copyTextOf(m: UIMessage): string {
+  let text = "";
+  let separate = false;
+  for (const part of m.parts) {
+    if (part.type !== "text") {
+      if (text) separate = true;
+      continue;
+    }
+    if (!part.text) continue;
+    if (separate) {
+      const end = text.endsWith("\n");
+      const start = part.text.startsWith("\n");
+      if (!end && !start) text += "\n\n";
+      else if (
+        !(end && start) &&
+        !text.endsWith("\n\n") &&
+        !part.text.startsWith("\n\n")
+      )
+        text += "\n";
+    }
+    text += part.text;
+    separate = false;
+  }
+  return text;
+}
+
 export function lastWithRole(
   list: UIMessage[],
   role: UIMessage["role"],

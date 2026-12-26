@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { useElementSize, usePreferredReducedMotion } from "@vueuse/core";
+import {
+  useElementSize,
+  useEventListener,
+  usePreferredReducedMotion,
+} from "@vueuse/core";
 import type { UIMessage } from "ai";
 import {
   computed,
@@ -23,6 +27,7 @@ import { useConversations } from "../composables/useConversations";
 import { useDraftPromotion } from "../composables/useDraftPromotion";
 import { useDrafts } from "../composables/useDrafts";
 import { useLibrary } from "../composables/useLibrary";
+import { useMessageJump } from "../composables/useMessageJump";
 import { useProject } from "../composables/useProject";
 import { useProviders } from "../composables/useProviders";
 import { useSettings } from "../composables/useSettings";
@@ -36,6 +41,7 @@ import ChatComposer from "./chat/ChatComposer.vue";
 import ChatMessageActions from "./chat/ChatMessageActions.vue";
 import ChatMessageEditor from "./chat/ChatMessageEditor.vue";
 import ProjectReview from "./chat/ProjectReview.vue";
+import ModelPicker from "./ModelPicker.vue";
 
 // A draft (`draftId`, no `conversationId`) has no chat until its first send.
 const props = defineProps<{ conversationId?: string; draftId?: string }>();
@@ -79,9 +85,26 @@ const loadError = computed(() => chat.value?.loadError.value ?? "");
 const busy = computed(() => chat.value?.busy.value ?? false);
 const locked = computed(() => chat.value?.locked.value ?? starting.value);
 const stop = () => chat.value?.stop();
-const clearError = () => chat.value?.clearError();
-const regenerate = () => chat.value?.regenerate();
-const retry = () => chat.value?.retry();
+const recovery = computed(() => chat.value?.failedAttempt.value);
+const unsaved = computed(() => !!chat.value?.unsaved.value);
+const needsDecision = computed(() => !!chat.value?.needsDecision.value);
+const settling = computed(() =>
+  chat.value?.stopping.value
+    ? "Stopping…"
+    : chat.value?.reconciling.value
+      ? "Checking saved reply…"
+      : "",
+);
+function clearError() {
+  chat.value?.clearError();
+  if (!messages.value.length) hasStarted.value = false;
+}
+function regenerate() {
+  if (commandContext.value.canRegenerate) void chat.value?.regenerate();
+}
+function retry() {
+  if (canRetry.value) void chat.value?.retry();
+}
 const load = () => chat.value?.load();
 
 const input = ref(drafts.get(draftKey));
@@ -92,6 +115,40 @@ const hasStarted = ref(false);
 const ready = ref(loaded.value && messages.value.length > 0);
 const animate = ref(ready.value);
 const editingId = ref<string | null>(null);
+const editor = useTemplateRef<{ focus: () => void }[]>("editor");
+const editKey = () => `edit:${contextKey.value}`;
+const editDraft = shallowRef("");
+function rememberEdit(text: string) {
+  editDraft.value = text;
+  drafts.set(editKey(), `${editingId.value}\n${text}`);
+}
+function canEdit(message: UIMessage) {
+  return !projectBusy.value && !!chat.value?.canResend(message);
+}
+const canRetry = computed(
+  () => !editingId.value && !!recovery.value && canEdit(recovery.value),
+);
+function beginEdit(message: UIMessage | undefined) {
+  if (!message || editingId.value || !canEdit(message)) return;
+  editingId.value = message.id;
+  rememberEdit(
+    textOf(recovery.value?.id === message.id ? recovery.value : message),
+  );
+}
+watch(
+  loaded,
+  (isLoaded) => {
+    if (!isLoaded || !id.value) return;
+    const saved = drafts.get(editKey());
+    if (!saved) return;
+    const user = lastWithRole(messages.value, "user");
+    if (user && saved.startsWith(`${user.id}\n`)) {
+      editingId.value = user.id;
+      editDraft.value = saved.slice(user.id.length + 1);
+    }
+  },
+  { immediate: true },
+);
 
 const rootEl = useTemplateRef<HTMLElement>("rootEl");
 const scrollEl = useTemplateRef<HTMLElement>("scrollEl");
@@ -107,25 +164,88 @@ const { height: rootHeight } = useElementSize(rootEl);
 const { height: dockHeight } = useElementSize(dockEl, undefined, {
   box: "border-box",
 });
-// The dock is measured after mount. Scroll again when its padding lands,
-// including when a background review is reopened in a different window size.
+const initialJump = useMessageJump(id, ready, scrollEl, dockHeight);
+// Both reviews and recovery actions live after the transcript, outside the
+// area UChatMessages scrolls. Wait for the dock's bottom padding to land.
+const pendingAction = computed(
+  () =>
+    reviews.value.at(-1)?.revision ??
+    (!settling.value && !editingId.value ? recovery.value?.id : undefined),
+);
 watch(
-  [() => reviews.value.at(-1)?.revision, dockHeight],
-  ([revision]) => {
+  [pendingAction, dockHeight, ready],
+  ([action, , mounted]) => {
     const viewport = scrollEl.value;
-    if (revision && viewport) viewport.scrollTop = viewport.scrollHeight;
+    if (action && mounted && viewport)
+      viewport.scrollTop = viewport.scrollHeight;
   },
   { flush: "post" },
 );
+// Removing a proposal shrinks the transcript before the SDK renders the
+// decision. Keep following it through the final render unless the user scrolls up.
+let followingReview = false;
+// A scroll event alone is ambiguous: removing the review also clamps scrollTop.
+useEventListener(
+  scrollEl,
+  "wheel",
+  (event) => {
+    if (event.deltaY < 0) followingReview = false;
+  },
+  { passive: true },
+);
+useEventListener(
+  scrollEl,
+  "touchstart",
+  () => {
+    followingReview = false;
+  },
+  { passive: true },
+);
+useEventListener(scrollEl, "keydown", (event) => {
+  if (["PageUp", "ArrowUp", "Home"].includes(event.key))
+    followingReview = false;
+});
+watch(
+  () => reviews.value.length,
+  (count, previous) => {
+    const el = scrollEl.value;
+    if (!count && previous && el) {
+      followingReview = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    }
+  },
+  { flush: "sync" },
+);
+watch(
+  [() => messages.value.at(-1)?.id, locked],
+  ([, active], _, cleanup) => {
+    if (!followingReview) return;
+    const frame = requestAnimationFrame(() => {
+      const el = scrollEl.value;
+      if (el && followingReview) el.scrollTop = el.scrollHeight;
+      if (!active) followingReview = false;
+    });
+    cleanup(() => cancelAnimationFrame(frame));
+  },
+  { flush: "post" },
+);
+
 const { height: heroHeight } = useElementSize(heroEl, undefined, {
   box: "border-box",
 });
+
+watch(
+  loadError,
+  (failure) => {
+    if (failure && scrollEl.value) scrollEl.value.scrollTop = 0;
+  },
+  { flush: "post" },
+);
 
 const started = computed(() => hasStarted.value || messages.value.length > 0);
 const showHero = computed(() => loaded.value && !started.value);
 
 const heroFits = computed(
-  () => rootHeight.value >= dockHeight.value + heroHeight.value + 16,
+  () => rootHeight.value >= dockHeight.value + heroHeight.value + 8,
 );
 const emptyOffset = computed(() =>
   Math.max(
@@ -142,19 +262,31 @@ const dockStyle = computed(() => ({
 }));
 
 const streamingId = computed(() =>
-  busy.value ? messages.value.at(-1)?.id : undefined,
+  busy.value && !settling.value ? messages.value.at(-1)?.id : undefined,
 );
 const lastAssistantId = computed(() => {
   const last = messages.value.at(-1);
   return last?.role === "assistant" && last.parts.length ? last.id : undefined;
 });
-const lastUserId = computed(() => lastWithRole(messages.value, "user")?.id);
+const allowReplace = computed(
+  () =>
+    loaded.value &&
+    !editingId.value &&
+    !projectBusy.value &&
+    !needsDecision.value &&
+    !locked.value,
+);
+const canRegenerate = computed(() => {
+  if (!allowReplace.value || !lastAssistantId.value) return false;
+  const user = lastWithRole(messages.value, "user");
+  return !!user && canEdit(user) && !!textOf(user).trim();
+});
 
 const modelPickerOpen = ref(false);
 const commandContext = computed(() => ({
   isDraft: !props.conversationId,
   pinned: conversations.value.find((c) => c.id === id.value)?.pinned ?? false,
-  canRegenerate: !!chat.value?.canSend.value && !!lastAssistantId.value,
+  canRegenerate: canRegenerate.value,
 }));
 
 async function executeCommand(command: CommandId) {
@@ -223,7 +355,8 @@ onMounted(async () => {
   await load();
   await nextTick();
   requestAnimationFrame(() => {
-    if (scrollEl.value && reviews.value.length)
+    if (editingId.value) focusPrompt();
+    else if (scrollEl.value && pendingAction.value)
       scrollEl.value.scrollTop = scrollEl.value.scrollHeight;
     else if (scrollEl.value && savedScroll !== undefined)
       scrollEl.value.scrollTop = savedScroll;
@@ -235,13 +368,20 @@ onMounted(async () => {
 });
 
 function focusPrompt(cursorAtEnd = false) {
-  promptRef.value?.focus(cursorAtEnd);
+  if (editingId.value) editor.value?.[0]?.focus();
+  else promptRef.value?.focus(cursorAtEnd);
 }
 
 watch(promptFocus, () => focusPrompt(true));
 
 function onSubmit() {
-  if (projectBusy.value) return;
+  if (
+    editingId.value ||
+    projectBusy.value ||
+    needsDecision.value ||
+    locked.value
+  )
+    return;
   if (!chat.value) {
     if (hasModel.value)
       void start(input.value.trim(), (conversation, remaining) => {
@@ -261,18 +401,20 @@ function onSubmit() {
 }
 
 function cancelEdit() {
+  drafts.forget(editKey());
+  editDraft.value = "";
   editingId.value = null;
   // The editor unmounts; keep keyboard focus in the chat.
   nextTick(() => focusPrompt());
 }
 
-function editText(message: UIMessage) {
-  const attempted = chat.value?.failedAttempt.value;
-  return textOf(attempted?.id === message.id ? attempted : message);
-}
-
 function saveEdit(message: UIMessage, text: string) {
-  if (chat.value?.resend(message, text)) cancelEdit();
+  if (
+    editingId.value === message.id &&
+    canEdit(message) &&
+    chat.value?.resend(message, text)
+  )
+    cancelEdit();
 }
 
 let disposed = false;
@@ -301,7 +443,7 @@ onBeforeUnmount(() => {
   >
     <div
       ref="scrollEl"
-      class="absolute inset-0 overflow-y-auto px-4 pb-(--prompt-h) pt-6 sm:px-6"
+      class="absolute inset-0 overflow-y-auto scroll-pb-[calc(var(--prompt-h)+1rem)] px-4 pb-[calc(var(--prompt-h)+1rem)] pt-6 sm:px-6"
     >
       <div class="mx-auto w-full max-w-3xl">
         <UAlert
@@ -323,13 +465,16 @@ onBeforeUnmount(() => {
           <div v-if="loaded && messages.length">
             <UChatMessages
               :messages="messages"
-              :status="reviews.length?'ready':motion==='reduce' && status==='submitted'?'streaming':status"
-              :should-scroll-to-bottom="savedScroll===undefined"
-              :should-auto-scroll="!reviews.length"
+              :status="reviews.length || settling ?'ready':motion==='reduce' && status==='submitted'?'streaming':status"
+              :should-scroll-to-bottom="savedScroll===undefined && !pendingAction && !initialJump"
+              :should-auto-scroll="!pendingAction"
             >
               <template #viewport="{ onClick }">
                 <!-- Keep the control outside the scrolling content. -->
-                <Teleport v-if="rootEl" :to="rootEl">
+                <Teleport
+                  v-if="rootEl && !editingId && !pendingAction"
+                  :to="rootEl"
+                >
                   <UButton
                     icon="i-lucide-arrow-down"
                     color="neutral"
@@ -356,17 +501,19 @@ onBeforeUnmount(() => {
                     :message="message"
                     :register-message-ref="registerMessageRef"
                     :hidden="editingId===message.id || message.id===streamingId"
-                    :editable="message.id===lastUserId&&!locked"
+                    :editable="!editingId && canEdit(message)"
                     :can-regenerate="message.id===lastAssistantId && commandContext.canRegenerate"
-                    :versions="message.id===lastAssistantId && !locked ? chat?.versions.value : undefined"
-                    @restore="chat?.restoreReply($event)"
-                    @edit="editingId=message.id"
+                    :versions="message.id===lastAssistantId && allowReplace ? chat?.versions.value : undefined"
+                    @restore="allowReplace && chat?.restoreReply($event)"
+                    @edit="beginEdit(message)"
                     @regenerate="regenerate"
                   >
                     <ChatMessageEditor
                       v-if="editingId===message.id"
-                      :text="editText(message)"
-                      :disabled="!chat?.canSend.value"
+                      ref="editor"
+                      :text="editDraft"
+                      :disabled="!canEdit(message)"
+                      @change="rememberEdit"
                       @cancel="cancelEdit"
                       @save="saveEdit(message,$event)"
                     />
@@ -381,7 +528,7 @@ onBeforeUnmount(() => {
               </template>
             </UChatMessages>
             <p
-              v-if="!reviews.length && motion==='reduce' && status==='submitted' && messages.at(-1)?.role==='user'"
+              v-if="!settling && !reviews.length && motion==='reduce' && status==='submitted' && messages.at(-1)?.role==='user'"
               role="status"
               class="text-sm text-muted"
             >
@@ -417,21 +564,79 @@ onBeforeUnmount(() => {
           :actions="[{label: 'Try again', onClick: chat.reloadVersions}]"
         />
         <UAlert
-          v-if="error"
+          v-if="loaded && !settling && (error || recovery)"
           class="mt-4"
-          color="error"
+          :color="error ? 'error' : 'neutral'"
           variant="subtle"
-          icon="i-lucide-circle-alert"
-          close
-          :title="errorTitle"
-          :description="errorMessage"
-          :actions="[
-            notConfigured
-              ? { label: 'Open settings', color: 'neutral', variant: 'outline', onClick: openProviderSettings }
-              : { label: 'Retry', color: 'neutral', variant: 'outline', icon: 'i-lucide-refresh-cw', disabled: !chat?.canSend.value, onClick: retry },
-          ]"
-          @update:open="clearError()"
-        />
+          :icon="error ? 'i-lucide-circle-alert' : 'i-lucide-square'"
+          :title="error ? errorTitle : 'Reply stopped'"
+        >
+          <template #description>
+            <p v-if="errorMessage" class="break-words select-text">
+              {{ errorMessage }}
+            </p>
+            <template v-if="unsaved && recovery">
+              <p class="mt-1 font-medium">
+                {{
+                  chat?.provisional.value ? 'Question not saved' : 'Edit not saved'
+                }}
+              </p>
+              <p
+                v-if="!chat?.provisional.value"
+                class="max-h-32 overflow-auto break-words whitespace-pre-wrap select-text"
+              >
+                {{ textOf(recovery) }}
+              </p>
+            </template>
+            <details v-if="chat?.failedPartial.value" class="mt-2 text-default">
+              <summary>Partial reply · not saved</summary>
+              <div
+                class="mt-1 max-h-52 overflow-auto break-words whitespace-pre-wrap select-text"
+              >
+                {{ chat.failedPartial.value }}
+              </div>
+            </details>
+          </template>
+          <template #actions>
+            <div class="flex flex-wrap items-center gap-2">
+              <UButton
+                v-if="notConfigured"
+                size="sm"
+                color="neutral"
+                variant="outline"
+                label="Open settings"
+                @click="openProviderSettings"
+              />
+              <UButton
+                v-if="recovery"
+                size="sm"
+                color="neutral"
+                variant="outline"
+                icon="i-lucide-refresh-cw"
+                label="Retry"
+                :disabled="!canRetry"
+                @click="retry"
+              />
+              <UButton
+                v-if="recovery"
+                size="sm"
+                color="neutral"
+                variant="ghost"
+                label="Edit question"
+                :disabled="!canRetry"
+                @click="beginEdit(recovery)"
+              />
+              <UButton
+                size="sm"
+                color="neutral"
+                variant="ghost"
+                :disabled="!!editingId || locked"
+                :label="needsDecision ? 'Discard attempt' : 'Dismiss'"
+                @click="clearError"
+              />
+            </div>
+          </template>
+        </UAlert>
       </div>
     </div>
 
@@ -456,31 +661,51 @@ onBeforeUnmount(() => {
             :class="{invisible:!heroFits}"
           >
             <ChatEmptyState
+              :available-height="rootHeight - dockHeight"
               :choose-model="!model?.model"
               @choose="modelPickerOpen=true"
+              @connect="connect(id ?? undefined)"
             />
           </div>
         </Transition>
 
-        <ChatComposer
-          ref="promptRef"
-          v-model="input"
-          v-model:model-open="modelPickerOpen"
-          :context-key="contextKey"
-          :conversation-id="id"
-          :ready="loaded"
-          :starting="starting"
-          :locked="locked || projectBusy"
-          :has-model="hasModel"
-          :empty="showHero"
-          :autofocus-prompt="!!props.draftId"
-          :status="status"
-          :command-context="commandContext"
-          :execute="executeCommand"
-          @submit="onSubmit"
-          @stop="stop"
-          @retry="retry"
-        />
+        <div
+          v-if="editingId"
+          class="pointer-events-auto flex items-center justify-center gap-2"
+        >
+          <ModelPicker v-if="!hasModel" :conversation-id="id ?? undefined" />
+          <UButton
+            color="neutral"
+            variant="outline"
+            label="Return to edit"
+            icon="i-lucide-pencil"
+            @click="focusPrompt()"
+          />
+        </div>
+        <div v-show="!editingId">
+          <ChatComposer
+            ref="promptRef"
+            v-model="input"
+            v-model:model-open="modelPickerOpen"
+            :context-key="contextKey"
+            :conversation-id="id"
+            :ready="loaded && !editingId"
+            :starting="starting"
+            :locked="locked || projectBusy || !!editingId"
+            :has-model="hasModel"
+            :hide-connect="showHero && heroFits"
+            :settling="settling"
+            :unsaved="needsDecision && !!recovery && loaded"
+            :can-retry="canRetry"
+            :autofocus-prompt="!!props.draftId"
+            :status="status"
+            :command-context="commandContext"
+            :execute="executeCommand"
+            @submit="onSubmit"
+            @stop="stop"
+            @retry="retry"
+          />
+        </div>
       </div>
     </div>
   </div>

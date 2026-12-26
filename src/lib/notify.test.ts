@@ -18,10 +18,20 @@ describe("notify", () => {
       typeof installNotifier
     >[0]);
     notifyError("Could not delete", { kind: "database", message: "locked" });
-    expect(add).toHaveBeenCalledWith({
+    expect(add.mock.calls[0][0]).toMatchObject({
       title: "Could not delete",
       description: "locked",
       color: "error",
     });
+    notify({ title: "Copied" });
+    notify({ title: "Saved", actions: [{ label: "Show in folder" }] });
+    notify({ title: "Unsaved changes", duration: 0 });
+    const [failure, copied, saved, persistent] = add.mock.calls.map(
+      ([toast]) => toast,
+    );
+    expect(copied.duration).toBeGreaterThan(0);
+    expect(failure.duration).toBeGreaterThan(copied.duration);
+    expect(saved.duration).toBeGreaterThan(copied.duration);
+    expect(persistent.duration).toBe(0);
   });
 });

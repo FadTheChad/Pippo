@@ -44,6 +44,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         commands::notes::create_note,
         commands::notes::search_notes,
         commands::notes::get_note,
+        commands::notes::recover_note,
         commands::notes::save_note,
         commands::notes::delete_note,
         commands::notes::export_note_to_file,

@@ -27,7 +27,7 @@ vi.mock("../../composables/useLibrary", () => ({
   useLibrary: () => ({
     loaded: true,
     books: ref(books),
-    importing: { value: [{ id: 1, fileName: "moving.pdf", status: "Queued" }] },
+    importRows: ref([{ id: 1, fileName: "moving.pdf", status: "Queued" }]),
     rowKey: (id: string) => id,
   }),
 }));
@@ -52,7 +52,8 @@ it("filters authors and filenames without losing queued imports or reordering sh
       },
     },
   });
-  const titles = () => w.findAll("li button").map((b) => b.get("span").text());
+  const titles = () =>
+    w.findAll("li button").map((b) => b.get("[title]").text());
   await w.get("select").setValue("Title");
   expect(titles()).toEqual(["Part 2", "Part 10"]);
   await w.get("input").setValue(" ALICE ");
@@ -60,6 +61,11 @@ it("filters authors and filenames without losing queued imports or reordering sh
   expect(w.text()).toContain("moving.pdf");
   await w.get("input").setValue("chapter");
   expect(titles()).toEqual(["Part 2"]);
+  await w.get("input").setValue("unknown");
+  expect(w.text()).toContain("No matching books.");
+  await w.get("input").trigger("keydown", { key: "Escape", isComposing: true });
+  expect(titles()).toEqual([]);
+  expect(w.text()).toContain("moving.pdf");
   await w.get("input").trigger("keydown", { key: "Escape" });
   await w.get("select").setValue("Recent");
   expect(titles()).toEqual(["Part 10", "Part 2"]);

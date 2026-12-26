@@ -1,5 +1,12 @@
 import { useLocalStorage } from "@vueuse/core";
-import { computed, type Ref, reactive, shallowRef, watch } from "vue";
+import {
+  computed,
+  type Ref,
+  reactive,
+  shallowReactive,
+  shallowRef,
+  watch,
+} from "vue";
 import {
   commands,
   type ModelRef,
@@ -28,6 +35,25 @@ export function thinkingFor(
   return store(conversationId)[conversationId]?.[modelKey(model)] ?? null;
 }
 
+// The native capability lookup is keyed by provider kind and model name, not
+// profile or chat. Keep its result through draft promotion and inline edits.
+const supported = shallowReactive(new Map<string, Thinking[]>());
+function capabilityKey(kind: ProviderKind, model: string) {
+  return `${kind}:${model}`;
+}
+export function effectiveThinkingFor(
+  id: string,
+  model: ModelRef,
+  kind?: ProviderKind,
+) {
+  const saved = thinkingFor(id, model);
+  return saved &&
+    kind &&
+    supported.get(capabilityKey(kind, model.model))?.includes(saved)
+    ? saved
+    : null;
+}
+
 export function hasDraftThinking(key: string) {
   return !!drafts[key];
 }
@@ -49,14 +75,19 @@ export function useThinking(
   model: Ref<ModelRef | null>,
   kind: Ref<ProviderKind | undefined>,
 ) {
-  const options = shallowRef<Thinking[]>([]);
+  const options = computed(() => {
+    const name = context.value && model.value?.model;
+    return (
+      (kind.value && name && supported.get(capabilityKey(kind.value, name))) ||
+      []
+    );
+  });
   const loading = shallowRef(false);
   const fallback = shallowRef(false);
   const unavailable = shallowRef(false);
   watch(
     [kind, () => (context.value ? model.value?.model : undefined)],
     async ([provider, name], _, cleanup) => {
-      options.value = [];
       fallback.value = false;
       unavailable.value = false;
       if (!provider || !name?.trim()) {
@@ -64,6 +95,8 @@ export function useThinking(
         return;
       }
       loading.value = true;
+      const key = capabilityKey(provider, name);
+      supported.delete(key);
       let current = true;
       cleanup(() => {
         current = false;
@@ -71,7 +104,7 @@ export function useThinking(
       try {
         const choices = await commands.thinkingOptions(provider, name);
         if (current) {
-          options.value = choices.levels;
+          supported.set(key, choices.levels);
           fallback.value = choices.fallback;
         }
       } catch {
@@ -85,16 +118,23 @@ export function useThinking(
   );
 
   // Position zero is always Auto, never an explicit "off" request.
-  const position = computed(() => {
-    const choice =
-      context.value && model.value && thinkingFor(context.value, model.value);
-    return choice ? options.value.indexOf(choice) + 1 : 0;
-  });
+  const remembered = computed(() =>
+    context.value && model.value
+      ? thinkingFor(context.value, model.value)
+      : null,
+  );
+  const effort = computed(() =>
+    context.value && model.value
+      ? effectiveThinkingFor(context.value, model.value, kind.value)
+      : null,
+  );
+  const position = computed(() =>
+    effort.value ? options.value.indexOf(effort.value) + 1 : 0,
+  );
   function select(value: number | undefined) {
     const id = context.value;
     const selected = model.value;
-    if (!id || !selected || !options.value.length || value === undefined)
-      return;
+    if (!id || !selected || value === undefined) return;
     const chats = store(id);
     const key = modelKey(selected);
     const choices = chats[id];
@@ -110,5 +150,14 @@ export function useThinking(
       else chats[id] = { [key]: effort };
     }
   }
-  return { options, position, select, loading, unavailable, fallback };
+  return {
+    options,
+    position,
+    select,
+    effort,
+    remembered,
+    loading,
+    unavailable,
+    fallback,
+  };
 }

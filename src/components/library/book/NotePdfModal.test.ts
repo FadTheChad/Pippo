@@ -34,6 +34,7 @@ const result = (label: string) => ({
   status: "ok" as const,
   data: {
     pages: [`<svg><title>${label}</title></svg>`],
+    hasContents: true,
     style: "",
   } satisfies PdfPreview,
 });
@@ -44,7 +45,8 @@ function show() {
     global: {
       stubs: {
         UModal: {
-          template: '<div><slot name="body"/><slot name="footer"/></div>',
+          template:
+            '<div><slot name="actions"/><slot name="body"/><slot name="footer"/></div>',
         },
         UAlert: {
           props: ["actions", "description"],
@@ -53,15 +55,25 @@ function show() {
         },
         UButton: {
           props: ["label"],
-          template: '<button :aria-label="label">{{label}}</button>',
+          template:
+            "<button :aria-label=\"$attrs['aria-label'] ?? label\">{{label}}</button>",
+        },
+        UInput: {
+          props: ["modelValue"],
+          template: '<input :value="modelValue" />',
         },
         UScrollArea: {
+          setup: () => ({ virtualizer: { measure: vi.fn() } }),
           template: '<div><slot :item="items[0]" :index="0"/></div>',
           props: ["items"],
         },
         USkeleton: true,
         URadioGroup: true,
-        USwitch: true,
+        USwitch: {
+          props: ["label", "disabled", "modelValue"],
+          template:
+            '<input type="checkbox" :aria-label="label" :disabled="disabled" :checked="modelValue" />',
+        },
       },
     },
   });
@@ -182,4 +194,75 @@ it("keeps the last preview while loading, retries a failed refresh and saves onl
   });
   expect(exported).toHaveBeenCalledWith("PDF saved", "Field.pdf");
   expect(modal.emitted("update:open")).toEqual([[false]]);
+});
+
+it("zooms and jumps through pages without changing the exported layout", async () => {
+  const multi = result("one");
+  multi.data.pages.push("<svg/>", "<svg/>");
+  preview.mockResolvedValueOnce(multi);
+  const original = { ...options.value };
+  const modal = show();
+  await settle();
+  const field = modal.get<HTMLInputElement>('[aria-label="Page number"]');
+  await modal.get('[aria-label="Actual size"]').trigger("click");
+  await settle();
+  expect(modal.get('[aria-label="Actual size"]').text()).toBe("100%");
+  await modal.get('[aria-label="Next page"]').trigger("click");
+  expect(field.element.value).toBe("2");
+  const area = modal.get<HTMLElement>(".pdf-preview");
+  const offset = area.element.scrollTop;
+  expect(offset).toBeGreaterThan(0);
+  await modal.get('[aria-label="Zoom in"]').trigger("click");
+  await settle();
+  expect(area.element.scrollTop).toBeGreaterThan(offset);
+  expect(field.element.value).toBe("2");
+  await field.setValue("99");
+  await field.trigger("keydown.enter");
+  expect(field.element.value).toBe("3");
+  expect(
+    modal.get('[aria-label="Next page"]').attributes("disabled"),
+  ).toBeDefined();
+  await modal.get('[aria-label="Fit width"]').trigger("click");
+  await settle();
+  expect(preview).toHaveBeenCalledTimes(1);
+  vi.mocked(commands.exportNotePdf).mockResolvedValueOnce({
+    status: "ok",
+    data: null,
+  });
+  await modal.get('[aria-label="Save PDF"]').trigger("click");
+  expect(commands.exportNotePdf).toHaveBeenCalledWith(note.id, original);
+});
+
+it("disables Contents only for ineligible notes without losing the preference", async () => {
+  const short = result("short");
+  preview.mockResolvedValueOnce({
+    ...short,
+    data: { ...short.data, hasContents: false },
+  });
+  const modal = show();
+  await settle();
+  const contents = modal.get<HTMLInputElement>('[aria-label="Contents"]');
+  expect(contents.element.disabled).toBe(true);
+  expect(contents.element.checked).toBe(false);
+  expect(options.value.contents).toBe(true);
+  await modal.setProps({ note: { ...note, id: "long" } });
+  await settle();
+  expect(contents.element.disabled).toBe(false);
+  expect(contents.element.checked).toBe(true);
+});
+
+it("keeps the PDF and save error on screen until a retry succeeds", async () => {
+  const modal = show();
+  await settle();
+  vi.mocked(commands.exportNotePdf)
+    .mockRejectedValueOnce(new Error("Not enough space"))
+    .mockResolvedValueOnce({ status: "ok", data: "notes.pdf" });
+  await modal.get('[aria-label="Save PDF"]').trigger("click");
+  await settle();
+  expect(modal.get(".retry").text()).toContain("Not enough space");
+  expect(modal.get('[role="img"]').text()).toBe("current");
+  expect(modal.emitted("update:open")).toBeUndefined();
+  await modal.get(".retry").trigger("click");
+  await settle();
+  expect(exported).toHaveBeenCalledWith("PDF saved", "notes.pdf");
 });

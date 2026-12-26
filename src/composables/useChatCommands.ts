@@ -1,3 +1,4 @@
+import { useIMEGuard } from "@nuxt/ui/composables/useIMEGuard";
 import { computed, type Ref, ref, useId, watch } from "vue";
 import {
   type CommandContext,
@@ -9,6 +10,7 @@ export function useChatCommands(
   input: Ref<string>,
   context: () => CommandContext,
   execute: (id: CommandId) => Promise<void>,
+  disabled: () => boolean = () => false,
 ) {
   const listId = `chat-commands-${useId()}`,
     promptFocused = ref(false),
@@ -16,51 +18,67 @@ export function useChatCommands(
     dismissed = ref(false);
   const query = computed(() => parseSlash(input.value));
   const matches = computed(() =>
-    query.value === null ? [] : matchCommands(query.value, context()),
+    disabled() || query.value === null
+      ? []
+      : matchCommands(query.value, context()),
   );
-  const menuOpen = computed({
-    get: () =>
-      promptFocused.value && !dismissed.value && !!matches.value.length,
-    set: (v: boolean) => (dismissed.value = !v),
-  });
-  watch([input, promptFocused], () => (dismissed.value = false));
-  watch(matches, () => (activeCommand.value = 0));
-  async function selectCommand(id: CommandId) {
-    if (!menuOpen.value || !matches.value.some((m) => m.id === id)) return;
+  const selected = computed(() =>
+    dismissed.value ? undefined : matches.value[activeCommand.value],
+  );
+  // Clicking the submit button blurs the textarea before form submission.
+  // Losing focus hides suggestions; only Escape dismisses interpretation.
+  const menuOpen = computed(() => promptFocused.value && !!selected.value);
+  watch(input, () => (dismissed.value = false), { flush: "sync" });
+  watch(matches, () => (activeCommand.value = 0), { flush: "sync" });
+  function selectCommand(id: CommandId) {
+    if (dismissed.value || !matches.value.some((m) => m.id === id)) return;
     input.value = "";
-    await execute(id);
+    void execute(id);
   }
+  function submitCommand() {
+    const command = selected.value;
+    if (!command) return false;
+    selectCommand(command.id);
+    return true;
+  }
+  const { onKeydown, onCompositionEnd } = useIMEGuard((event) => {
+    const count = matches.value.length;
+    if (event.key === "ArrowDown")
+      activeCommand.value = (activeCommand.value + 1) % count;
+    else if (event.key === "ArrowUp")
+      activeCommand.value = (activeCommand.value + count - 1) % count;
+    else dismissed.value = true;
+  });
   function onCommandKey(event: KeyboardEvent) {
     if (
       !(event.target instanceof HTMLTextAreaElement) ||
-      !menuOpen.value ||
-      event.isComposing ||
-      event.keyCode === 229 ||
+      !["ArrowDown", "ArrowUp", "Escape"].includes(event.key) ||
       event.altKey ||
       event.ctrlKey ||
       event.metaKey ||
       event.shiftKey
     )
       return;
-    const count = matches.value.length;
-    if (event.key === "ArrowDown")
-      activeCommand.value = (activeCommand.value + 1) % count;
-    else if (event.key === "ArrowUp")
-      activeCommand.value = (activeCommand.value + count - 1) % count;
-    else if (event.key === "Enter") {
-      const item = matches.value[activeCommand.value];
-      if (item) void selectCommand(item.id);
-    } else if (event.key === "Escape") menuOpen.value = false;
-    else return;
-    event.preventDefault();
+    if (!menuOpen.value) {
+      if (
+        event.key === "Escape" &&
+        (event.isComposing || event.keyCode === 229)
+      )
+        event.stopPropagation();
+      return;
+    }
+    // Let the IME handle composition keys, not ChatPrompt's Escape blur.
     event.stopPropagation();
+    onKeydown(event);
   }
   return {
     listId,
     promptFocused,
     activeCommand,
-    query,
+    selected,
     matches,
+    submitCommand,
+    onCompositionEnd,
     menuOpen,
     onCommandKey,
     selectCommand,

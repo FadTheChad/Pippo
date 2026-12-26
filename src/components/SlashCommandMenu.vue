@@ -32,7 +32,7 @@ watchPostEffect(() => {
       role="option"
       :aria-selected="active === i"
       class="flex h-9 w-full cursor-pointer items-center gap-2 rounded-md px-2 text-sm"
-      :class="{ 'bg-elevated': active === i }"
+      :class="active === i ? 'bg-selected text-highlighted' : 'hover:bg-hover'"
       @pointerdown.prevent
       @pointermove="emit('hover', i)"
       @click="emit('select', item.id)"

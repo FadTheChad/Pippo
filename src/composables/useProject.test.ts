@@ -41,7 +41,7 @@ it("does not open a review for an automatic project and preserves its policy on 
     status: "ok",
     data: { ...folder, access: { writable: true, autoApply: true } },
   });
-  await state.setAccess({ writable: true });
+  await state.setAccess({ writable: true, autoApply: true });
   expect(commands.projectAccess).toHaveBeenLastCalledWith("grant", {
     writable: true,
     autoApply: true,
@@ -57,7 +57,7 @@ it("does not open a review for an automatic project and preserves its policy on 
     status: "error",
     error: { kind: "database", message: "locked" },
   });
-  await state.setAccess({ autoApply: false });
+  await state.setAccess({ writable: true, autoApply: false });
   expect(state.project.value?.access.autoApply).toBe(true);
   await state.disconnect();
 });

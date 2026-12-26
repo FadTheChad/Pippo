@@ -39,6 +39,7 @@ it("Enter opens the section while Space is available to toggle inclusion", () =>
       stubs: {
         UTree: { name: "Tree", emits: ["select"], template: "<div />" },
         UCheckbox: true,
+        UButton: true,
       },
     },
   });
@@ -57,6 +58,56 @@ it("Enter opens the section while Space is available to toggle inclusion", () =>
   expect(key("Enter")).toBe(true);
   expect(key(" ")).toBe(false);
   expect(w.emitted("read")).toEqual([["s"]]);
+  w.unmount();
+});
+
+it("shows auto-included children and narrows the request when a child is unchecked", async () => {
+  const sections = ["Chapter", "First", "Second"].map((title, position) => ({
+    title,
+    position,
+    id: String(position),
+    parentId: position ? "0" : null,
+    startPage: position + 1,
+    endPage: 3,
+    depth: position ? 1 : 0,
+    charCount: 20,
+  }));
+  const w = mount(BookSectionTree, {
+    props: {
+      bookId: "selection",
+      sections,
+      selection: { wholeBook: false, sectionIds: ["0"] },
+    },
+    global: {
+      stubs: {
+        UTree: {
+          name: "Tree",
+          props: ["items", "modelValue"],
+          emits: ["update:modelValue"],
+          template: `<div><slot v-for="item in [items[0], ...items[0].children]" :key="item.id" name="item-wrapper" :item="item" :selected="modelValue.some(s=>s.id===item.id)" :ui="{link:()=>''}" :handleSelect="()=> $emit('update:modelValue', modelValue.filter(s=>s.id!==item.id))"/></div>`,
+        },
+        UContextMenu: { template: "<div><slot/></div>" },
+        UCheckbox: {
+          props: ["modelValue"],
+          template: `<button :data-state="modelValue" @click="$emit('change')"/>`,
+        },
+        UButton: true,
+      },
+    },
+  });
+  expect(w.text()).toContain("1 chapter · Includes 2 subsections");
+  const state = (title: string) =>
+    w.get(`[aria-label="Include ${title}"]`).attributes("data-state");
+  expect(state("First")).toBe("true");
+  expect(state("Second")).toBe("true");
+  await w.get('[aria-label="Include First"]').trigger("click");
+  const selection = { wholeBook: false, sectionIds: ["2"] };
+  expect(w.emitted("update:selection")).toEqual([[selection]]);
+  await w.setProps({ selection });
+  expect(state("Chapter")).toBe("indeterminate");
+  expect(state("First")).toBe("false");
+  expect(state("Second")).toBe("true");
+  expect(w.emitted("read")).toBeUndefined();
   w.unmount();
 });
 

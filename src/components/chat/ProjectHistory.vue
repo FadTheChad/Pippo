@@ -94,7 +94,8 @@ const target = computed(() => {
   const { dir, pattern, query } = result.value;
   const scope =
     path.value || (typeof dir === "string" ? dir || "Project root" : "");
-  if (name.value === "project_glob") return `${pattern} · ${scope}`;
+  if (name.value === "project_glob" && typeof pattern === "string")
+    return scope ? `${pattern} · ${scope}` : pattern;
   if (!searching.value) return scope;
   // Single-file searches only return the path and matches, not the query.
   const input = props.part.input;
@@ -106,22 +107,30 @@ const target = computed(() => {
   const filter = typeof pattern === "string" ? ` · ${pattern}` : "";
   return typeof term === "string" ? `“${term}”${filter} · ${scope}` : scope;
 });
+const emptyResult = computed(() => {
+  if (entries.value.length || matches.value.length) return "";
+  if (result.value.scanLimited) return "Scan limit reached";
+  if (result.value.truncated) return "Partial results";
+  if (
+    Array.isArray(result.value.entries) ||
+    Array.isArray(result.value.matches)
+  )
+    return name.value === "project_list" ? "No entries" : "No matches";
+  return "";
+});
 </script>
 <template>
   <ProjectDiffView v-if="source" :label="label" :change="source" />
   <UChatTool
     v-else
-    :text="label"
+    :text="emptyResult ? `${label} · ${emptyResult}` : label"
     :suffix="target"
     :icon="searching || name==='project_glob'?'i-lucide-search':name==='project_list'?'i-lucide-folder-open':'i-lucide-file'"
     :unmount-on-hide="true"
     class="my-1 min-w-0"
     :ui="{trigger:'max-w-full gap-2 py-1.5 text-left',label:'flex min-w-0 items-baseline gap-2 text-xs font-medium',suffix:'min-w-0 truncate font-mono text-xs select-text group-data-[state=open]:break-all group-data-[state=open]:whitespace-pre-wrap',body:'max-h-64 overflow-auto p-2 text-default select-text',trailingIcon:'size-3.5'}"
   >
-    <template
-      v-if="Array.isArray(result.entries)||Array.isArray(result.matches)"
-      #default
-    >
+    <template v-if="entries.length || matches.length" #default>
       <div
         v-for="entry in entries"
         :key="entry"
@@ -157,12 +166,9 @@ const target = computed(() => {
       <p v-else-if="result.truncated" class="text-xs text-muted">
         Partial results
       </p>
-      <p
-        v-else-if="!entries.length && !matches.length"
-        class="text-xs text-muted"
-      >
-        {{ name==='project_list'?'No entries':'No matches' }}
-      </p>
     </template>
   </UChatTool>
+  <p v-if="emptyResult && result.scanLimited" class="mb-2 text-xs text-muted">
+    Not all files were checked.
+  </p>
 </template>

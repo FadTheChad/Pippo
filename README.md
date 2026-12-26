@@ -8,13 +8,13 @@ Pippo is a local-first desktop AI chat app with a PDF library and notes. Chats, 
 - **Providers**: OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, Ollama and OpenAI-compatible servers. API keys stay in the OS keychain.
 - **Themes** in light and dark: Paper, Ocean, Forest, Retro and Carbon.
 
-`Ctrl/Cmd+K` searches chats, books, notes and actions. On the chapter tree, Enter opens a section and Space selects it for notes. On the tab strip, Alt+Left/Right reorders a focused tab. The interface respects the system reduced-motion setting.
+`Ctrl/Cmd+K` searches chats, books, notes and actions. **Search chats** in the sidebar filters conversations by title or visible message text. Choose an excerpt to jump to that message. Escape clears the filter. On the chapter tree, Enter opens a section and Space selects it for notes. On the tab strip, Alt+Left/Right reorders a focused tab. The interface respects the system reduced-motion setting.
 
 ## Working with a project
 
-Choose **Context → Choose folder** in a chat. If library access is already on, use **Project off** beside it. Pick a dedicated working directory, not your home folder. Pippo can list folders, read UTF-8 text files and search for literal text within a file. Try “List the chapters and find where the narrator first appears in chapter 2.” This is separate from book library access. The selected provider receives requested file content.
+Choose **Context → Choose folder** in a chat. If library access is already on, open the source selection in the composer. Pick a dedicated working directory, not your home folder. Pippo can list folders, read UTF-8 text files and search for literal text within a file. Try “List the chapters and find where the narrator first appears in chapter 2.” This is separate from book library access. The selected provider receives requested file content.
 
-New folders are read-only. Open the folder in the composer and enable **Allow file changes** to create or edit files. **Auto-apply changes** is on by default for new folders: writes happen immediately and the diff stays in chat. Turn it off for **Apply** and **Decline** on each file. Pippo remembers both choices per chat. If the file changed on disk, the write is refused. Stop or disconnect to cancel pending work; this does not undo completed writes. Folder access does not include shell commands or deletion.
+New folders are read-only. Open the folder in the composer to change access. **Review changes** lets you **Apply** or **Decline** each proposed file change. **Apply automatically** writes immediately without asking and keeps the diff in chat. Pippo remembers the access mode per chat. If the file changed on disk, the write is refused. Stop or disconnect to cancel pending work; this does not undo completed writes. Folder access does not include shell commands or deletion.
 
 Ask Pippo to find files by glob (`src/**/*.vue`), search across files with literal text or a regular expression, and read specific lines. Patterns are relative to the project root. Search results include paths, line numbers and surrounding text. If a scan hits its limit, narrow the folder or pattern. Pippo respects nested `.gitignore` rules and skips hidden files, dependency folders and build output.
 
@@ -36,7 +36,9 @@ Open a book and choose **New note** in the navigation rail to write without a mo
 
 Open **Split view** on a wide workspace to read alongside a note. Drag the separator or focus it and use the arrow keys. On narrow windows use **Book navigation** to switch chapters and notes. **Follow current section** resets manual selection. Use right-click or the available actions menus for shortcuts.
 
-For portable copies use Markdown export. Standard builds also support direct PDF saving, with a paginated preview. See [local data and model access](docs/DATA.md) before moving or backing up your library.
+Selecting a chapter for notes includes its subsections. Check the selection summary before generating. Continuing an interrupted note regenerates its unfinished part. If Pippo cannot confirm a save, keep the window open and retry or copy the text before leaving.
+
+For portable copies use Markdown export. Standard builds also support direct PDF saving. Jump to a page or zoom in to inspect the preview without changing the exported document. A table of contents requires at least two headings. See [local data and model access](docs/DATA.md) before moving or backing up your library.
 
 ## Stack
 

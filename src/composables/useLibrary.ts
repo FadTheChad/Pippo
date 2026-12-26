@@ -1,7 +1,8 @@
 import { open } from "@tauri-apps/plugin-dialog";
-import { ref } from "vue";
+import { computed, reactive, ref } from "vue";
 import { type BookDto_Serialize as BookDto, commands } from "../bindings";
-import { notifyError } from "../lib/notify";
+import { notify, notifyError } from "../lib/notify";
+import { errorText } from "../transport";
 import { discardBookDrafts } from "./useNoteDraft";
 import { useNoteJobs } from "./useNoteJobs";
 import { useShell } from "./useShell";
@@ -14,11 +15,16 @@ export type ImportingBook = {
   id: number;
   path: string;
   fileName: string;
-  status: "Queued" | "Importing";
+  status: "Queued" | "Importing" | "Failed";
+  error?: string;
 };
 
 const books = ref<BookDto[]>([]);
-const importing = ref<ImportingBook[]>([]);
+const importRows = ref<ImportingBook[]>([]);
+// A failed row is actionable on the shelf, not work still running in the background.
+const importing = computed(() =>
+  importRows.value.filter((job) => job.status !== "Failed"),
+);
 const rowKeys = new Map<string, number>();
 const loaded = ref(false);
 const loading = ref(false);
@@ -82,32 +88,65 @@ function fileName(path: string) {
   return path.split(/[\\/]/).pop() || path;
 }
 
-async function importPaths(paths: string[]) {
-  const jobs = paths.filter(Boolean).map<ImportingBook>((path) => ({
-    id: ++importId,
-    path,
-    fileName: fileName(path),
-    status: "Queued",
-  }));
-  importing.value.push(...jobs);
+function dropRow(id: number) {
+  const index = importRows.value.findIndex((item) => item.id === id);
+  if (index >= 0) importRows.value.splice(index, 1);
+}
 
+async function importOne(job: ImportingBook) {
+  job.status = "Importing";
+  job.error = undefined;
+  try {
+    const result = await commands.importBook(job.path);
+    if (result.status === "error") throw result.error;
+    rowKeys.set(result.data.id, job.id);
+    upsert(result.data);
+    dropRow(job.id);
+    return result.data;
+  } catch (error) {
+    job.status = "Failed";
+    job.error = errorText(error);
+  }
+}
+
+async function importPaths(paths: string[]) {
+  const jobs = paths.filter(Boolean).map((path) =>
+    reactive<ImportingBook>({
+      id: ++importId,
+      path,
+      fileName: fileName(path),
+      status: "Queued",
+    }),
+  );
+  importRows.value.unshift(...jobs);
   const imported: BookDto[] = [];
   for (const job of jobs) {
-    const pending = importing.value.find((i) => i.id === job.id);
-    if (pending) pending.status = "Importing";
-    try {
-      const result = await commands.importBook(job.path);
-      if (result.status === "error") throw result.error;
-      rowKeys.set(result.data.id, job.id);
-      upsert(result.data);
-      imported.push(result.data);
-    } catch (error) {
-      notifyError(`Could not import ${job.fileName}`, error);
-    } finally {
-      importing.value = importing.value.filter((item) => item.id !== job.id);
-    }
+    const book = await importOne(job);
+    if (book) imported.push(book);
   }
+  // Imports can also start from chat, outside the shelf.
+  const failed = jobs.length - imported.length;
+  if (jobs.length > 1) {
+    notify({
+      title: `Imported ${imported.length} of ${jobs.length} PDFs`,
+      description: failed ? "Retry failed imports in Library." : undefined,
+      color: failed ? "warning" : "success",
+    });
+  } else if (failed)
+    notifyError(`Could not import ${jobs[0].fileName}`, jobs[0].error);
   return imported;
+}
+
+function retryImport(id: number) {
+  const job = importRows.value.find((item) => item.id === id);
+  if (job?.status === "Failed") return importOne(job);
+}
+
+function removeImport(id: number) {
+  if (
+    importRows.value.some((item) => item.id === id && item.status === "Failed")
+  )
+    dropRow(id);
 }
 
 async function pickAndImport() {
@@ -213,6 +252,7 @@ export function useLibrary() {
     books,
     refreshNoteCount,
     importing,
+    importRows,
     rowKey: (id: string) => rowKeys.get(id) ?? id,
     loaded,
     loading,
@@ -220,6 +260,8 @@ export function useLibrary() {
     load,
     import: importPaths,
     pickAndImport,
+    retryImport,
+    removeImport,
     touch,
     rename,
     remove,

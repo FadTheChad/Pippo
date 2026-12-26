@@ -113,7 +113,7 @@ export function useThinking(
         if (current) loading.value = false;
       }
     },
-    // A slider event must never apply the previous model's stops to a new model.
+    // Invalidate the previous model’s choices before another selection can fire.
     { immediate: true, flush: "sync" },
   );
 

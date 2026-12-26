@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import type { Thinking } from "../../bindings";
 import { useChatModel } from "../../composables/useChatModel";
 import { useProviders } from "../../composables/useProviders";
 import { useThinking } from "../../composables/useThinking";
+import ThinkingGlyph from "./ThinkingGlyph.vue";
 
 const props = defineProps<{
   conversationId: string | null;
@@ -54,48 +55,78 @@ const lock = computed(() => {
     return "This model has no adjustable thinking levels.";
   return "";
 });
-const hint = computed(
-  () =>
-    lock.value ||
-    (fallback.value
-      ? "Unverified levels. If the model rejects one, choose Auto."
-      : effort.value === "off"
-        ? "Request a reply without reasoning."
-        : effort.value
-          ? "Higher effort may take longer and use more tokens."
-          : "Use the model’s default reasoning."),
-);
-const bars = Array.from({ length: 47 }, (_, index) => {
-  const x = index / 46;
-  return {
-    x,
-    peak:
-      0.24 +
-      0.76 * Math.sin(Math.PI * x) ** 2 * (0.42 + 0.58 * Math.cos(12 * x) ** 2),
-  };
+const choices = computed(() => [
+  { value: 0, label: "Auto", effort: null },
+  ...options.value.map((effort, i) => ({
+    value: i + 1,
+    label: labels[effort],
+    effort,
+  })),
+]);
+const open = ref(false);
+const preview = ref<number | null>(null);
+watch([open, options, lock, position], () => {
+  preview.value = null;
 });
-const strength = computed(() =>
-  effort.value === "off"
-    ? 0
-    : position.value
-      ? position.value / options.value.length
-      : 0.52,
-);
-const tone = computed(() =>
-  effort.value === "off"
-    ? "var(--ui-text-muted)"
-    : !position.value
-      ? "var(--ui-primary)"
-      : strength.value > 0.85
-        ? "var(--ui-warning)"
-        : strength.value > 0.45
-          ? "var(--ui-primary)"
-          : "var(--ui-info)",
-);
+const shown = computed(() => choices.value[preview.value ?? position.value]);
+
+// Reka defers activation until after focus, which can miss very short key presses.
+// Only follow focus within the group, never the popover's initial autofocus.
+function followFocus(event: FocusEvent) {
+  if (
+    event.currentTarget instanceof HTMLElement &&
+    event.relatedTarget instanceof HTMLElement &&
+    event.currentTarget.contains(event.relatedTarget) &&
+    event.target instanceof HTMLButtonElement &&
+    !lock.value &&
+    Number(event.target.value) !== position.value
+  )
+    select(Number(event.target.value));
+}
+
+let wheelDistance = 0;
+function turnDial(event: WheelEvent) {
+  if (lock.value || event.ctrlKey || !event.deltaY) return;
+  event.preventDefault();
+  const delta =
+    event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : 32);
+  if (wheelDistance * delta < 0) wheelDistance = 0;
+  wheelDistance += delta;
+  if (Math.abs(wheelDistance) < 64) return;
+  const next = position.value - Math.sign(wheelDistance);
+  wheelDistance = 0;
+  if (!choices.value[next]) return;
+  select(next);
+  if (event.currentTarget instanceof SVGElement) {
+    event.currentTarget.parentElement
+      ?.querySelector<HTMLButtonElement>(`[role="radio"][value="${next}"]`)
+      ?.focus({ preventScroll: true });
+  }
+}
+const hint = computed(() => {
+  if (lock.value) return lock.value;
+  if (fallback.value)
+    return "Unverified levels. If the model rejects one, choose Auto.";
+  switch (shown.value.effort) {
+    case null:
+      return "Use the model’s default reasoning.";
+    case "off":
+      return "Request a reply without reasoning.";
+    case "minimal":
+      return "Use the least reasoning this model offers.";
+    case "low":
+      return "Favor speed with a little reasoning.";
+    case "medium":
+      return "Balance response speed and reasoning effort.";
+    default:
+      return "Higher effort may take longer and use more tokens.";
+  }
+});
 </script>
 
 <template>
   <UPopover
+    v-model:open="open"
     :content="{side:'top',align:'end',sideOffset:12}"
     :ui="{content:'rounded-2xl shadow-lg'}"
   >
@@ -107,14 +138,7 @@ const tone = computed(() =>
       :title="unsupported ? 'Saved thinking level unavailable · using Auto' : `Thinking: ${label}`"
       class="gap-1.5 px-2"
     >
-      <span class="inline-flex h-4 items-center gap-0.5" aria-hidden="true">
-        <span
-          v-for="(height, i) in [5,11,16,9,5]"
-          :key="i"
-          class="w-0.5 rounded-full bg-current transition-[height]"
-          :style="{height:`${3+height*strength*0.8}px` }"
-        />
-      </span>
+      <ThinkingGlyph class="size-4" :effort="effort" />
       <span :class="{'hidden @sm/composer:inline': !remembered}">{{
         remembered ? label : 'Thinking'
       }}</span>
@@ -126,68 +150,64 @@ const tone = computed(() =>
     </UButton>
     <template #content>
       <div
-        class="effort anchored-menu p-4"
-        :style="{'--tone':tone,width:`${Math.max(16,12+options.length)}rem` }"
+        class="effort p-4"
+        :style="{width:`${Math.max(17,2+choices.length*4.5)}rem` }"
       >
         <div
           class="flex items-center justify-between gap-4 text-sm font-medium"
         >
-          <span>Thinking</span><span class="effort-label">{{ label }}</span>
+          <span>Thinking</span>
+          <span class="text-primary">
+            <span
+              v-if="shown.value !== position"
+              class="mr-1 text-xs font-normal text-muted"
+              >Preview</span
+            >
+            {{ shown.label }}
+          </span>
         </div>
-        <div
-          aria-hidden="true"
-          class="wave mt-3 flex h-12 items-center justify-between gap-0.5"
-        >
-          <span
-            v-for="({ x, peak }, i) in bars"
-            :key="i"
-            class="h-full w-[3px] rounded-full"
-            :style="{transform:`scaleY(${0.08+peak*strength*0.92})`,backgroundColor:`color-mix(in oklch, var(--tone) ${Math.round(42+58*x)}%, var(--ui-primary))`,transitionDelay:`${Math.round(x*80)}ms` }"
+        <template v-if="options.length">
+          <ThinkingGlyph
+            expanded
+            :effort="shown.effort"
+            :selection="position"
+            @wheel="turnDial"
+            @pointerleave="wheelDistance=0"
+            class="mx-auto my-2 size-[clamp(4.5rem,calc(20dvh-1rem),7rem)]"
+            :class="shown.effort==='off'?'text-muted':'text-primary'"
           />
-        </div>
-        <USlider
-          class="mt-1 h-7 cursor-pointer"
-          aria-label="Thinking effort"
-          :aria-valuetext="label"
-          :ui="{track:'bg-elevated h-1.5', range:'bg-(--tone) transition-colors',thumb:'ring-(--tone) size-4 shadow-sm'}"
-          :max="options.length||1"
-          :disabled="!!lock"
-          :model-value="position"
-          @update:model-value="select"
-        />
-        <div
-          v-if="options.length"
-          class="flex justify-between px-1.5"
-          aria-hidden="true"
-        >
-          <span
-            v-for="n in options.length+1"
-            :key="n"
-            class="size-1 rounded-full"
-            :class="n-1===position?'bg-(--tone)':'bg-accented'"
-          />
-        </div>
-        <div
-          v-if="options.length"
-          class="mt-1 flex justify-between text-xs text-muted"
-        >
-          <button
-            type="button"
+          <URadioGroup
+            aria-label="Thinking effort"
+            orientation="horizontal"
+            variant="card"
+            indicator="hidden"
+            :items="choices"
+            :model-value="position"
             :disabled="!!lock"
-            class="hover:text-highlighted"
-            @click="select(0)"
+            :ui="{
+              fieldset:'flex gap-1',
+              item:'min-w-0 flex-1 rounded-lg border-transparent p-0 transition-colors hover:bg-hover has-data-[state=checked]:border-primary/50 has-data-[state=checked]:bg-selected has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary',
+              wrapper:'w-full min-w-0',
+              label:'block w-full text-xs',
+            }"
+            @update:model-value="select"
+            @keydown="preview=null"
+            @focusin="followFocus"
+            @keydown.enter.prevent="open=false"
           >
-            Auto
-          </button>
-          <button
-            type="button"
-            :disabled="!!lock"
-            class="hover:text-highlighted"
-            @click="select(options.length)"
-          >
-            {{ labels[options[options.length-1]] }}
-          </button>
-        </div>
+            <template #label="{item}">
+              <span
+                class="flex flex-col items-center gap-1 whitespace-nowrap py-2"
+                :class="item.value===position?'font-semibold text-primary':'text-muted hover:text-highlighted'"
+                @pointerenter="!lock && $event.pointerType==='mouse' && (preview=item.value)"
+                @pointerleave="preview=null"
+              >
+                <ThinkingGlyph class="size-5" :effort="item.effort" />
+                {{ item.label }}
+              </span>
+            </template>
+          </URadioGroup>
+        </template>
         <p
           v-if="unsupported && remembered"
           class="mt-3 text-xs leading-relaxed text-muted"
@@ -197,6 +217,7 @@ const tone = computed(() =>
         <p
           v-if="!unsupported || lock"
           class="mt-3 text-xs leading-relaxed text-muted"
+          :class="{'min-h-[2lh]':options.length && choices.length<6}"
         >
           {{ hint }}
         </p>
@@ -217,14 +238,5 @@ const tone = computed(() =>
 <style scoped>
 .effort {
   max-width: calc(100vw - 2rem);
-}
-.effort-label {
-  color: color-mix(in oklch, var(--tone) 52%, var(--ui-text));
-  transition: color var(--motion-layout);
-}
-.wave span {
-  transition:
-    transform var(--motion-dock) var(--ease-soft),
-    background-color var(--motion-layout) ease;
 }
 </style>

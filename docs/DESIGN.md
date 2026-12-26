@@ -45,7 +45,7 @@ On first send the prompt glides to the bottom of the panel (~450ms) and the draf
 
 ## Workspace status and permissions
 
-Keep the bottom strip quiet: current work on the left, message count and reported token usage on the right. Do not repeat the prompt’s model, folder or effort settings. Thinking opens next to Send. Its waveform follows the selected effort without looping or relying on color alone.
+Keep the bottom strip quiet: current work on the left, message count and reported token usage on the right. Do not repeat the prompt’s model, folder or effort settings. Thinking opens next to Send. Hovering a level previews its shape without changing the chat. Click a level, use the arrow keys, or scroll over the large glyph to select it. Auto uses the model’s default; Off explicitly requests no reasoning. The glyph settles after each change and stays still at rest.
 
 Folder access and library access are separate decisions. Show each file diff inline during the reply, with Apply and Decline actions only in review mode. The project picker controls permissions. Show Auto-apply or Review edits beside writable folders. Never describe a proposal as an applied edit.
 
